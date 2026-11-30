@@ -84,7 +84,8 @@ assert.notEqual(port, 8081, "禁止连接线上 Hub");
     await page.waitForFunction(id => window.terminalSizes.some(size => size.url.includes(id) && size.cols > 100), hiddenId);
     console.log("PASS 切回隐藏终端后重新校准尺寸");
     await page.setViewportSize({ width: 1000, height: 650 });
-    await page.waitForFunction(() => window.terminalSizes.at(-1).cols < 100);
+    // 终端页铺满可用宽度，只断言列数随窗口缩小明显减少，不依赖固定列数
+    await page.waitForFunction(expected => window.terminalSizes.at(-1).cols < expected.cols - 20, original);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForFunction(expected => window.terminalSizes.at(-1).cols === expected.cols && window.terminalSizes.at(-1).rows === expected.rows, original);
     assert.deepEqual(errors, []);

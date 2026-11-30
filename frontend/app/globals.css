@@ -1493,11 +1493,21 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 }
 
 /* 网页终端：顶部横向标签栏 + 填满剩余高度的终端区 */
-.content-container.terminal-page { width: min(100% - 64px, 1700px); padding: var(--space-5) 0 var(--space-6); }
+/* 终端页：不设宽度上限，顶栏压缩为细条，外壳固定为一屏高度，主体全部留给终端（4K 全屏同样铺满） */
+.shell-content:has(> .terminal-page) { display: flex; height: 100dvh; flex-direction: column; }
+.shell-content:has(> .terminal-page) .topbar { min-height: 32px; flex: 0 0 auto; padding: 0 var(--space-4); }
+.shell-content:has(> .terminal-page) .topbar-context { gap: 6px; font-size: 11px; }
+.shell-content:has(> .terminal-page) .topbar-user { gap: 2px; }
+.shell-content:has(> .terminal-page) .topbar-user .button-sm { min-height: 22px; padding: 0 var(--space-2); border-radius: var(--radius-sm); font-size: 12px; }
+.shell-content:has(> .terminal-page) .topbar-user .nav-badge { transform: scale(0.85); }
+.shell-content:has(> .terminal-page) .user-name { padding: 0 var(--space-2); font-size: 12px; }
+.shell-content:has(> .terminal-page) .admin-message-settings { top: calc(100% + var(--space-2)); }
+.shell-content:has(> .terminal-page) .menu-toggle { width: 26px; height: 26px; margin-right: var(--space-2); font-size: 14px; }
+.content-container.terminal-page { display: flex; width: 100%; max-width: none; min-height: 0; flex: 1 1 auto; margin: 0; padding: 4px; }
 .content-container.prompt-lobby-page { width: min(100% - 48px, 1780px); padding: var(--space-4) 0 var(--space-6); }
 .content-container.remote-browser-page { width: 100%; padding: 0; }
 .remote-browser-frame { display: block; width: 100%; height: calc(100dvh - 70px); border: 0; background: var(--color-bg); }
-.terminal-workspace { display: flex; height: calc(100vh - 120px); min-height: 420px; flex-direction: column; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.terminal-workspace { display: flex; width: 100%; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
 .terminal-commandbar { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-3); min-height: 34px; padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--color-divider); background: var(--color-surface-soft); }
 .terminal-command-list { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: var(--space-2); overflow-x: auto; scrollbar-width: none; }
 .terminal-command-list::-webkit-scrollbar { display: none; }
@@ -1649,9 +1659,7 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 @media (max-width: 767px) {
   .chat-main { height: calc(100vh - 120px); padding: var(--space-4); }
   .content-container.chat-lobby-page { width: min(100% - 40px, 640px); }
-  .content-container.terminal-page { width: calc(100% - 24px); padding-top: var(--space-3); }
   .content-container.prompt-lobby-page { width: calc(100% - 24px); padding-top: var(--space-3); }
-  .terminal-workspace { height: calc(100vh - 100px); }
   .terminal-statusbar span:first-child { display: none; }
   .terminal-storage-status { display: none; }
   .lobby-title { font-size: 24px; }
