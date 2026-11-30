@@ -1,0 +1,653 @@
+"""终端任务完成监测与通知分发（站内/桌面提醒 + Agent Mail CLI 邮件）。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import threading
+import time
+from typing import Any, Awaitable, Callable
+
+from fastapi import HTTPException
+
+from server.terminal_backend import settings_path
+
+DEFAULT_NOTIFY_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "in_app_enabled": True,
+    "desktop_enabled": True,
+    "email_enabled": False,
+    "email_to": [],
+    "cooldown_seconds": 30,
+    "email_cooldown_seconds": 180,
+    "agently_cli_path": "",
+}
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_SETTINGS_LOCK = threading.Lock()
+_MAX_OSC_BUFFER = 4096
+_MAX_HISTORY = 30
+_MAX_RECIPIENTS = 20
+
+# 通知派发回调，由 Hub 启动时注入，用于复用在线 WebSocket 广播
+OnlineBroadcaster = Callable[[dict[str, Any]], Awaitable[int]]
+SessionResolver = Callable[[str], Awaitable[str | None]]
+
+
+def notify_hook_token() -> str:
+    """派生仅用于本机 Hook 上报的专用密钥，不向前端暴露。"""
+    data = json.loads(settings_path().read_text(encoding="utf-8"))
+    secret = str(data.get("auth", {}).get("session_secret") or "")
+    if not secret:
+        raise RuntimeError("请先初始化 Hub 登录配置")
+    return hmac.new(secret.encode(), b"hannishub-terminal-notify-v1", hashlib.sha256).hexdigest()
+
+
+def verify_hook_token(authorization: str) -> bool:
+    """校验本机 Hook 上报的 Bearer 密钥。"""
+    try:
+        expected = f"Bearer {notify_hook_token()}"
+    except Exception:
+        return False
+    return hmac.compare_digest(authorization or "", expected)
+
+
+def _read_settings_file() -> dict[str, Any]:
+    path = settings_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_settings_file(data: dict[str, Any]) -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _normalize_recipients(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = re.split(r"[\s,;，；]+", raw.strip())
+    elif isinstance(raw, list):
+        items = [str(item).strip() for item in raw]
+    else:
+        raise HTTPException(status_code=400, detail="收件邮箱格式不正确")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not item:
+            continue
+        lower = item.lower()
+        if not _EMAIL_RE.match(item):
+            raise HTTPException(status_code=400, detail=f"邮箱地址格式无效：{item}")
+        if lower not in seen:
+            seen.add(lower)
+            result.append(item)
+        if len(result) > _MAX_RECIPIENTS:
+            raise HTTPException(status_code=400, detail=f"最多配置 {_MAX_RECIPIENTS} 个收件邮箱")
+    return result
+
+
+def load_notify_config() -> dict[str, Any]:
+    """读取 settings.json 中的 terminal_notify 配置段。"""
+    with _SETTINGS_LOCK:
+        raw = _read_settings_file().get("terminal_notify")
+    config = dict(DEFAULT_NOTIFY_CONFIG)
+    if isinstance(raw, dict):
+        config["enabled"] = bool(raw.get("enabled", config["enabled"]))
+        config["in_app_enabled"] = bool(raw.get("in_app_enabled", config["in_app_enabled"]))
+        config["desktop_enabled"] = bool(raw.get("desktop_enabled", config["desktop_enabled"]))
+        config["email_enabled"] = bool(raw.get("email_enabled", config["email_enabled"]))
+        try:
+            config["email_to"] = _normalize_recipients(raw.get("email_to", []))
+        except HTTPException:
+            config["email_to"] = []
+        try:
+            config["cooldown_seconds"] = max(0, min(3600, int(raw.get("cooldown_seconds", config["cooldown_seconds"]))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            config["email_cooldown_seconds"] = max(0, min(86400, int(raw.get("email_cooldown_seconds", config["email_cooldown_seconds"]))))
+        except (TypeError, ValueError):
+            pass
+        cli_path = raw.get("agently_cli_path")
+        config["agently_cli_path"] = str(cli_path).strip() if isinstance(cli_path, str) else ""
+    return config
+
+
+def save_notify_config(patch: dict[str, Any]) -> dict[str, Any]:
+    """更新并原子保存 terminal_notify 配置段。"""
+    if not isinstance(patch, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    current = load_notify_config()
+    updated = dict(current)
+
+    for bool_key in ("enabled", "in_app_enabled", "desktop_enabled", "email_enabled"):
+        if bool_key in patch:
+            updated[bool_key] = bool(patch[bool_key])
+
+    if "email_to" in patch:
+        updated["email_to"] = _normalize_recipients(patch["email_to"])
+
+    if "cooldown_seconds" in patch:
+        try:
+            value = int(patch["cooldown_seconds"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="站内冷却时间必须是整数") from exc
+        if not 0 <= value <= 3600:
+            raise HTTPException(status_code=400, detail="站内冷却时间需在 0 到 3600 秒之间")
+        updated["cooldown_seconds"] = value
+
+    if "email_cooldown_seconds" in patch:
+        try:
+            value = int(patch["email_cooldown_seconds"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="邮件冷却时间必须是整数") from exc
+        if not 0 <= value <= 86400:
+            raise HTTPException(status_code=400, detail="邮件冷却时间需在 0 到 86400 秒之间")
+        updated["email_cooldown_seconds"] = value
+
+    if "agently_cli_path" in patch:
+        cli_path = patch["agently_cli_path"]
+        if cli_path is None:
+            updated["agently_cli_path"] = ""
+        elif isinstance(cli_path, str):
+            updated["agently_cli_path"] = cli_path.strip()
+        else:
+            raise HTTPException(status_code=400, detail="agently_cli_path 必须是字符串")
+
+    with _SETTINGS_LOCK:
+        full = _read_settings_file()
+        full["terminal_notify"] = updated
+        _write_settings_file(full)
+    return updated
+
+
+def resolve_agently_cli(configured_path: str = "") -> str | None:
+    """查找本机 agently-cli 可执行文件路径，兼容 systemd 无 nvm PATH 的环境。"""
+    candidates: list[Path] = []
+    if configured_path:
+        candidates.append(Path(configured_path).expanduser())
+    from_path = shutil.which("agently-cli")
+    if from_path:
+        candidates.append(Path(from_path))
+
+    # 扫描 nvm 安装目录，优先使用最新 Node 版本下的 agently-cli
+    nvm_root = Path.home() / ".nvm" / "versions" / "node"
+    if nvm_root.is_dir():
+        versions = sorted(nvm_root.iterdir(), key=lambda p: p.name, reverse=True)
+        for ver in versions:
+            candidates.append(ver / "bin" / "agently-cli")
+
+    candidates.extend([
+        Path.home() / ".local" / "bin" / "agently-cli",
+        Path("/usr/local/bin/agently-cli"),
+        Path("/usr/bin/agently-cli"),
+    ])
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def _cli_subprocess_env(binary: str) -> dict[str, str]:
+    """构造调用 agently-cli 时的环境变量，确保同目录下的 node 在 PATH 中。"""
+    env = dict(os.environ)
+    bin_dir = str(Path(binary).resolve().parent)
+    old_path = env.get("PATH", "")
+    parts = [bin_dir] + ([old_path] if old_path else [])
+    env["PATH"] = os.pathsep.join(parts)
+    return env
+
+
+def _extract_json_block(text: str) -> dict[str, Any] | None:
+    """从 agently-cli 标准输出中提取第一个 JSON 对象（忽略尾部的 tip 行）。"""
+    start = text.find("{")
+    if start < 0:
+        return None
+    decoder = json.JSONDecoder()
+    try:
+        obj, _ = decoder.raw_decode(text[start:])
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+async def _run_agently(args: list[str], configured_path: str = "", timeout: float = 20.0) -> tuple[int, str, str, str | None]:
+    binary = resolve_agently_cli(configured_path)
+    if not binary:
+        return -1, "", "未找到 agently-cli，请确认已安装或在全局设置中填写其路径", None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_cli_subprocess_env(binary),
+        )
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        return -1, "", "调用 agently-cli 超时", binary
+    except OSError as exc:
+        return -1, "", f"启动 agently-cli 失败：{exc}", binary
+    return (
+        proc.returncode or 0,
+        stdout_b.decode("utf-8", errors="replace"),
+        stderr_b.decode("utf-8", errors="replace"),
+        binary,
+    )
+
+
+async def check_agently_status(configured_path: str = "") -> dict[str, Any]:
+    """查询 Agent Mail CLI 可用状态、授权邮箱与每日发信配额。"""
+    code, stdout, stderr, binary = await _run_agently(["+me"], configured_path=configured_path, timeout=15.0)
+    if code != 0 or not binary:
+        return {
+            "available": False,
+            "binary": binary or "",
+            "email": "",
+            "daily_send_quota": None,
+            "error": (stderr or stdout or "agently-cli 未就绪").strip()[:240],
+        }
+    parsed = _extract_json_block(stdout)
+    if not parsed or not parsed.get("ok"):
+        return {
+            "available": False,
+            "binary": binary,
+            "email": "",
+            "daily_send_quota": None,
+            "error": (stderr or stdout or "agently-cli 未完成授权").strip()[:240],
+        }
+    data = parsed.get("data") or {}
+    aliases = data.get("aliases") or []
+    primary = next((item for item in aliases if isinstance(item, dict) and item.get("is_primary")), None)
+    if not primary and aliases and isinstance(aliases[0], dict):
+        primary = aliases[0]
+    email = str(primary.get("email") or "") if isinstance(primary, dict) else ""
+    rate_limits = data.get("rate_limits") or {}
+    quota = rate_limits.get("daily_send_quota") if isinstance(rate_limits, dict) else None
+    return {
+        "available": bool(email),
+        "binary": binary,
+        "email": email,
+        "daily_send_quota": quota,
+        "error": "" if email else "已登录但未获取到主邮箱地址",
+    }
+
+
+async def send_agently_email(
+    recipients: list[str],
+    subject: str,
+    body: str,
+    configured_path: str = "",
+) -> dict[str, Any]:
+    """通过 agently-cli 发送提醒邮件，自动处理确认流程。"""
+    if not recipients:
+        return {"ok": False, "error": "尚未配置收件邮箱"}
+    base_args = ["message", "+send"]
+    for addr in recipients:
+        base_args.extend(["--to", addr])
+    base_args.extend(["--subject", subject[:300], "--body", body[:8000]])
+
+    # 优先使用 --confirmed 一步发送
+    code, stdout, stderr, _ = await _run_agently(base_args + ["--confirmed"], configured_path=configured_path, timeout=25.0)
+    parsed = _extract_json_block(stdout)
+    if code == 0 and parsed and parsed.get("ok"):
+        data = parsed.get("data") or {}
+        if data.get("confirmation_required") and data.get("confirmation_token"):
+            token = str(data["confirmation_token"])
+            code2, stdout2, stderr2, _ = await _run_agently(
+                base_args + ["--confirmation-token", token],
+                configured_path=configured_path,
+                timeout=25.0,
+            )
+            parsed2 = _extract_json_block(stdout2)
+            if code2 == 0 and parsed2 and parsed2.get("ok"):
+                return {"ok": True, "error": ""}
+            return {"ok": False, "error": (stderr2 or stdout2 or "邮件确认发送失败").strip()[:240]}
+        return {"ok": True, "error": ""}
+
+    return {"ok": False, "error": (stderr or stdout or "发送邮件失败").strip()[:240]}
+
+
+# ---------- 终端 OSC 通知序列解析（支持远端 SSH 穿透） ----------
+
+@dataclass(frozen=True)
+class OscNotification:
+    title: str
+    body: str
+    source: str
+
+
+def _clean_text(value: str, limit: int = 240) -> str:
+    cleaned = _CONTROL_RE.sub("", value or "").strip()
+    return " ".join(cleaned.split())[:limit]
+
+
+class OscNotificationParser:
+    """从 PTY 字节流中流式提取 OSC 9 / OSC 777 / OSC 99 通知序列。"""
+
+    def __init__(self) -> None:
+        self._state = "normal"  # normal | esc | osc | osc_esc
+        self._buf = bytearray()
+
+    def feed(self, data: bytes) -> list[OscNotification]:
+        events: list[OscNotification] = []
+        for byte in data:
+            if self._state == "normal":
+                if byte == 0x1B:
+                    self._state = "esc"
+            elif self._state == "esc":
+                if byte == 0x5D:  # ']'
+                    self._state = "osc"
+                    self._buf.clear()
+                elif byte == 0x1B:
+                    self._state = "esc"
+                else:
+                    self._state = "normal"
+            elif self._state == "osc":
+                if byte == 0x07:  # BEL 终止
+                    item = self._parse_osc()
+                    if item:
+                        events.append(item)
+                    self._buf.clear()
+                    self._state = "normal"
+                elif byte == 0x1B:
+                    self._state = "osc_esc"
+                else:
+                    if len(self._buf) < _MAX_OSC_BUFFER:
+                        self._buf.append(byte)
+                    else:
+                        self._buf.clear()
+                        self._state = "normal"
+            elif self._state == "osc_esc":
+                if byte == 0x5C:  # '\' -> ST 终止
+                    item = self._parse_osc()
+                    if item:
+                        events.append(item)
+                    self._buf.clear()
+                    self._state = "normal"
+                elif byte == 0x5D:
+                    self._buf.clear()
+                    self._state = "osc"
+                else:
+                    self._buf.clear()
+                    self._state = "normal"
+        return events
+
+    def _parse_osc(self) -> OscNotification | None:
+        text = self._buf.decode("utf-8", errors="ignore")
+        if not text:
+            return None
+        if text.startswith("9;"):
+            payload = text[2:]
+            # OSC 9;4;... 是 ConEmu / Windows Terminal 进度条协议，非任务完成通知
+            if payload.startswith("4;"):
+                return None
+            body = _clean_text(payload)
+            if not body:
+                return None
+            return OscNotification(title="", body=body, source="osc9")
+
+        if text.startswith("777;notify;"):
+            rest = text[len("777;notify;"):]
+            title, sep, body = rest.partition(";")
+            clean_title = _clean_text(title, limit=80)
+            clean_body = _clean_text(body if sep else title)
+            if not clean_body:
+                return None
+            return OscNotification(title=clean_title, body=clean_body, source="osc777")
+
+        if text.startswith("99;"):
+            rest = text[3:]
+            meta, sep, payload = rest.partition(";")
+            if not sep:
+                return None
+            # Kitty OSC 99：只消费带正文的通知块，忽略纯元数据或关闭指令
+            if "p=title" in meta:
+                return None
+            body = _clean_text(payload)
+            if not body:
+                return None
+            return OscNotification(title="", body=body, source="osc99")
+
+        return None
+
+
+# ---------- 事件分发与冷却去重 ----------
+
+TOOL_LABELS = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "agy": "Agy",
+    "osc": "终端信号",
+    "shell": "终端命令",
+    "test": "测试",
+}
+
+EVENT_LABELS = {
+    "completed": "任务已完成",
+    "attention": "需要你的确认",
+}
+
+
+class TerminalNotifyHub:
+    """统一管理终端任务通知的去重、在线广播、异步发信与历史记录。"""
+
+    def __init__(self) -> None:
+        self._history: deque[dict[str, Any]] = deque(maxlen=_MAX_HISTORY)
+        self._last_in_app: dict[str, float] = {}
+        self._last_email: dict[str, float] = {}
+        self._broadcaster: OnlineBroadcaster | None = None
+        self._session_resolver: SessionResolver | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def configure(
+        self,
+        *,
+        broadcaster: OnlineBroadcaster | None = None,
+        session_resolver: SessionResolver | None = None,
+    ) -> None:
+        if broadcaster is not None:
+            self._broadcaster = broadcaster
+        if session_resolver is not None:
+            self._session_resolver = session_resolver
+
+    def history(self) -> list[dict[str, Any]]:
+        return list(self._history)
+
+    def clear_state(self) -> None:
+        """仅供测试重置内存状态。"""
+        self._history.clear()
+        self._last_in_app.clear()
+        self._last_email.clear()
+
+    async def notify(
+        self,
+        *,
+        session_id: str = "",
+        session_title: str = "",
+        tool: str = "shell",
+        event: str = "completed",
+        summary: str = "",
+        cwd: str = "",
+        source: str = "hook",
+        force: bool = False,
+        channels: set[str] | None = None,
+    ) -> dict[str, Any]:
+        config = load_notify_config()
+        now = time.time()
+        clean_sid = str(session_id or "").strip()[:32]
+        clean_tool = str(tool or "shell").strip().lower()[:32]
+        clean_event = "attention" if str(event or "").strip().lower() == "attention" else "completed"
+        clean_summary = _clean_text(summary, limit=260)
+        clean_cwd = _clean_text(cwd, limit=200)
+
+        resolved_title = _clean_text(session_title, limit=80)
+        if not resolved_title and clean_sid and self._session_resolver:
+            try:
+                fetched = await self._session_resolver(clean_sid)
+                if fetched:
+                    resolved_title = _clean_text(fetched, limit=80)
+            except Exception:
+                pass
+        if not resolved_title:
+            if clean_cwd:
+                resolved_title = Path(clean_cwd).name or clean_cwd
+            elif clean_sid:
+                resolved_title = f"终端 {clean_sid[:6]}"
+            else:
+                resolved_title = "服务器终端"
+
+        tool_label = TOOL_LABELS.get(clean_tool, clean_tool or "终端")
+        event_label = EVENT_LABELS.get(clean_event, "任务已完成")
+        display_title = f"{resolved_title} · {tool_label} {event_label}"
+        display_body = clean_summary or (f"工作目录：{clean_cwd}" if clean_cwd else f"终端「{resolved_title}」{event_label}")
+
+        record: dict[str, Any] = {
+            "id": secrets.token_hex(16),
+            "at": now,
+            "session_id": clean_sid,
+            "session_title": resolved_title,
+            "tool": clean_tool,
+            "tool_label": tool_label,
+            "event": clean_event,
+            "event_label": event_label,
+            "title": display_title,
+            "summary": display_body,
+            "cwd": clean_cwd,
+            "source": source,
+            "in_app": "skipped",
+            "email": "skipped",
+            "email_error": "",
+        }
+
+        if not force and not config["enabled"]:
+            record["in_app"] = "disabled"
+            record["email"] = "disabled"
+            self._history.appendleft(record)
+            return record
+
+        dedupe_key = clean_sid or clean_cwd or resolved_title
+        want_in_app = (channels is None or "in_app" in channels) and (force or config["in_app_enabled"] or config["desktop_enabled"])
+        want_email = (channels is None or "email" in channels) and (force or config["email_enabled"])
+
+        # 1. 站内与桌面提醒
+        if want_in_app:
+            cooldown = 0 if force else int(config["cooldown_seconds"])
+            last_sent = self._last_in_app.get(dedupe_key, 0.0)
+            if not force and cooldown > 0 and now - last_sent < cooldown:
+                record["in_app"] = "cooldown"
+            else:
+                self._last_in_app[dedupe_key] = now
+                payload = {
+                    "type": "terminal-task",
+                    "id": record["id"],
+                    "session_id": clean_sid,
+                    "session_title": resolved_title,
+                    "tool": clean_tool,
+                    "tool_label": tool_label,
+                    "event": clean_event,
+                    "event_label": event_label,
+                    "title": display_title,
+                    "body": display_body,
+                    "desktop": bool(force or config["desktop_enabled"]),
+                    "in_app": bool(force or config["in_app_enabled"]),
+                }
+                if self._broadcaster:
+                    count = await self._broadcaster(payload)
+                    record["in_app"] = f"sent:{count}"
+                else:
+                    record["in_app"] = "no_broadcaster"
+        else:
+            record["in_app"] = "disabled"
+
+        # 2. Agent Mail CLI 邮件提醒
+        if want_email:
+            recipients = list(config["email_to"])
+            if not recipients:
+                record["email"] = "no_recipients"
+                record["email_error"] = "未配置收件邮箱"
+            else:
+                email_cooldown = 0 if force else int(config["email_cooldown_seconds"])
+                last_email = self._last_email.get(dedupe_key, 0.0)
+                if not force and email_cooldown > 0 and now - last_email < email_cooldown:
+                    record["email"] = "cooldown"
+                else:
+                    self._last_email[dedupe_key] = now
+                    subject = f"[HannisHub] {display_title}"
+                    time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+                    body_lines = [
+                        f"终端名称：{resolved_title}",
+                        f"工具来源：{tool_label}",
+                        f"事件状态：{event_label}",
+                        f"触发时间：{time_str}",
+                    ]
+                    if clean_cwd:
+                        body_lines.append(f"工作目录：{clean_cwd}")
+                    if clean_sid:
+                        body_lines.append(f"终端会话：{clean_sid}")
+                    body_lines.append("")
+                    body_lines.append(f"摘要信息：{display_body}")
+                    body_text = "\n".join(body_lines)
+
+                    if force:
+                        # 测试模式直接等待结果返回给前端
+                        result = await send_agently_email(
+                            recipients, subject, body_text, configured_path=config["agently_cli_path"],
+                        )
+                        record["email"] = "sent" if result["ok"] else "failed"
+                        record["email_error"] = result["error"]
+                    else:
+                        record["email"] = "queued"
+                        task = asyncio.create_task(
+                            self._deliver_email_background(
+                                record, recipients, subject, body_text, config["agently_cli_path"],
+                            )
+                        )
+                        self._bg_tasks.add(task)
+                        task.add_done_callback(self._bg_tasks.discard)
+        else:
+            record["email"] = "disabled"
+
+        self._history.appendleft(record)
+        return record
+
+    async def _deliver_email_background(
+        self,
+        record: dict[str, Any],
+        recipients: list[str],
+        subject: str,
+        body: str,
+        configured_path: str,
+    ) -> None:
+        try:
+            result = await send_agently_email(recipients, subject, body, configured_path=configured_path)
+            record["email"] = "sent" if result["ok"] else "failed"
+            record["email_error"] = result["error"]
+        except Exception as exc:
+            record["email"] = "failed"
+            record["email_error"] = str(exc)[:240]
+
+
+notify_hub = TerminalNotifyHub()

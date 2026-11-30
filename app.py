@@ -43,7 +43,7 @@ from core import http_proxy, network_recovery
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import desk_browser, remote_browser, terminal_commands, terminal_client
+from server import desk_browser, remote_browser, terminal_commands, terminal_client, terminal_notify
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
 import model_manager.app as model_manager_app
@@ -1445,7 +1445,7 @@ async def notification_socket(websocket: WebSocket):
 
 
 async def _send_online_notice(
-    payload: dict[str, str], *, include: set[str] | None = None, exclude: str | None = None,
+    payload: dict[str, Any], *, include: set[str] | None = None, exclude: str | None = None,
 ) -> list[str]:
     recipients = [
         (socket, owner)
@@ -1566,6 +1566,97 @@ async def terminal_socket(websocket: WebSocket, session_id: str):
         await websocket.close(code=4403)
         return
     await terminal_client.attach(websocket, session_id)
+
+
+async def _broadcast_terminal_notice(payload: dict[str, Any]) -> int:
+    admins = {
+        owner
+        for socket in _notification_connections
+        if (owner := current_username(socket.session)) and is_terminal_admin(owner)
+    }
+    if not admins:
+        return 0
+    sent = await _send_online_notice(payload, include=admins)
+    return len(sent)
+
+
+async def _resolve_terminal_title(session_id: str) -> str | None:
+    try:
+        data = await terminal_client.request("GET", "/sessions")
+        for item in data.get("sessions") or []:
+            if isinstance(item, dict) and item.get("id") == session_id:
+                return str(item.get("title") or "") or None
+    except Exception:
+        return None
+    return None
+
+
+terminal_notify.notify_hub.configure(
+    broadcaster=_broadcast_terminal_notice,
+    session_resolver=_resolve_terminal_title,
+)
+
+
+@app.get("/api/terminal/notify/settings")
+async def terminal_notify_settings_get(request: Request):
+    """读取终端任务提醒配置、Agent Mail CLI 状态与最近通知历史。"""
+    _require_terminal_admin(request.session)
+    config = terminal_notify.load_notify_config()
+    email_status = await terminal_notify.check_agently_status(config["agently_cli_path"])
+    return JSONResponse({
+        "settings": config,
+        "email_status": email_status,
+        "history": terminal_notify.notify_hub.history()[:15],
+    })
+
+
+@app.put("/api/terminal/notify/settings")
+async def terminal_notify_settings_put(request: Request, payload: dict[str, Any] = Body(...)):
+    """保存终端任务提醒配置。"""
+    _require_terminal_admin(request.session)
+    config = terminal_notify.save_notify_config(payload)
+    email_status = await terminal_notify.check_agently_status(config["agently_cli_path"])
+    return JSONResponse({
+        "settings": config,
+        "email_status": email_status,
+        "history": terminal_notify.notify_hub.history()[:15],
+    })
+
+
+@app.post("/api/terminal/notify/test")
+async def terminal_notify_test(request: Request, payload: dict[str, Any] = Body(default_factory=dict)):
+    """发送终端任务提醒测试（支持站内、邮件或全部渠道）。"""
+    _require_terminal_admin(request.session)
+    channel = str(payload.get("channel") or "all").strip().lower()
+    if channel not in {"all", "in_app", "email"}:
+        raise HTTPException(status_code=400, detail="无效的测试渠道")
+    channels = {"in_app", "email"} if channel == "all" else {channel}
+    record = await terminal_notify.notify_hub.notify(
+        session_id="",
+        session_title="测试终端",
+        tool="test",
+        event="completed",
+        summary="这是一条来自 HannisHub 全局设置的终端任务完成测试提醒。",
+        source="test",
+        force=True,
+        channels=channels,
+    )
+    return JSONResponse({"ok": True, "record": record})
+
+
+@app.post("/api/terminal/notify/hook")
+async def terminal_notify_hook(request: Request, payload: dict[str, Any] = Body(default_factory=dict)):
+    """接收本机 CLI Hook（Claude Code / Codex / Agy）上报的任务完成或待确认事件。"""
+    record = await terminal_notify.notify_hub.notify(
+        session_id=str(payload.get("session_id") or ""),
+        session_title=str(payload.get("session_title") or ""),
+        tool=str(payload.get("tool") or "shell"),
+        event=str(payload.get("event") or "completed"),
+        summary=str(payload.get("summary") or ""),
+        cwd=str(payload.get("cwd") or ""),
+        source="hook",
+    )
+    return JSONResponse({"ok": True, "id": record["id"], "in_app": record["in_app"], "email": record["email"]})
 
 
 @app.post("/api/auth/login")

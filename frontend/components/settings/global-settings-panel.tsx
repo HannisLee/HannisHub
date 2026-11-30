@@ -8,6 +8,7 @@ import { fetchLinkupSettings, saveLinkupSettings } from "../../lib/lobby-linkup"
 import { useShell } from "../layout/shell-context";
 import { Button, Card, CardHeader } from "../ui/primitives";
 import { NetworkRecoveryPanel } from "./network-recovery-panel";
+import { TerminalNotifyPanel } from "./terminal-notify-panel";
 
 const NOTIFICATION_ERROR = "浏览器未能显示通知，请检查系统通知设置后重试。";
 const PERMISSION_DENIED = "通知权限已被阻止，请在地址栏的站点设置中允许通知后重试。";
@@ -115,6 +116,7 @@ export function GlobalSettingsPanel() {
     <>
       <header className="page-header"><h1 className="page-title">全局设置</h1></header>
       <div className="stack-grid">
+        <TerminalNotifyPanel />
         <LinkupSettings />
         <NetworkRecoveryPanel />
         <Card>

@@ -11,6 +11,7 @@ export const API_PATHS = {
   chatLobby: "/api/chat-lobby",
   users: "/api/users",
   terminal: "/api/terminal",
+  terminalNotify: "/api/terminal/notify",
   llama: "/llama-manager/api",
   server: "/server/api",
   prompts: "/prompt/api",

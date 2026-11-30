@@ -1086,3 +1086,20 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 - `PUT /api/http-proxy`：仅管理员可用，更新并持久化配置（`enabled`、`tls_enabled`、`host`、`port`、`username`、`password`、`public_host`、`public_port`），立即生效并返回最新状态。
 - `POST /api/http-proxy/rotate-password`：仅管理员可用，重置随机强密码并立即对新连接生效，返回最新状态。
 - `GET /api/http-proxy/ca-cert`：仅管理员可用，下载自签根证书 `hannishub-proxy-ca.crt` 供浏览器系统信任安装。
+
+
+## 终端任务完成监测与通知
+
+- 后端模块为 `server/terminal_notify.py`，配置持久化在根 `settings.json` 的 `terminal_notify` 区段：
+  - `enabled`（总开关，默认 `true`）、`in_app_enabled`（站内横幅与终端标签状态标记，默认 `true`）、`desktop_enabled`（浏览器桌面通知，默认 `true`）、`email_enabled`（Agent Mail CLI 邮件通知，默认 `false`）、`email_to`（收件邮箱列表，最多 20 个）、`cooldown_seconds`（同终端站内冷却秒数，0–3600，默认 30）、`email_cooldown_seconds`（同终端邮件冷却秒数，0–86400，默认 180）、`agently_cli_path`（可选自定义 `agently-cli` 路径，留空自动探测 `PATH` 与 `~/.nvm/versions/node/*/bin`）。
+- 支持两种监测途径：
+  1. **本机 CLI Hook 上报**：`scripts/terminal_notify_hook.py`（仅用标准库）支持 Claude Code（`Stop` / `Notification`）、Codex（`notify`）以及 Agy / 自定义脚本；携带 `HANNISHUB_TERMINAL` 会话 ID 与派生密钥上报至本机 Hub。
+  2. **终端 OSC 序列穿透**：`server/terminal_client.py` 在转发终端输出流时挂载 `OscNotificationParser`，实时捕获 `OSC 9`、`OSC 777;notify`、`OSC 99`（跳过连接初期 1.2 秒历史回放与 `OSC 9;4` 进度条），支持网页终端内嵌套 SSH 到远端服务器穿透回传通知。
+- 通知分发包含两部分：
+  1. **站内与桌面提醒**：通过 `/api/notifications/ws` 向管理员在线会话推送 `type: "terminal-task"`，前端 `OnlineNotices` 播放提示音、展示可点击跳转 `/terminal?session=<id>` 的横幅与桌面通知，`TerminalWorkspace` 为后台标签页打上「完成 / 待确认」徽章并在聚焦切换时自动清除。
+  2. **邮件提醒**：异步调用本机已授权的 Agent Mail CLI（`agently-cli message +send ... --confirmed`）发送通知邮件，自动将 `agently-cli` 同目录 `node` 加入子进程 `PATH` 以兼容 systemd 环境。
+- 新增接口：
+  - `GET /api/terminal/notify/settings`：仅管理员可用，返回配置、`agently-cli +me` 实时状态（发件邮箱、每日配额、CLI 路径）及最近通知历史。
+  - `PUT /api/terminal/notify/settings`：仅管理员可用，校验并原子保存配置。
+  - `POST /api/terminal/notify/test`：仅管理员可用，按渠道（`in_app` / `email` / `all`）发送测试提醒（绕过冷却）。
+  - `POST /api/terminal/notify/hook`：仅允许本机回环来源且携带专用派生 Bearer 密钥（`hannishub-terminal-notify-v1`）调用，用于本机 CLI Hook 上报事件。

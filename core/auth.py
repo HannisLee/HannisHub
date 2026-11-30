@@ -467,6 +467,18 @@ class AuthMiddleware:
             else:
                 await JSONResponse({"detail": "预览已过期或资源路径无效"}, status_code=401)(scope, receive, send)
             return
+        # 终端任务完成本机 Hook 上报：仅允许本机来源并携带专用派生密钥的 POST 请求。
+        if path == "/api/terminal/notify/hook" and scope.get("method") == "POST":
+            client = scope.get("client")
+            host = client[0] if client else ""
+            headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
+            auth_header = headers.get(b"authorization", b"").decode("latin-1", errors="ignore")
+            from server.terminal_notify import verify_hook_token
+            if host in {"127.0.0.1", "::1", "testclient"} and verify_hook_token(auth_header):
+                await self.app(scope, receive, send)
+            else:
+                await JSONResponse({"detail": "终端通知内部认证失败"}, status_code=403)(scope, receive, send)
+            return
         if scope.get("method") not in {"GET", "HEAD", "OPTIONS"} and not _same_origin(scope):
             await JSONResponse({"detail": "请求来源不受信任"}, status_code=403)(scope, receive, send)
             return

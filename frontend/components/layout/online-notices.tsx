@@ -3,14 +3,28 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "../../lib/api";
 import { getAdminNotifySnapshot } from "../../lib/admin-notify";
+import { playChatDing } from "../../lib/chat-notify";
 import { canUseDesktopNotifications, showDesktopNotification } from "../../lib/desktop-notify";
 import { isAdmin } from "../../lib/navigation";
-import { PRIVATE_MESSAGE_EVENT, ROOM_MESSAGE_EVENT } from "../../lib/online-notice-events";
+import {
+  PRIVATE_MESSAGE_EVENT,
+  ROOM_MESSAGE_EVENT,
+  TERMINAL_TASK_EVENT,
+  type TerminalTaskNoticeDetail,
+} from "../../lib/online-notice-events";
 import type { AuthStatus } from "../../lib/types";
 import { useRouter } from "next/navigation";
 
 const TITLE = "HannisHub 在线广播测试";
 const BODY = "管理员向当前在线的会话发送了一条测试通知。";
+
+interface ActiveNotice {
+  id: string;
+  kind: "broadcast" | "terminal";
+  title: string;
+  body: string;
+  sessionId?: string;
+}
 
 function showBroadcast(id: string) {
   showDesktopNotification(TITLE, {
@@ -23,7 +37,7 @@ function showBroadcast(id: string) {
 
 export function OnlineNotices({ username }: { username: string }) {
   const router = useRouter();
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<ActiveNotice | null>(null);
   const [permissionStatus, setPermissionStatus] = useState("");
 
   useEffect(() => {
@@ -35,12 +49,21 @@ export function OnlineNotices({ username }: { username: string }) {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const origin = process.env.NEXT_PUBLIC_HANNISHUB_WS_ORIGIN || `${protocol}//${location.host}`;
 
+    function openTerminalSession(sessionId?: string) {
+      if (sessionId) {
+        router.push(`/terminal?session=${encodeURIComponent(sessionId)}`);
+      } else {
+        router.push("/terminal");
+      }
+    }
+
     function connect() {
       socket = new WebSocket(`${origin}/api/notifications/ws`);
       socket.onopen = () => { attempts = 0; };
       socket.onmessage = async event => {
         try {
-          const { id, type, name, text } = JSON.parse(event.data);
+          const payload = JSON.parse(event.data);
+          const { id, type, name, text } = payload;
           // 聊天事件仅触发刷新，消息内容由现有认证接口返回。
           if (type === "private-chat" || type === "chat-room") {
             window.dispatchEvent(new Event(type === "private-chat" ? PRIVATE_MESSAGE_EVENT : ROOM_MESSAGE_EVENT));
@@ -50,6 +73,33 @@ export function OnlineNotices({ username }: { username: string }) {
           // 用当前 Cookie 复验，避免已从其他标签页退出的页面继续显示通知。
           const session = await apiFetch<AuthStatus>("/api/auth/status", { cache: "no-store" });
           if (!active || !session.authenticated || session.username !== username) return;
+
+          if (type === "terminal-task") {
+            const detail = payload as TerminalTaskNoticeDetail;
+            window.dispatchEvent(new CustomEvent<TerminalTaskNoticeDetail>(TERMINAL_TASK_EVENT, { detail }));
+            const title = typeof detail.title === "string" && detail.title ? detail.title : "终端任务提醒";
+            const body = typeof detail.body === "string" ? detail.body : "";
+            const sessionId = typeof detail.session_id === "string" ? detail.session_id : "";
+
+            if (detail.in_app !== false) {
+              playChatDing();
+              setNotice({ id, kind: "terminal", title, body, sessionId });
+              setPermissionStatus("");
+              clearTimeout(expiry);
+              expiry = setTimeout(() => setNotice(null), 15000);
+            }
+            const pageUnfocused = document.hidden || !document.hasFocus();
+            if (detail.desktop !== false && (pageUnfocused || location.pathname !== "/terminal")) {
+              showDesktopNotification(title, {
+                body: body.slice(0, 240),
+                icon: "/icon.svg",
+                tag: `hannishub-terminal-${sessionId || id}`,
+                silent: true,
+              }, () => openTerminalSession(sessionId));
+            }
+            return;
+          }
+
           if (type === "lobby-say") {
             if ((!document.hidden && document.hasFocus()) || typeof name !== "string" || typeof text !== "string") return;
             if (isAdmin(username) && !getAdminNotifySnapshot().desktop) return;
@@ -61,11 +111,11 @@ export function OnlineNotices({ username }: { username: string }) {
             }, () => router.push("/chat-lobby"));
             return;
           }
-          setNotice(id);
+          setNotice({ id, kind: "broadcast", title: TITLE, body: BODY });
           setPermissionStatus("");
           showBroadcast(id);
           clearTimeout(expiry);
-          expiry = setTimeout(() => setNotice(""), 20000);
+          expiry = setTimeout(() => setNotice(null), 20000);
         } catch { /* 无效消息或会话确认失败时忽略该次广播 */ }
       };
       socket.onclose = event => {
@@ -85,10 +135,11 @@ export function OnlineNotices({ username }: { username: string }) {
   }, [router, username]);
 
   async function enableDesktop() {
+    if (!notice) return;
     try {
       const permission = await Notification.requestPermission();
       if (permission === "granted") {
-        showBroadcast(notice);
+        if (notice.kind === "broadcast") showBroadcast(notice.id);
         setPermissionStatus("已允许桌面通知。");
       } else {
         setPermissionStatus(permission === "denied" ? "请在地址栏的站点设置中允许通知。" : "尚未授权桌面通知。");
@@ -100,16 +151,27 @@ export function OnlineNotices({ username }: { username: string }) {
 
   if (!notice) return null;
   return (
-    <section className="chat-toast online-notice" aria-label={TITLE}>
-      <div className="chat-toast-body">
-        <strong className="chat-toast-title" role="status">{TITLE}</strong>
-        <span>{BODY}</span>
-        {canUseDesktopNotifications() && Notification.permission !== "granted" && !permissionStatus
+    <section className="chat-toast online-notice" aria-label={notice.title}>
+      <div
+        className="chat-toast-body"
+        style={notice.kind === "terminal" ? { cursor: "pointer" } : undefined}
+        onClick={notice.kind === "terminal" ? () => {
+          const sid = notice.sessionId;
+          setNotice(null);
+          router.push(sid ? `/terminal?session=${encodeURIComponent(sid)}` : "/terminal");
+        } : undefined}
+      >
+        <strong className="chat-toast-title" role="status">{notice.title}</strong>
+        <span>{notice.body}</span>
+        {notice.kind === "terminal" ? (
+          <span style={{ fontSize: "0.78rem", opacity: 0.8 }}>点击跳转到对应终端</span>
+        ) : null}
+        {notice.kind === "broadcast" && canUseDesktopNotifications() && Notification.permission !== "granted" && !permissionStatus
           ? <button type="button" className="chat-toast-title" onClick={enableDesktop}>允许桌面通知</button>
           : null}
         {permissionStatus ? <span role="status">{permissionStatus}</span> : null}
       </div>
-      <button type="button" className="chat-toast-close" onClick={() => setNotice("")} aria-label="关闭广播通知">×</button>
+      <button type="button" className="chat-toast-close" onClick={() => setNotice(null)} aria-label="关闭通知">×</button>
     </section>
   );
 }

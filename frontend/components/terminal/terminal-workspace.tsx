@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { singleLinePromptText } from "../../lib/clipboard";
+import { TERMINAL_TASK_EVENT, type TerminalTaskNoticeDetail } from "../../lib/online-notice-events";
 import {
   MAX_COLS,
   MAX_ROWS,
@@ -166,6 +167,8 @@ export function TerminalWorkspace() {
   const [dropHint, setDropHint] = useState<DropHint | null>(null);
   const [splitDrag, setSplitDrag] = useState<SplitDrag | null>(null);
   const [lastTerminalId, setLastTerminalId] = useState<string | null>(null);
+  const [taskAlerts, setTaskAlerts] = useState<Record<string, { event: "completed" | "attention"; summary: string }>>({});
+  const layoutRef = useRef<TerminalLayout | null>(null);
   const sessionsRef = useRef<LocalSession[]>([]);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const pasteFns = useRef(new Map<string, (text: string) => void>());
@@ -173,6 +176,42 @@ export function TerminalWorkspace() {
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
+  useEffect(() => {
+    layoutRef.current = layout;
+  }, [layout]);
+
+  // 监听全局终端任务完成/待确认事件，为后台标签页打上未读状态标记
+  useEffect(() => {
+    const onTaskEvent = (event: Event) => {
+      const detail = (event as CustomEvent<TerminalTaskNoticeDetail>).detail;
+      if (!detail || !detail.session_id) return;
+      const cur = layoutRef.current;
+      const focusedActive = cur?.groups[cur.focused]?.active;
+      const focused = !document.hidden && document.hasFocus();
+      if (focused && focusedActive === detail.session_id) return;
+      setTaskAlerts(prev => ({
+        ...prev,
+        [detail.session_id]: {
+          event: detail.event === "attention" ? "attention" : "completed",
+          summary: detail.body || detail.title || "任务已完成",
+        },
+      }));
+    };
+    window.addEventListener(TERMINAL_TASK_EVENT, onTaskEvent);
+    return () => window.removeEventListener(TERMINAL_TASK_EVENT, onTaskEvent);
+  }, []);
+
+  // 切换焦点到某个有提醒标记的标签页时自动消除标记
+  const activeAlertTabId = layout?.groups[layout.focused]?.active ?? null;
+  useEffect(() => {
+    if (!activeAlertTabId) return;
+    setTaskAlerts(prev => {
+      if (!(activeAlertTabId in prev)) return prev;
+      const next = { ...prev };
+      delete next[activeAlertTabId];
+      return next;
+    });
+  }, [activeAlertTabId]);
 
   // 布局仅保存在本机浏览器
   useEffect(() => {
@@ -182,6 +221,25 @@ export function TerminalWorkspace() {
   const updateLayout = useCallback((change: (current: TerminalLayout) => TerminalLayout) => {
     setLayout(current => (current ? change(current) : current));
   }, []);
+
+  // 点击通知跳转 /terminal?session=<id> 时自动切换到目标终端
+  useEffect(() => {
+    if (!loaded || !layout || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("session");
+    if (!targetId) return;
+    if (!sessions.some(item => item.id === targetId)) return;
+    updateLayout(current => activateTab(current, targetId));
+    setTaskAlerts(prev => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    params.delete("session");
+    const nextQuery = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}`);
+  }, [loaded, layout, sessions, updateLayout]);
 
   const refresh = useCallback(async () => {
     try {
@@ -580,6 +638,7 @@ export function TerminalWorkspace() {
     if (!isPrompt && !session) return null;
     const title = isPrompt ? "提示词" : session!.title;
     const selected = layout.groups[group].active === id;
+    const alert = isPrompt ? undefined : taskAlerts[id];
     const hintClass = dropHint && dropHint.group === group && dropHint.targetId === id ? (dropHint.after ? " is-drop-after" : " is-drop-before") : "";
     return (
       <div
@@ -587,18 +646,28 @@ export function TerminalWorkspace() {
         role="tab"
         aria-selected={selected}
         tabIndex={0}
-        className={`terminal-tab${selected ? " is-active" : ""}${isPrompt ? " is-prompt" : ""}${draggingId === id ? " is-dragging" : ""}${hintClass}`}
+        className={`terminal-tab${selected ? " is-active" : ""}${isPrompt ? " is-prompt" : ""}${draggingId === id ? " is-dragging" : ""}${alert ? ` has-alert is-alert-${alert.event}` : ""}${hintClass}`}
         draggable={editing?.id !== id}
         onDragStart={event => onTabDragStart(event, id)}
         onDragEnd={endDrag}
         onDragOver={event => onDragOverHint(event, hintFromTab(event, group, id))}
         onDrop={event => onDropHint(event, hintFromTab(event, group, id))}
-        onClick={() => selectTab(id)}
+        onClick={() => {
+          selectTab(id);
+          if (alert) {
+            setTaskAlerts(prev => {
+              if (!(id in prev)) return prev;
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          }
+        }}
         onKeyDown={event => onTabKeyDown(event, group, id)}
         onDoubleClick={() => { if (session) setEditing({ id, value: session.title }); }}
         title={isPrompt
           ? "提示词 · 拖动可移到其他分组 · × 收回为浮动按钮"
-          : `${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名 · 约 ${formatRemaining(remainingOf(session!))}后因无操作释放`}
+          : `${alert ? `[${alert.event === "attention" ? "需要确认" : "已完成"}] ${alert.summary}\n` : ""}${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名 · 约 ${formatRemaining(remainingOf(session!))}后因无操作释放`}
       >
         {isPrompt ? <Icon name="prompts" className="terminal-tab-icon" /> : <span className={`terminal-tab-dot${connected[id] ? " is-online" : ""}`} />}
         {editing?.id === id ? (
@@ -615,6 +684,14 @@ export function TerminalWorkspace() {
         ) : (
           <span className="terminal-tab-title">{title}</span>
         )}
+        {alert ? (
+          <span
+            className={`terminal-tab-alert is-${alert.event}`}
+            aria-label={alert.event === "attention" ? "等待确认" : "任务已完成"}
+          >
+            {alert.event === "attention" ? "待确认" : "完成"}
+          </span>
+        ) : null}
         <button
           type="button"
           className="terminal-tab-close"
