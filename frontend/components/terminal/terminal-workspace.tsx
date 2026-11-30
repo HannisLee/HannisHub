@@ -2,9 +2,39 @@
 
 import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
+import { singleLinePromptText } from "../../lib/clipboard";
+import {
+  MAX_COLS,
+  MAX_ROWS,
+  PROMPT_TAB,
+  SPLITTER_PX,
+  TABBAR_PX,
+  activateTab,
+  addTab,
+  dockPrompt,
+  focusGroup,
+  gridTemplate,
+  groupCell,
+  groupOfTab,
+  loadLayout,
+  moveTab,
+  neighborGroup,
+  reconcileLayout,
+  removeTab,
+  resetSizes,
+  resizeGrid,
+  saveLayout,
+  splitSizes,
+  undockPrompt,
+  type TerminalLayout,
+} from "../../lib/terminal-layout";
 import type { TerminalCommandGroup, TerminalCommandGroupList, TerminalSession, TerminalSessionList } from "../../lib/types";
+import { PromptFloat, PromptPad } from "../prompts/prompt-float";
+import { Icon } from "../ui/icon";
+import { Button } from "../ui/primitives";
+import type { TerminalEndReason } from "./terminal-view";
 
 /** 本地会话：expiresAt 为按服务端剩余秒数换算的本地释放时刻（毫秒） */
 type LocalSession = TerminalSession & { expiresAt: number };
@@ -12,28 +42,12 @@ type LocalSession = TerminalSession & { expiresAt: number };
 function withDeadline(session: TerminalSession): LocalSession {
   return { ...session, expiresAt: Date.now() + session.expires_in * 1000 };
 }
-import { Icon } from "../ui/icon";
-import { Button } from "../ui/primitives";
-import type { TerminalEndReason } from "./terminal-view";
 
 const TerminalView = dynamic(() => import("./terminal-view"), { ssr: false });
 
-const ACTIVE_STORAGE_KEY = "hannishub_terminal_active";
-const ORDER_STORAGE_KEY = "hannishub_terminal_order";
 const LIST_REFRESH_MS = 30_000;
-
-function orderSessions(items: LocalSession[]): LocalSession[] {
-  try {
-    const saved: unknown = JSON.parse(window.localStorage.getItem(ORDER_STORAGE_KEY) || "[]");
-    const ids = Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [];
-    const positions = new Map(ids.map((id, index) => [id, index]));
-    return [...items].sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity));
-  } catch { return items; }
-}
-
-function saveOrder(items: LocalSession[]): void {
-  try { window.localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(items.map(item => item.id))); } catch { /* 存储不可用时保留当前页面顺序 */ }
-}
+/** 拖动标签时使用的自定义 MIME，避免把外部拖入的文件 / 文本当成标签 */
+const TAB_MIME = "application/x-hannishub-terminal-tab";
 
 const END_NOTICE: Record<TerminalEndReason, string> = {
   exit: "已退出",
@@ -42,23 +56,6 @@ const END_NOTICE: Record<TerminalEndReason, string> = {
   missing: "已不存在（可能 Hub 已重启）",
   forbidden: "无权访问",
 };
-
-function readStoredActive(): string | null {
-  try {
-    return window.localStorage.getItem(ACTIVE_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function storeActive(id: string | null): void {
-  try {
-    if (id) window.localStorage.setItem(ACTIVE_STORAGE_KEY, id);
-    else window.localStorage.removeItem(ACTIVE_STORAGE_KEY);
-  } catch {
-    return;
-  }
-}
 
 function formatRemaining(seconds: number): string {
   if (seconds >= 3600) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor((seconds % 3600) / 60)} 分`;
@@ -72,10 +69,79 @@ function commandsFromText(value: string): string[] {
 
 interface FloatingPoint { x: number; y: number }
 
+/** 拖放落点提示：放到某组某标签前 / 后，targetId 为 null 表示放到该组末尾 */
+interface DropHint { group: number; targetId: string | null; after: boolean }
+
+/** 分隔条拖动状态：kind 为 col 时调整第 index 与 index + 1 列 */
+interface SplitDrag { kind: "col" | "row"; index: number; pointerId: number }
+
+/** 布局选择器：类似插入表格的 3 × 2 网格，悬停预览、点击应用 */
+function LayoutPicker({ layout, onPick, onReset }: { layout: TerminalLayout; onPick: (cols: number, rows: number) => void; onReset: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [hover, setHover] = useState<{ cols: number; rows: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const preview = hover ?? { cols: layout.cols, rows: layout.rows };
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="terminal-layout-picker" ref={rootRef}>
+      <button
+        type="button"
+        className="terminal-command-manage terminal-layout-button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title="分组布局：最多横向 3 组 × 竖向 2 组"
+        onClick={() => { setOpen(value => !value); setHover(null); }}
+      >
+        <Icon name="layout" />
+        {layout.cols} × {layout.rows}
+      </button>
+      {open ? (
+        <div className="terminal-layout-popover" role="dialog" aria-label="选择分组布局">
+          <div className="terminal-layout-grid" onPointerLeave={() => setHover(null)} style={{ gridTemplateColumns: `repeat(${MAX_COLS}, 1fr)` }}>
+            {Array.from({ length: MAX_ROWS }, (_, row) => Array.from({ length: MAX_COLS }, (_, col) => {
+              const lit = col < preview.cols && row < preview.rows;
+              return (
+                <button
+                  type="button"
+                  key={`${col}-${row}`}
+                  className={`terminal-layout-cell${lit ? " is-lit" : ""}`}
+                  aria-label={`横向 ${col + 1} 组，竖向 ${row + 1} 组`}
+                  onPointerEnter={() => setHover({ cols: col + 1, rows: row + 1 })}
+                  onFocus={() => setHover({ cols: col + 1, rows: row + 1 })}
+                  onClick={() => { onPick(col + 1, row + 1); setOpen(false); }}
+                />
+              );
+            }))}
+          </div>
+          <p className="terminal-layout-caption">
+            横向 {preview.cols} 组 × 竖向 {preview.rows} 组
+            <span>缩减时多出的标签并入相邻分组</span>
+          </p>
+          <button type="button" className="terminal-layout-reset" onClick={() => { onReset(); setOpen(false); }}>均分各组尺寸</button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function TerminalWorkspace() {
   const [sessions, setSessions] = useState<LocalSession[]>([]);
+  const [layout, setLayout] = useState<TerminalLayout | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [activeId, setActiveIdState] = useState<string | null>(null);
   const [connected, setConnected] = useState<Record<string, boolean>>({});
   const [selectionModes, setSelectionModes] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
@@ -97,35 +163,37 @@ export function TerminalWorkspace() {
   const [runningCommandId, setRunningCommandId] = useState<string | null>(null);
   const [floatPosition, setFloatPosition] = useState<FloatingPoint | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<DropHint | null>(null);
+  const [splitDrag, setSplitDrag] = useState<SplitDrag | null>(null);
+  const [lastTerminalId, setLastTerminalId] = useState<string | null>(null);
   const sessionsRef = useRef<LocalSession[]>([]);
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const pasteFns = useRef(new Map<string, (text: string) => void>());
   const floatDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
 
-  const setActiveId = useCallback((id: string | null) => {
-    setActiveIdState(id);
-    storeActive(id);
+  // 布局仅保存在本机浏览器
+  useEffect(() => {
+    if (layout) saveLayout(layout);
+  }, [layout]);
+
+  const updateLayout = useCallback((change: (current: TerminalLayout) => TerminalLayout) => {
+    setLayout(current => (current ? change(current) : current));
   }, []);
 
   const refresh = useCallback(async () => {
     try {
       const data = await apiFetch<TerminalSessionList>(`${API_PATHS.terminal}/sessions`);
       setNow(Date.now());
-      setSessions(current => {
-        const incoming = data.sessions.map(withDeadline);
-        const currentOrder = new Map(current.map((item, index) => [item.id, index]));
-        return current.length ? incoming.sort((a, b) => (currentOrder.get(a.id) ?? Infinity) - (currentOrder.get(b.id) ?? Infinity)) : orderSessions(incoming);
-      });
+      const incoming = data.sessions.map(withDeadline);
+      setSessions(incoming);
+      setLayout(current => reconcileLayout(current ?? loadLayout(), incoming.map(item => item.id)));
       setTimeoutSeconds(data.idle_timeout_seconds);
       setError("");
-      setActiveIdState(current => {
-        const ids = data.sessions.map(item => item.id);
-        if (current && ids.includes(current)) return current;
-        const stored = readStoredActive();
-        return stored && ids.includes(stored) ? stored : ids[0] ?? null;
-      });
     } catch (reason) {
+      setLayout(current => current ?? loadLayout());
       setError(reason instanceof Error ? reason.message : "无法读取终端列表");
     } finally {
       setLoaded(true);
@@ -165,29 +233,21 @@ export function TerminalWorkspace() {
     };
   }, [refreshCommands]);
 
-  function moveSession(id: string, targetId: string, after = false) {
-    setSessions(current => {
-      const from = current.findIndex(item => item.id === id);
-      if (from < 0 || id === targetId) return current;
-      const next = [...current];
-      const [item] = next.splice(from, 1);
-      const target = next.findIndex(entry => entry.id === targetId);
-      if (target < 0) return current;
-      next.splice(target + (after ? 1 : 0), 0, item);
-      saveOrder(next);
-      return next;
-    });
+  /** 新会话加入列表，并放进指定分组（默认当前聚焦分组）后激活 */
+  function adoptSession(session: TerminalSession, groupIndex?: number) {
+    const local = withDeadline(session);
+    setSessions(current => [...current.filter(item => item.id !== local.id), local]);
+    setNow(local.expiresAt - session.expires_in * 1000);
+    updateLayout(current => addTab(current, local.id, groupIndex ?? current.focused));
+    setLastTerminalId(local.id);
   }
 
-  async function createSession() {
+  async function createSession(groupIndex?: number) {
     setCreating(true);
     setNotice("");
     try {
       const data = await apiFetch<{ session: TerminalSession }>(`${API_PATHS.terminal}/sessions`, { method: "POST", body: jsonBody({}) });
-      const session = withDeadline(data.session);
-      setSessions(current => [...current, session]);
-      setNow(session.expiresAt - data.session.expires_in * 1000);
-      setActiveId(data.session.id);
+      adoptSession(data.session, groupIndex);
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "新建终端失败");
@@ -291,10 +351,7 @@ export function TerminalWorkspace() {
         `${API_PATHS.terminal}/commands/${encodeURIComponent(group.id)}/run`,
         { method: "POST" },
       );
-      const session = withDeadline(data.session);
-      setSessions(current => [...current, session]);
-      setNow(session.expiresAt - data.session.expires_in * 1000);
-      setActiveId(data.session.id);
+      adoptSession(data.session);
       setError("");
       setNotice("");
     } catch (reason) {
@@ -305,18 +362,11 @@ export function TerminalWorkspace() {
   }
 
   const removeLocal = useCallback((id: string) => {
-    const current = sessionsRef.current;
-    const index = current.findIndex(item => item.id === id);
-    const next = current.filter(item => item.id !== id);
+    const next = sessionsRef.current.filter(item => item.id !== id);
     sessionsRef.current = next;
     setSessions(next);
-    setActiveIdState(active => {
-      if (active !== id) return active;
-      const fallback = next[Math.min(index, next.length - 1)]?.id ?? null;
-      storeActive(fallback);
-      return fallback;
-    });
-  }, []);
+    updateLayout(current => removeTab(current, id));
+  }, [updateLayout]);
 
   async function closeSession(session: LocalSession) {
     if (!window.confirm(`关闭「${session.title}」？其中正在运行的程序会被结束。`)) return;
@@ -344,6 +394,11 @@ export function TerminalWorkspace() {
     setConnected(current => (current[id] === value ? current : { ...current, [id]: value }));
   }, []);
 
+  const registerPaste = useCallback((id: string, paste: ((text: string) => void) | null) => {
+    if (paste) pasteFns.current.set(id, paste);
+    else pasteFns.current.delete(id);
+  }, []);
+
   async function commitRename() {
     if (!editing) return;
     const { id, value } = editing;
@@ -363,9 +418,127 @@ export function TerminalWorkspace() {
     if (event.key === "Escape") setEditing(null);
   }
 
+  function selectTab(id: string) {
+    updateLayout(current => activateTab(current, id));
+    if (id !== PROMPT_TAB) setLastTerminalId(id);
+  }
+
+  // ---- 标签拖放：同组排序、跨组移动、拖到分组内容区放到末尾 ----
+
+  function isTabDrag(event: ReactDragEvent) {
+    return draggingId !== null && event.dataTransfer.types.includes(TAB_MIME);
+  }
+
+  function onTabDragStart(event: ReactDragEvent<HTMLElement>, id: string) {
+    setDraggingId(id);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(TAB_MIME, id);
+    event.dataTransfer.setData("text/plain", id === PROMPT_TAB ? "提示词" : sessions.find(item => item.id === id)?.title ?? id);
+  }
+
+  function endDrag() {
+    setDraggingId(null);
+    setDropHint(null);
+  }
+
+  function hintFromTab(event: ReactDragEvent<HTMLElement>, group: number, targetId: string): DropHint {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return { group, targetId, after: event.clientX > rect.left + rect.width / 2 };
+  }
+
+  function onDragOverHint(event: ReactDragEvent<HTMLElement>, hint: DropHint) {
+    if (!isTabDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    setDropHint(current => (current && current.group === hint.group && current.targetId === hint.targetId && current.after === hint.after ? current : hint));
+  }
+
+  function onDropHint(event: ReactDragEvent<HTMLElement>, hint: DropHint) {
+    if (!isTabDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const id = draggingId;
+    endDrag();
+    if (!id || hint.targetId === id) return;
+    updateLayout(current => moveTab(current, id, hint.group, hint.targetId, hint.after));
+  }
+
+  function onTabKeyDown(event: ReactKeyboardEvent<HTMLElement>, group: number, id: string) {
+    if (event.target !== event.currentTarget || !layout) return;
+    const arrows: Record<string, "left" | "right" | "up" | "down"> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+    const direction = arrows[event.key];
+    if (event.altKey && event.shiftKey && direction) {
+      // Alt + Shift + 方向键：把标签移到相邻分组
+      event.preventDefault();
+      const target = neighborGroup(layout, group, direction);
+      if (target >= 0) updateLayout(current => moveTab(current, id, target, null, false));
+    } else if (event.altKey && (direction === "left" || direction === "right")) {
+      // Alt + 左右方向键：组内调整顺序
+      event.preventDefault();
+      const tabs = layout.groups[group].tabs;
+      const index = tabs.indexOf(id);
+      const right = direction === "right";
+      const target = tabs[index + (right ? 1 : -1)];
+      if (target) updateLayout(current => moveTab(current, id, group, target, right));
+    } else if (event.key === "Enter") selectTab(id);
+  }
+
+  // ---- 分隔条：拖动调整相邻两列 / 两行的占比，双击均分 ----
+
+  function onSplitPointerDown(event: ReactPointerEvent<HTMLElement>, kind: "col" | "row", index: number) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSplitDrag({ kind, index, pointerId: event.pointerId });
+  }
+
+  function onSplitPointerMove(event: ReactPointerEvent<HTMLElement>) {
+    const grid = gridRef.current;
+    if (!splitDrag || !grid || !layout || event.pointerId !== splitDrag.pointerId) return;
+    const rect = grid.getBoundingClientRect();
+    const { kind, index } = splitDrag;
+    const sizes = kind === "col" ? layout.colSizes : layout.rowSizes;
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    // 可分配给内容轨道的总长度（扣除分隔条与每行固定高度的标签栏）
+    const available = kind === "col"
+      ? rect.width - (layout.cols - 1) * SPLITTER_PX
+      : rect.height - layout.rows * TABBAR_PX - (layout.rows - 1) * SPLITTER_PX;
+    if (available <= 0) return;
+    let start = kind === "col" ? rect.left : rect.top + TABBAR_PX;
+    for (let i = 0; i < index; i += 1) start += sizes[i] / total * available + SPLITTER_PX + (kind === "row" ? TABBAR_PX : 0);
+    const pairPx = (sizes[index] + sizes[index + 1]) / total * available;
+    const position = (kind === "col" ? event.clientX : event.clientY) - start - SPLITTER_PX / 2;
+    const minRatio = Math.min(0.45, (kind === "col" ? 180 : 100) / pairPx);
+    const next = splitSizes(sizes, index, position / pairPx, minRatio);
+    updateLayout(current => (kind === "col" ? { ...current, colSizes: next } : { ...current, rowSizes: next }));
+  }
+
+  function onSplitPointerUp(event: ReactPointerEvent<HTMLElement>) {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    setSplitDrag(null);
+  }
+
   const remainingOf = (session: LocalSession) => Math.max(0, (session.expiresAt - now) / 1000);
-  const active = sessions.find(item => item.id === activeId) ?? null;
-  const remaining = active ? remainingOf(active) : 0;
+  const sessionById = new Map(sessions.map(item => [item.id, item]));
+  const promptDocked = layout ? groupOfTab(layout, PROMPT_TAB) >= 0 : false;
+  const multiGroup = layout ? layout.groups.length > 1 : false;
+
+  /** 某个标签当前是否显示：是所在分组的活动标签，且该分组未被其他分组的最大化遮住 */
+  const isShown = (id: string) => {
+    if (!layout) return false;
+    const group = groupOfTab(layout, id);
+    return group >= 0 && layout.groups[group].active === id && groupCell(layout, group) !== null;
+  };
+  const focusedGroup = layout?.groups[layout.focused];
+  const focusedTabId = focusedGroup?.active ?? null;
+  const focusedSession = focusedTabId && focusedTabId !== PROMPT_TAB ? sessionById.get(focusedTabId) ?? null : null;
+  // 状态栏与「粘贴到终端」的目标：优先聚焦分组的终端，其次最近使用且仍可见的终端，再其次任一可见终端
+  const targetSession = focusedSession
+    ?? (lastTerminalId && isShown(lastTerminalId) ? sessionById.get(lastTerminalId) ?? null : null)
+    ?? sessions.find(item => isShown(item.id))
+    ?? null;
+  const remaining = targetSession ? remainingOf(targetSession) : 0;
   const storageStatus = commandError
     ? "存储读取失败"
     : !commandsLoaded
@@ -373,6 +546,16 @@ export function TerminalWorkspace() {
       : commandGroups.length
         ? `已存 ${commandGroups.length} 组`
         : "尚未存储";
+
+  function pasteToTerminal(text: string): string {
+    if (!targetSession) return "没有可见的终端";
+    const paste = pasteFns.current.get(targetSession.id);
+    const content = singleLinePromptText(text);
+    if (!paste || !content) return "终端尚未就绪";
+    paste(content);
+    updateLayout(current => activateTab(current, targetSession.id));
+    return `已粘贴到「${targetSession.title}」`;
+  }
 
   useEffect(() => {
     if (!commandDialogOpen) return;
@@ -382,6 +565,72 @@ export function TerminalWorkspace() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [commandDialogOpen]);
+
+  const template = layout ? gridTemplate(layout) : null;
+  const slotStyle = (id: string): CSSProperties | undefined => {
+    if (!layout) return undefined;
+    const cell = groupCell(layout, groupOfTab(layout, id));
+    return cell ? { gridColumn: cell.column, gridRow: cell.bodyRow } : undefined;
+  };
+
+  function renderTab(group: number, id: string) {
+    if (!layout) return null;
+    const isPrompt = id === PROMPT_TAB;
+    const session = isPrompt ? null : sessionById.get(id);
+    if (!isPrompt && !session) return null;
+    const title = isPrompt ? "提示词" : session!.title;
+    const selected = layout.groups[group].active === id;
+    const hintClass = dropHint && dropHint.group === group && dropHint.targetId === id ? (dropHint.after ? " is-drop-after" : " is-drop-before") : "";
+    return (
+      <div
+        key={id}
+        role="tab"
+        aria-selected={selected}
+        tabIndex={0}
+        className={`terminal-tab${selected ? " is-active" : ""}${isPrompt ? " is-prompt" : ""}${draggingId === id ? " is-dragging" : ""}${hintClass}`}
+        draggable={editing?.id !== id}
+        onDragStart={event => onTabDragStart(event, id)}
+        onDragEnd={endDrag}
+        onDragOver={event => onDragOverHint(event, hintFromTab(event, group, id))}
+        onDrop={event => onDropHint(event, hintFromTab(event, group, id))}
+        onClick={() => selectTab(id)}
+        onKeyDown={event => onTabKeyDown(event, group, id)}
+        onDoubleClick={() => { if (session) setEditing({ id, value: session.title }); }}
+        title={isPrompt
+          ? "提示词 · 拖动可移到其他分组 · × 收回为浮动按钮"
+          : `${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名 · 约 ${formatRemaining(remainingOf(session!))}后因无操作释放`}
+      >
+        {isPrompt ? <Icon name="prompts" className="terminal-tab-icon" /> : <span className={`terminal-tab-dot${connected[id] ? " is-online" : ""}`} />}
+        {editing?.id === id ? (
+          <input
+            className="terminal-tab-input"
+            value={editing.value}
+            autoFocus
+            maxLength={40}
+            onChange={event => setEditing({ id, value: event.target.value })}
+            onBlur={() => void commitRename()}
+            onKeyDown={onRenameKey}
+            onClick={event => event.stopPropagation()}
+          />
+        ) : (
+          <span className="terminal-tab-title">{title}</span>
+        )}
+        <button
+          type="button"
+          className="terminal-tab-close"
+          aria-label={isPrompt ? "收回提示词面板" : `关闭 ${title}`}
+          title={isPrompt ? "收回为浮动按钮（草稿保留）" : "关闭终端"}
+          onClick={event => {
+            event.stopPropagation();
+            if (isPrompt) updateLayout(undockPrompt);
+            else void closeSession(session!);
+          }}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="terminal-workspace">
@@ -394,7 +643,7 @@ export function TerminalWorkspace() {
               key={group.id}
               onClick={() => void runCommandGroup(group)}
               disabled={runningCommandId === group.id}
-              title={`新建终端并执行：\n${group.commands.join("\n")}`}
+              title={`在当前分组新建终端并执行：\n${group.commands.join("\n")}`}
             >
               <span className="terminal-command-name">{group.name}</span>
             </button>
@@ -409,65 +658,26 @@ export function TerminalWorkspace() {
         <button type="button" className="terminal-command-manage" onClick={() => { ensureFloatPosition(); setManagerOpen(true); setCommandDialogOpen(false); }} title="管理命令组">
           管理
         </button>
-      </div>
-      <div className="terminal-tabbar" role="tablist" aria-label="终端列表">
-        <div className="terminal-tabs">
-          {sessions.map(session => (
-            <div
-              key={session.id}
-              role="tab"
-              aria-selected={session.id === activeId}
-              tabIndex={0}
-              className={`terminal-tab${session.id === activeId ? " is-active" : ""}${draggingId === session.id ? " is-dragging" : ""}`}
-              draggable={editing?.id !== session.id}
-              onDragStart={event => { setDraggingId(session.id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", session.id); }}
-              onDragEnd={() => setDraggingId(null)}
-              onDragOver={event => { if (draggingId && draggingId !== session.id) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }}
-              onDrop={event => { event.preventDefault(); if (draggingId) { const rect = event.currentTarget.getBoundingClientRect(); moveSession(draggingId, session.id, event.clientX > rect.left + rect.width / 2); } setDraggingId(null); }}
-              onClick={() => setActiveId(session.id)}
-              onKeyDown={event => {
-                if (event.target !== event.currentTarget) return;
-                if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-                  event.preventDefault();
-                  const index = sessions.findIndex(item => item.id === session.id);
-                  const right = event.key === "ArrowRight";
-                  const target = sessions[index + (right ? 1 : -1)];
-                  if (target) moveSession(session.id, target.id, right);
-                } else if (event.key === "Enter") setActiveId(session.id);
-              }}
-              onDoubleClick={() => setEditing({ id: session.id, value: session.title })}
-              title={`${session.title} · 拖动排序，Alt + 方向键调整顺序 · 双击重命名 · 约 ${formatRemaining(remainingOf(session))}后因无操作释放`}
+        <span className="terminal-commandbar-divider" aria-hidden="true" />
+        {layout ? (
+          <>
+            <LayoutPicker
+              layout={layout}
+              onPick={(cols, rows) => updateLayout(current => resizeGrid(current, cols, rows))}
+              onReset={() => updateLayout(resetSizes)}
+            />
+            <button
+              type="button"
+              className="terminal-command-manage terminal-prompt-dock"
+              aria-pressed={promptDocked}
+              title={promptDocked ? "把提示词收回为浮动按钮" : "把提示词停靠为一个分组面板"}
+              onClick={() => updateLayout(current => (groupOfTab(current, PROMPT_TAB) >= 0 ? undockPrompt(current) : dockPrompt(current)))}
             >
-              <span className={`terminal-tab-dot${connected[session.id] ? " is-online" : ""}`} />
-              {editing?.id === session.id ? (
-                <input
-                  className="terminal-tab-input"
-                  value={editing.value}
-                  autoFocus
-                  maxLength={40}
-                  onChange={event => setEditing({ id: session.id, value: event.target.value })}
-                  onBlur={() => void commitRename()}
-                  onKeyDown={onRenameKey}
-                  onClick={event => event.stopPropagation()}
-                />
-              ) : (
-                <span className="terminal-tab-title">{session.title}</span>
-              )}
-              <button
-                type="button"
-                className="terminal-tab-close"
-                aria-label={`关闭 ${session.title}`}
-                title="关闭终端"
-                onClick={event => { event.stopPropagation(); void closeSession(session); }}
-              >
-                <Icon name="close" />
-              </button>
-            </div>
-          ))}
-        </div>
-        <button type="button" className="terminal-new" onClick={() => void createSession()} disabled={creating} title="新建终端" aria-label="新建终端">
-          <Icon name="plus" />
-        </button>
+              <Icon name="prompts" />
+              提示词
+            </button>
+          </>
+        ) : null}
       </div>
 
       {error ? <div className="terminal-message is-error">{error}</div> : null}
@@ -478,26 +688,190 @@ export function TerminalWorkspace() {
         </div>
       ) : null}
 
-      <div className="terminal-stage">
-        {sessions.map(session => (
-          <TerminalView key={session.id} sessionId={session.id} active={session.id === activeId} selectionMode={!!selectionModes[session.id]} onEnded={onEnded} onActivity={onActivity} onStatus={onStatus} />
-        ))}
-        {loaded && sessions.length === 0 ? (
-          <div className="terminal-empty">
-            <p>还没有终端。终端在关闭网页后继续运行，{formatRemaining(timeoutSeconds)}无操作后自动释放。</p>
-            <Button onClick={() => void createSession()} disabled={creating}>新建终端</Button>
-          </div>
-        ) : null}
-      </div>
+      {layout && template ? (
+        <div
+          ref={gridRef}
+          className={`terminal-grid${multiGroup ? " is-multi" : ""}${splitDrag ? ` is-resizing is-resizing-${splitDrag.kind}` : ""}${draggingId ? " is-dragging-tab" : ""}`}
+          style={{ gridTemplateColumns: template.columns, gridTemplateRows: template.rows }}
+        >
+          {layout.groups.map((group, index) => {
+            const cell = groupCell(layout, index);
+            if (!cell) return null;
+            const focused = layout.focused === index;
+            const appendHint: DropHint = { group: index, targetId: null, after: false };
+            return (
+              <Fragment key={`group-${index}`}>
+                <div
+                  className={`terminal-tabbar${focused ? " is-focused" : ""}${dropHint?.group === index && dropHint.targetId === null ? " is-drop-target" : ""}`}
+                  style={{ gridColumn: cell.column, gridRow: cell.tabRow }}
+                  role="tablist"
+                  aria-label={multiGroup ? `终端分组 ${index + 1}` : "终端列表"}
+                  onPointerDown={() => updateLayout(current => focusGroup(current, index))}
+                  onDragOver={event => onDragOverHint(event, appendHint)}
+                  onDrop={event => onDropHint(event, appendHint)}
+                >
+                  <div className="terminal-tabs">
+                    {group.tabs.map(id => renderTab(index, id))}
+                  </div>
+                  <button type="button" className="terminal-new" onClick={() => void createSession(index)} disabled={creating} title="在此分组新建终端" aria-label="在此分组新建终端">
+                    <Icon name="plus" />
+                  </button>
+                  {multiGroup ? (
+                    <button
+                      type="button"
+                      className="terminal-new terminal-zoom"
+                      onClick={() => updateLayout(current => ({ ...current, focused: index, zoomed: current.zoomed === index ? null : index }))}
+                      title={layout.zoomed === index ? "还原分组布局" : "临时最大化此分组"}
+                      aria-label={layout.zoomed === index ? "还原分组布局" : "最大化此分组"}
+                      aria-pressed={layout.zoomed === index}
+                    >
+                      <Icon name={layout.zoomed === index ? "restore" : "maximize"} />
+                    </button>
+                  ) : null}
+                </div>
+                <div
+                  className={`terminal-group-body${focused ? " is-focused" : ""}`}
+                  style={{ gridColumn: cell.column, gridRow: cell.bodyRow }}
+                  onPointerDown={() => updateLayout(current => focusGroup(current, index))}
+                >
+                  {!group.tabs.length ? (
+                    <div className="terminal-empty">
+                      {loaded && sessions.length === 0 && !promptDocked ? (
+                        <p>还没有终端。终端在关闭网页后继续运行，{formatRemaining(timeoutSeconds)}无操作后自动释放。</p>
+                      ) : (
+                        <p>{multiGroup ? `空分组 ${index + 1}：把上方的标签拖到这里，或新建一个终端。` : "把标签拖到这里，或新建一个终端。"}</p>
+                      )}
+                      <div className="terminal-empty-actions">
+                        <Button onClick={() => void createSession(index)} disabled={creating}>新建终端</Button>
+                        {!promptDocked ? (
+                          <Button variant="secondary" onClick={() => updateLayout(current => addTab(current, PROMPT_TAB, index))}>放入提示词</Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </Fragment>
+            );
+          })}
 
-      {active ? (
+          {layout.zoomed === null ? Array.from({ length: layout.cols - 1 }, (_, index) => (
+            <div
+              key={`split-col-${index}`}
+              className={`terminal-splitter is-col${splitDrag?.kind === "col" && splitDrag.index === index ? " is-active" : ""}`}
+              style={{ gridColumn: index * 2 + 2, gridRow: "1 / -1" }}
+              role="separator"
+              aria-orientation="vertical"
+              title="拖动调整宽度，双击均分"
+              onPointerDown={event => onSplitPointerDown(event, "col", index)}
+              onPointerMove={onSplitPointerMove}
+              onPointerUp={onSplitPointerUp}
+              onPointerCancel={onSplitPointerUp}
+              onDoubleClick={() => updateLayout(current => ({ ...current, colSizes: current.colSizes.map(() => 1) }))}
+            />
+          )) : null}
+          {layout.zoomed === null ? Array.from({ length: layout.rows - 1 }, (_, index) => (
+            <div
+              key={`split-row-${index}`}
+              className={`terminal-splitter is-row${splitDrag?.kind === "row" && splitDrag.index === index ? " is-active" : ""}`}
+              style={{ gridColumn: "1 / -1", gridRow: index * 3 + 3 }}
+              role="separator"
+              aria-orientation="horizontal"
+              title="拖动调整高度，双击均分"
+              onPointerDown={event => onSplitPointerDown(event, "row", index)}
+              onPointerMove={onSplitPointerMove}
+              onPointerUp={onSplitPointerUp}
+              onPointerCancel={onSplitPointerUp}
+              onDoubleClick={() => updateLayout(current => ({ ...current, rowSizes: current.rowSizes.map(() => 1) }))}
+            />
+          )) : null}
+
+          {/* 终端实例始终是网格的直接子元素、按会话 id 保持稳定，跨分组移动只改网格位置，不会重建 xterm 或断开连接 */}
+          {sessions.map(session => {
+            const shown = isShown(session.id);
+            const group = groupOfTab(layout, session.id);
+            return (
+              <div
+                key={session.id}
+                className="terminal-slot"
+                style={slotStyle(session.id)}
+                hidden={!shown}
+                onPointerDownCapture={() => {
+                  setLastTerminalId(session.id);
+                  if (group >= 0) updateLayout(current => focusGroup(current, group));
+                }}
+                onFocusCapture={() => {
+                  setLastTerminalId(session.id);
+                  if (group >= 0) updateLayout(current => focusGroup(current, group));
+                }}
+              >
+                <TerminalView
+                  sessionId={session.id}
+                  active={shown}
+                  focused={shown && group === layout.focused}
+                  selectionMode={!!selectionModes[session.id]}
+                  onEnded={onEnded}
+                  onActivity={onActivity}
+                  onStatus={onStatus}
+                  registerPaste={registerPaste}
+                />
+              </div>
+            );
+          })}
+          {promptDocked ? (
+            <div
+              key={PROMPT_TAB}
+              className="terminal-slot terminal-prompt-slot"
+              style={slotStyle(PROMPT_TAB)}
+              hidden={!isShown(PROMPT_TAB)}
+              onPointerDownCapture={() => updateLayout(current => focusGroup(current, groupOfTab(current, PROMPT_TAB)))}
+            >
+              <PromptPad
+                className="is-docked"
+                extraAction={{
+                  label: targetSession ? "粘贴到终端" : "无可见终端",
+                  title: targetSession
+                    ? `合并为单行后粘贴到「${targetSession.title}」（不按回车），Ctrl + Enter 同样可用`
+                    : "先在任一分组打开终端",
+                  disabled: !targetSession,
+                  onRun: pasteToTerminal,
+                }}
+              />
+            </div>
+          ) : null}
+
+          {/* 拖动标签时覆盖在各分组内容区上的落点，避免 xterm 吞掉拖放事件 */}
+          {draggingId ? layout.groups.map((group, index) => {
+            const cell = groupCell(layout, index);
+            if (!cell) return null;
+            const hint: DropHint = { group: index, targetId: null, after: false };
+            const active = dropHint?.group === index && dropHint.targetId === null;
+            return (
+              <div
+                key={`drop-${index}`}
+                className={`terminal-drop-zone${active ? " is-active" : ""}`}
+                style={{ gridColumn: cell.column, gridRow: cell.bodyRow }}
+                onDragOver={event => onDragOverHint(event, hint)}
+                onDragLeave={() => setDropHint(current => (current === hint || current?.group === index && current.targetId === null ? null : current))}
+                onDrop={event => onDropHint(event, hint)}
+              >
+                <span>{group.tabs.includes(draggingId) ? "放到本组末尾" : `移到分组 ${index + 1}`}</span>
+              </div>
+            );
+          }) : null}
+        </div>
+      ) : <div className="terminal-grid" />}
+
+      {targetSession ? (
         <div className="terminal-statusbar">
-          <span>PID {active.pid}</span>
-          <span>{connected[active.id] ? "已连接" : "连接中…"}</span>
+          {multiGroup ? <span className="terminal-statusbar-title">{targetSession.title}</span> : null}
+          <span>PID {targetSession.pid}</span>
+          <span>{connected[targetSession.id] ? "已连接" : "连接中…"}</span>
           <span>约 {formatRemaining(remaining)}后因无操作释放</span>
-          <button type="button" className="terminal-selection-toggle" aria-pressed={!!selectionModes[active.id]} title="开启后可跨行拖选，拖到上下边缘或滚动滚轮可延长选区" onClick={() => setSelectionModes(current => ({ ...current, [active.id]: !current[active.id] }))}>文字选择 {selectionModes[active.id] ? "开" : "关"}</button>
+          <button type="button" className="terminal-selection-toggle" aria-pressed={!!selectionModes[targetSession.id]} title="开启后可跨行拖选，拖到上下边缘或滚动滚轮可延长选区" onClick={() => setSelectionModes(current => ({ ...current, [targetSession.id]: !current[targetSession.id] }))}>文字选择 {selectionModes[targetSession.id] ? "开" : "关"}</button>
         </div>
       ) : null}
+
+      {layout && !promptDocked ? <PromptFloat /> : null}
 
       {commandDialogOpen ? createPortal(
         <section

@@ -14,11 +14,16 @@ export type TerminalEndReason = "exit" | "released" | "closed" | "missing" | "fo
 
 interface TerminalViewProps {
   sessionId: string;
+  /** 是否显示（所在分组的当前标签）；多分组时可同时有多个终端显示 */
   active: boolean;
+  /** 是否为当前聚焦分组的终端，变为 true 时获取键盘焦点 */
+  focused: boolean;
   selectionMode: boolean;
   onEnded: (id: string, reason: TerminalEndReason) => void;
   onActivity: (id: string) => void;
   onStatus: (id: string, connected: boolean) => void;
+  /** 注册向该终端粘贴文本的函数（遵循 bracketed paste），卸载时传 null */
+  registerPaste?: (id: string, paste: ((text: string) => void) | null) => void;
 }
 
 const CLOSE_RELEASED = 4000;
@@ -61,7 +66,7 @@ function readTheme(): ITheme {
   };
 }
 
-export default function TerminalView({ sessionId, active, selectionMode, onEnded, onActivity, onStatus }: TerminalViewProps) {
+export default function TerminalView({ sessionId, active, focused, selectionMode, onEnded, onActivity, onStatus, registerPaste }: TerminalViewProps) {
   const [menu, setMenu] = useState<{ x: number; y: number; selection: string; message: string } | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -70,10 +75,10 @@ export default function TerminalView({ sessionId, active, selectionMode, onEnded
   const scheduleFitRef = useRef<(() => void) | null>(null);
   const activeRef = useRef(active);
   // 回调放进 ref，避免父组件重渲染导致终端重建
-  const callbacks = useRef({ onEnded, onActivity, onStatus });
+  const callbacks = useRef({ onEnded, onActivity, onStatus, registerPaste });
   useEffect(() => {
-    callbacks.current = { onEnded, onActivity, onStatus };
-  }, [onEnded, onActivity, onStatus]);
+    callbacks.current = { onEnded, onActivity, onStatus, registerPaste };
+  }, [onEnded, onActivity, onStatus, registerPaste]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -104,6 +109,11 @@ export default function TerminalView({ sessionId, active, selectionMode, onEnded
       return false;
     });
     termRef.current = term;
+    // term.paste 会按应用是否开启 bracketed paste 包裹文本，并把换行转为回车，经 onData 发送
+    callbacks.current.registerPaste?.(sessionId, text => {
+      term.paste(text);
+      term.focus();
+    });
 
     let socket: WebSocket | null = null;
     let disposed = false;
@@ -218,6 +228,7 @@ export default function TerminalView({ sessionId, active, selectionMode, onEnded
       resizeListener.dispose();
       selectionRef.current?.cancel();
       socket?.close();
+      callbacks.current.registerPaste?.(sessionId, null);
       term.dispose();
       termRef.current = null;
       scheduleFitRef.current = null;
@@ -242,10 +253,15 @@ export default function TerminalView({ sessionId, active, selectionMode, onEnded
     const frame = window.requestAnimationFrame(() => {
       if (!active) { setMenu(null); return; }
       scheduleFitRef.current?.();
-      termRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [active]);
+
+  useEffect(() => {
+    if (!active || !focused) return;
+    const frame = window.requestAnimationFrame(() => termRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [active, focused]);
 
   useEffect(() => {
     if (!menu) return;

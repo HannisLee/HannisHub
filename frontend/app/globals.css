@@ -1512,15 +1512,42 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .terminal-command-new svg { width: 11px; height: 11px; }
 .terminal-command-manage { display: inline-flex; height: 22px; flex: 0 0 auto; align-items: center; padding: 0 var(--space-2); border: 1px solid var(--color-control-border); border-radius: var(--radius-pill); background: transparent; color: var(--color-text-secondary); font-size: 12px; font-weight: 600; }
 .terminal-command-manage:hover { border-color: var(--color-text-muted); background: var(--color-surface-hover); color: var(--color-text-primary); }
-.terminal-tabbar { display: flex; flex: 0 0 auto; align-items: stretch; border-bottom: 1px solid var(--color-divider); background: var(--color-surface); }
+.terminal-commandbar-divider { width: 1px; height: 16px; flex: 0 0 auto; background: var(--color-divider); }
+.terminal-layout-picker { position: relative; flex: 0 0 auto; }
+.terminal-layout-button, .terminal-prompt-dock { gap: 5px; font-variant-numeric: tabular-nums; }
+.terminal-layout-button svg, .terminal-prompt-dock svg { width: 13px; height: 13px; }
+.terminal-prompt-dock[aria-pressed="true"] { border-color: var(--color-brand); color: var(--color-brand); }
+.terminal-layout-popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; width: 208px; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.terminal-layout-grid { display: grid; gap: 4px; }
+.terminal-layout-cell { height: 34px; padding: 0; border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); background: transparent; cursor: pointer; transition: background-color 100ms ease, border-color 100ms ease; }
+.terminal-layout-cell.is-lit { border-color: var(--color-brand); background: color-mix(in srgb, var(--color-brand) 22%, transparent); }
+.terminal-layout-caption { display: grid; gap: 2px; margin: var(--space-2) 0 0; color: var(--color-text-primary); font-size: 12px; }
+.terminal-layout-caption span { color: var(--color-text-muted); font-size: 11px; }
+.terminal-layout-reset { width: 100%; height: 26px; margin-top: var(--space-2); border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font-size: 12px; }
+.terminal-layout-reset:hover { border-color: var(--color-text-muted); background: var(--color-surface-hover); color: var(--color-text-primary); }
+/* 分组网格：每组 = 标签栏 + 内容区；终端实例是网格直接子元素，按所在分组定位 */
+.terminal-grid { display: grid; min-height: 0; flex: 1 1 auto; background: var(--color-surface); }
+.terminal-grid.is-resizing { user-select: none; }
+.terminal-grid.is-resizing-col { cursor: col-resize; }
+.terminal-grid.is-resizing-row { cursor: row-resize; }
+.terminal-grid.is-resizing .terminal-slot { pointer-events: none; }
+.terminal-tabbar { display: flex; min-width: 0; align-items: stretch; border-bottom: 1px solid var(--color-divider); background: var(--color-surface); }
+.terminal-tabbar.is-drop-target { background: color-mix(in srgb, var(--color-brand) 8%, var(--color-surface)); }
 .terminal-tabs { display: flex; min-width: 0; flex: 1 1 auto; overflow-x: auto; scrollbar-width: none; }
 .terminal-tabs::-webkit-scrollbar { display: none; }
-.terminal-tab { position: relative; display: flex; flex: 0 0 auto; max-width: 220px; align-items: center; gap: var(--space-2); height: 40px; padding: 0 var(--space-2) 0 var(--space-4); border-right: 1px solid var(--color-divider); color: var(--color-text-muted); font-size: 13px; cursor: pointer; user-select: none; transition: background-color 160ms ease, color 160ms ease; }
+.terminal-tab { position: relative; display: flex; flex: 0 0 auto; max-width: 220px; align-items: center; gap: var(--space-2); padding: 0 var(--space-2) 0 var(--space-4); border-right: 1px solid var(--color-divider); color: var(--color-text-muted); font-size: 13px; cursor: pointer; user-select: none; transition: background-color 160ms ease, color 160ms ease; }
 .terminal-tab.is-dragging { opacity: 0.45; }
 .terminal-tab:hover { background: var(--color-surface-hover); color: var(--color-text-secondary); }
 .terminal-tab.is-active { background: var(--color-surface-soft); color: var(--color-text-primary); }
 .terminal-tab.is-active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 1px; background: var(--color-surface-soft); content: ""; }
 .terminal-tab.is-active::before { position: absolute; top: 0; right: 0; left: 0; height: 2px; background: var(--color-brand); content: ""; }
+.terminal-grid.is-multi .terminal-tab { max-width: 180px; padding-left: var(--space-3); font-size: 12.5px; }
+/* 多分组时只有聚焦分组的活动标签使用品牌色，其余分组用弱化色区分 */
+.terminal-grid.is-multi .terminal-tabbar:not(.is-focused) .terminal-tab.is-active::before { background: var(--color-control-border); }
+.terminal-grid.is-multi .terminal-tabbar:not(.is-focused) .terminal-tab.is-active { color: var(--color-text-secondary); }
+.terminal-tab.is-drop-before { box-shadow: inset 2px 0 0 var(--color-brand); }
+.terminal-tab.is-drop-after { box-shadow: inset -2px 0 0 var(--color-brand); }
+.terminal-tab-icon { width: 14px; height: 14px; flex: 0 0 auto; color: var(--color-brand); }
 .terminal-tab-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: var(--radius-pill); background: var(--color-control-border); }
 .terminal-tab-dot.is-online { background: var(--color-success); }
 .terminal-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1530,13 +1557,32 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .terminal-tab:hover .terminal-tab-close, .terminal-tab.is-active .terminal-tab-close, .terminal-tab-close:focus-visible { opacity: 1; }
 .terminal-tab-close:hover, .terminal-new:hover, .terminal-message-dismiss:hover { background: var(--color-surface-hover); color: var(--color-text-primary); }
 .terminal-tab-close svg { width: 14px; height: 14px; }
-.terminal-new { width: 40px; height: 40px; border-left: 1px solid var(--color-divider); }
+.terminal-new { width: 36px; border-left: 1px solid var(--color-divider); }
+.terminal-zoom svg { width: 15px; height: 15px; }
+.terminal-zoom[aria-pressed="true"] { color: var(--color-brand); }
 .terminal-new svg { width: 18px; height: 18px; }
 .terminal-message { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-divider); color: var(--color-text-secondary); font-size: 13px; }
 .terminal-message.is-error { color: var(--color-error); }
 .terminal-message-dismiss { width: 22px; height: 22px; border-radius: var(--radius-sm); }
 .terminal-message-dismiss svg { width: 14px; height: 14px; }
-.terminal-stage { position: relative; min-height: 0; flex: 1 1 auto; background: var(--color-surface-soft); }
+.terminal-group-body { position: relative; min-width: 0; min-height: 0; background: var(--color-surface-soft); }
+.terminal-grid.is-multi .terminal-group-body.is-focused { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-brand) 28%, transparent); }
+.terminal-slot { position: relative; z-index: 1; min-width: 0; min-height: 0; }
+.terminal-slot[hidden] { display: none; }
+.terminal-prompt-slot { display: flex; padding: var(--space-3); }
+.terminal-splitter { position: relative; z-index: 3; background: var(--color-surface); touch-action: none; }
+.terminal-splitter::after { position: absolute; background: var(--color-divider); content: ""; transition: background-color 120ms ease; }
+.terminal-splitter.is-col { cursor: col-resize; }
+.terminal-splitter.is-col::after { top: 0; bottom: 0; left: calc(50% - 0.5px); width: 1px; }
+.terminal-splitter.is-row { cursor: row-resize; }
+.terminal-splitter.is-row::after { top: calc(50% - 0.5px); right: 0; left: 0; height: 1px; }
+.terminal-splitter:hover::after, .terminal-splitter.is-active::after { background: var(--color-brand); }
+.terminal-splitter.is-col:hover::after, .terminal-splitter.is-col.is-active::after { left: calc(50% - 1px); width: 2px; }
+.terminal-splitter.is-row:hover::after, .terminal-splitter.is-row.is-active::after { top: calc(50% - 1px); height: 2px; }
+.terminal-drop-zone { z-index: 4; display: grid; margin: var(--space-2); place-items: center; border: 1px dashed var(--color-control-border); border-radius: var(--radius-md); background: color-mix(in srgb, var(--color-surface-soft) 78%, transparent); color: var(--color-text-muted); font-size: 12px; transition: border-color 100ms ease, background-color 100ms ease, color 100ms ease; }
+.terminal-drop-zone span { pointer-events: none; }
+.terminal-drop-zone.is-active { border-color: var(--color-brand); background: color-mix(in srgb, var(--color-brand) 12%, var(--color-surface-soft)); color: var(--color-brand); }
+.terminal-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
 .terminal-view { position: absolute; inset: var(--space-2) var(--space-2) var(--space-1) var(--space-3); }
 .terminal-view[hidden] { display: none; }
 .terminal-view .xterm { height: 100%; }
@@ -1548,8 +1594,9 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .terminal-context-menu button:disabled { color: var(--color-text-muted); }
 .terminal-context-menu button span, .terminal-context-menu p { color: var(--color-text-muted); font-size: 12px; }
 .terminal-context-menu p { margin: var(--space-1) var(--space-2); }
-.terminal-empty { display: grid; height: 100%; place-content: center; justify-items: center; gap: var(--space-4); padding: var(--space-6); color: var(--color-text-secondary); font-size: 14px; text-align: center; }
+.terminal-empty { display: grid; height: 100%; overflow: auto; place-content: center; justify-items: center; gap: var(--space-4); padding: var(--space-6); color: var(--color-text-secondary); font-size: 14px; text-align: center; }
 .terminal-empty p { max-width: 420px; margin: 0; }
+.terminal-statusbar-title { max-width: 240px; overflow: hidden; color: var(--color-text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .terminal-statusbar { display: flex; flex: 0 0 auto; gap: var(--space-5); padding: var(--space-1) var(--space-4); border-top: 1px solid var(--color-divider); color: var(--color-text-muted); font: 400 12px/1.8 var(--font-mono); }
 .terminal-selection-toggle { margin-left: auto; padding: 0 var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: inherit; white-space: nowrap; }
 .terminal-selection-toggle[aria-pressed="true"] { border-color: var(--color-brand); color: var(--color-brand); }
@@ -1582,6 +1629,8 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .prompt-float-bubble:active { cursor: grabbing; }
 .prompt-float-bubble svg { width: 20px; height: 20px; }
 .prompt-float-panel { position: fixed; z-index: 40; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.prompt-pad { display: flex; min-width: 0; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: var(--space-2); }
+.prompt-pad.is-docked .prompt-float-input { font-size: 14px; line-height: 1.7; }
 .prompt-float-input { min-height: 0; flex: 1 1 auto; resize: none; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text-primary); font: 400 14px/1.6 var(--font-ui); }
 .prompt-float-input:focus { border-color: var(--color-brand); outline: none; }
 .prompt-float-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); }

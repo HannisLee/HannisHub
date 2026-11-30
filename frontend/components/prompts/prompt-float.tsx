@@ -8,7 +8,7 @@ import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
 
 /**
- * 可拖动的浮动提示词：点击展开输入框，仅提供复制与归档。
+ * 可拖动的浮动提示词：点击展开输入框，仅提供复制与归档；终端页还可把同一编辑区停靠为分组面板。
  * 归档写入提示词模块同一后台（/prompt/api/prompts），会出现在「提示词」页的归档列表中。
  */
 
@@ -59,28 +59,147 @@ function panelPlacement(bubble: Point): { left: number; top: number; width: numb
   return { left, top, width, height };
 }
 
-export function PromptFloat() {
-  const [position, setPosition] = useState<Point | null>(null);
-  const [open, setOpen] = useState(false);
+interface PromptPadProps {
+  /** 停靠模式下的额外操作，例如粘贴到终端 */
+  extraAction?: { label: string; title?: string; disabled?: boolean; onRun: (text: string) => string | void } | null;
+  autoFocus?: boolean;
+  className?: string;
+  onEscape?: () => void;
+}
+
+/**
+ * 提示词编辑区：输入框 + 复制 / 归档，浮动面板与终端分组停靠面板共用。
+ * 草稿实时写入 localStorage，两种形态之间切换不丢内容。
+ */
+export function PromptPad({ extraAction = null, autoFocus = false, className = "", onEscape }: PromptPadProps) {
   const [text, setText] = useState("");
+  const [loaded, setLoaded] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
-  const dragRef = useRef<{ startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageTokenRef = useRef(0);
 
-  // 首次挂载：恢复拖动位置（默认右下角）与草稿；延后一帧执行，避免在 effect 中同步 setState
+  // 挂载后恢复草稿；延后一帧执行，避免在 effect 中同步 setState
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        setText(window.localStorage.getItem(DRAFT_KEY) || "");
+      } catch {
+        // 存储不可用时从空白开始
+      }
+      setLoaded(true);
+      if (autoFocus) textareaRef.current?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [autoFocus]);
+
+  function update(value: string) {
+    setText(value);
+    writeStorage(DRAFT_KEY, value || null);
+  }
+
+  const showMessage = useCallback((value: string, isError = false) => {
+    const token = ++messageTokenRef.current;
+    setMessage(value);
+    setError(isError);
+    window.setTimeout(() => {
+      if (messageTokenRef.current === token) setMessage("");
+    }, 2400);
+  }, []);
+
+  function copy() {
+    const content = singleLinePromptText(text);
+    if (!content) {
+      showMessage("当前提示词为空");
+      return;
+    }
+    const label = content !== text.trim() ? "已复制（单行）" : "已复制";
+    void copyToClipboard(content).then(copied => showMessage(copied ? label : "复制失败，请手动选择文本", !copied));
+  }
+
+  async function archive() {
+    if (archiving) return;
+    if (!text.trim()) {
+      showMessage("提示词为空，不能归档");
+      return;
+    }
+    const content = text;
+    setArchiving(true);
+    try {
+      await apiFetch(`${API_PATHS.prompts}/prompts`, {
+        method: "POST",
+        body: jsonBody({ content, raw_content: content, polished_content: "" }),
+      });
+      // 归档期间若又输入了新内容则保留，避免误清
+      setText(current => {
+        if (current !== content) return current;
+        writeStorage(DRAFT_KEY, null);
+        return "";
+      });
+      showMessage("已归档到提示词");
+    } catch (value) {
+      showMessage(`归档失败：${errorMessage(value)}`, true);
+    } finally {
+      setArchiving(false);
+    }
+  }
+
+  function runExtra() {
+    if (!extraAction) return;
+    if (!text.trim()) {
+      showMessage("当前提示词为空");
+      return;
+    }
+    const result = extraAction.onRun(text);
+    if (result) showMessage(result);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape" && onEscape) onEscape();
+    // Ctrl / Cmd + Enter：有额外操作（粘贴到终端）时执行它，否则复制
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      if (extraAction && !extraAction.disabled) runExtra();
+      else copy();
+    }
+  }
+
+  return (
+    <div className={`prompt-pad ${className}`.trim()} onKeyDown={onKeyDown}>
+      <textarea
+        ref={textareaRef}
+        className="prompt-float-input"
+        value={text}
+        onChange={event => update(event.target.value)}
+        placeholder={loaded ? "在这里输入或粘贴提示词…" : ""}
+        spellCheck={false}
+      />
+      <div className="prompt-float-actions">
+        <span className={`prompt-float-status${error ? " is-error" : ""}`} role="status">
+          {message || (text ? `${text.length} 字` : "")}
+        </span>
+        {extraAction ? (
+          <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled} title={extraAction.title}>{extraAction.label}</Button>
+        ) : null}
+        <Button variant="secondary" size="sm" onClick={copy}>复制</Button>
+        <Button size="sm" onClick={() => void archive()} disabled={archiving}>{archiving ? "归档中…" : "归档"}</Button>
+      </div>
+    </div>
+  );
+}
+
+export function PromptFloat() {
+  const [position, setPosition] = useState<Point | null>(null);
+  const [open, setOpen] = useState(false);
+  const dragRef = useRef<{ startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
+
+  // 首次挂载：恢复拖动位置（默认右下角）；延后一帧执行，避免在 effect 中同步 setState
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const stored = readJson<Point>(POSITION_KEY);
       const fallback = { x: window.innerWidth - BUBBLE - 24, y: window.innerHeight - BUBBLE - 56 };
       setPosition(clampPoint(stored && Number.isFinite(stored.x) && Number.isFinite(stored.y) ? stored : fallback));
-      try {
-        setText(window.localStorage.getItem(DRAFT_KEY) || "");
-      } catch {
-        return;
-      }
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -90,25 +209,6 @@ export function PromptFloat() {
     const onResize = () => setPosition(current => (current ? clampPoint(current) : current));
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  // 草稿自动暂存
-  useEffect(() => {
-    const timer = window.setTimeout(() => writeStorage(DRAFT_KEY, text || null), 300);
-    return () => window.clearTimeout(timer);
-  }, [text]);
-
-  useEffect(() => {
-    if (open) textareaRef.current?.focus();
-  }, [open]);
-
-  const showMessage = useCallback((value: string, isError = false) => {
-    const token = ++messageTokenRef.current;
-    setMessage(value);
-    setError(isError);
-    window.setTimeout(() => {
-      if (messageTokenRef.current === token) setMessage("");
-    }, 2400);
   }, []);
 
   function onPointerDown(event: PointerEvent<HTMLButtonElement>) {
@@ -142,43 +242,6 @@ export function PromptFloat() {
     setOpen(value => !value);
   }
 
-  function copy() {
-    const content = singleLinePromptText(text);
-    if (!content) {
-      showMessage("当前提示词为空");
-      return;
-    }
-    const label = content !== text.trim() ? "已复制（单行）" : "已复制";
-    void copyToClipboard(content).then(copied => showMessage(copied ? label : "复制失败，请手动选择文本", !copied));
-  }
-
-  async function archive() {
-    if (archiving) return;
-    if (!text.trim()) {
-      showMessage("提示词为空，不能归档");
-      return;
-    }
-    const content = text;
-    setArchiving(true);
-    try {
-      await apiFetch(`${API_PATHS.prompts}/prompts`, {
-        method: "POST",
-        body: jsonBody({ content, raw_content: content, polished_content: "" }),
-      });
-      // 归档期间若又输入了新内容则保留，避免误清
-      setText(current => (current === content ? "" : current));
-      showMessage("已归档到提示词");
-    } catch (value) {
-      showMessage(`归档失败：${errorMessage(value)}`, true);
-    } finally {
-      setArchiving(false);
-    }
-  }
-
-  function onPanelKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Escape") setOpen(false);
-  }
-
   if (!position) return null;
   const panel = open ? panelPlacement(position) : null;
 
@@ -205,21 +268,8 @@ export function PromptFloat() {
           style={{ left: panel.left, top: panel.top, width: panel.width, height: panel.height }}
           role="dialog"
           aria-label="提示词"
-          onKeyDown={onPanelKeyDown}
         >
-          <textarea
-            ref={textareaRef}
-            className="prompt-float-input"
-            value={text}
-            onChange={event => setText(event.target.value)}
-            placeholder="在这里输入或粘贴提示词…"
-            spellCheck={false}
-          />
-          <div className="prompt-float-actions">
-            <span className={`prompt-float-status${error ? " is-error" : ""}`} role="status">{message}</span>
-            <Button variant="secondary" size="sm" onClick={copy}>复制</Button>
-            <Button size="sm" onClick={() => void archive()} disabled={archiving}>{archiving ? "归档中…" : "归档"}</Button>
-          </div>
+          <PromptPad autoFocus onEscape={() => setOpen(false)} />
         </div>
       ) : null}
     </>
