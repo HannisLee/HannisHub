@@ -142,6 +142,7 @@ HannisHub/
 - `/llama/gpu`、`/llama/downloads`、`/llama/asr`、`/llama/settings`：GPU 监控、模型下载、ASR 转写与模型设置页面
 - `/server/connections`、`/server/tasks`：远程服务器模块页面。该分组当前从侧栏隐藏，页面、组件与接口全部保留，直接访问 URL 仍可使用；“服务器文件”页仍依赖已保存的 SSH 连接
 - `/prompts`：提示词
+- `/prompts/lobby`：提示词大厅（位于侧栏「提示词」分组下），深色画廊与大阅读分栏双视图，用于管理个人收集的提示词。顶部为紧凑型 Label 筛选栏、搜索框、画廊/阅读视图切换与小巧的「+ 新增」按钮，下方主体绝大部分视口用于大面积展示与阅读提示词（支持多选自定义彩色 Label、置顶、备注、一键复制全文与单行复制）。数据按账号隔离持久化在 SQLite `prompt_lobby_labels` 与 `prompt_lobby_items` 表（`prompt_service/lobby.py`），接口为 `GET /api/prompt-lobby`、`POST /api/prompt-lobby/labels`、`PUT /api/prompt-lobby/labels/{label_id}`、`DELETE /api/prompt-lobby/labels/{label_id}`、`POST /api/prompt-lobby/items`、`PUT /api/prompt-lobby/items/{item_id}`、`DELETE /api/prompt-lobby/items/{item_id}`。
 - `/settings`：统一 AI 设置模块，配置 OpenAI 兼容 API 与模型；ASR 提炼提示词在 ASR 页面单独配置
 - `/settings/global`：仅管理员可访问的全局设置。「重新申请权限」在用户点击时申请当前站点的浏览器通知权限，获准后同步开启顶栏的新消息桌面提醒。「发送测试通知」使用与私聊相同的浏览器通知入口，在页面聚焦时也可测试，且不发送聊天消息或修改提醒开关。浏览器授权需要 HTTPS 或 localhost，系统负责横幅显示与位置。
 - `/settings/proxy`：仅管理员可访问的轻量 HTTP/HTTPS 正向代理设置页（位于侧栏「设置」分组）。支持一键启停代理、配置监听地址（`127.0.0.1` 或 `0.0.0.0`）、端口（默认 `18088`）、用户名/密码与外网 FRP 映射地址备注，实时展示连接数、上下行流量与认证失败次数，并提供 Windows 浏览器插件（ZeroOmega）与备选 Cloudflare Tunnel 的配置指引。
@@ -171,7 +172,7 @@ HannisHub/
 | `frontend/components/ui/` | 按钮、卡片、表单、状态、进度条与细线 SVG 图标 |
 | `frontend/components/llama/` | 推理服务、GPU、下载、ASR、设置页面业务组件 |
 | `frontend/components/server/` | SSH 连接与远程任务页面业务组件 |
-| `frontend/components/prompts/` | 提示词编辑、三档 AI 润色、归档和润色指令设置组件；`prompt-float.tsx` 为终端页使用的可拖动浮动提示词（仅输入、复制、归档） |
+| `frontend/components/prompts/` | 提示词编辑、三档 AI 润色、归档和润色指令设置组件；`prompt-lobby.tsx` 为提示词大厅（收集的提示词与自定义 Label 管理）；`prompt-float.tsx` 为终端页使用的可拖动浮动提示词（仅输入、复制、归档） |
 | `frontend/components/chatworld/todo/` | 工位待办 `TodoPanel`（视图、快速添加、排序、三行任务卡片、进度折叠、条目展开编辑与子任务）与分区切换条 `TodoSpaceBar`（`todo-space-bar.tsx`：切换、新建、重命名、拖动排序与删除），独立页面 `/todo` 与大厅工位对话框共用；接口客户端在 `frontend/lib/todos.ts` |
 | `frontend/components/chatworld/room/` | 公共聊天室消息窗口、在线列表、只读资料与提示音设置、frimousse 表情面板组件；`feature-board.tsx` 为聊天室右侧的功能改进建议板 |
 | `frontend/components/chatworld/shared/` | 聊天窗口通用组件：`chat-avatar.tsx` 提供圆形头像（默认名字首字、emoji 或图片）、12 个预设 emoji、图片居中裁剪压缩为 96×96 JPEG 及消息时间格式，聊天室、私聊与「我的房间」共用 |

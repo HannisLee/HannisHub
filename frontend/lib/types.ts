@@ -587,3 +587,31 @@ export interface OcrRecord {
   created_at: string;
   updated_at?: string;
 }
+
+export type PromptLobbyColor = "terracotta" | "amber" | "sage" | "sky" | "violet" | "rose" | "slate";
+
+export interface PromptLobbyLabel {
+  id: string;
+  name: string;
+  color: PromptLobbyColor;
+  sort: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PromptLobbyItem {
+  id: string;
+  title: string;
+  content: string;
+  note: string;
+  labels: string[];
+  pinned: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PromptLobbyResponse {
+  labels: PromptLobbyLabel[];
+  items: PromptLobbyItem[];
+  colors: PromptLobbyColor[];
+}

@@ -75,6 +75,7 @@ from server.file_manager import (
 from server.point_cloud import resolve_cloud_file
 from server import remote_files
 import prompt_service.app as prompt_service_app
+import prompt_service.lobby as prompt_lobby
 import server.app as server_manager_app
 
 USERNAME_LIMIT = 64
@@ -259,6 +260,12 @@ async def server_tasks_page():
 @app.get("/prompts/", include_in_schema=False)
 async def prompts_page():
     return await _new_frontend_route("prompts")
+
+
+@app.get("/prompts/lobby", include_in_schema=False)
+@app.get("/prompts/lobby/", include_in_schema=False)
+async def prompts_lobby_page():
+    return await _new_frontend_route("prompts/lobby")
 
 
 @app.get("/settings", include_in_schema=False)
@@ -1119,6 +1126,63 @@ async def feature_request_delete(item_id: str, request: Request):
     return JSONResponse({"ok": True})
 
 
+@app.get("/api/prompt-lobby")
+async def prompt_lobby_list(request: Request):
+    """提示词大厅：返回当前账号的全部自定义 Label 与收集的提示词。"""
+    username = _require_user(request)
+    return JSONResponse(await run_in_threadpool(prompt_lobby.list_lobby, username))
+
+
+@app.post("/api/prompt-lobby/labels")
+async def prompt_lobby_create_label(request: Request, payload: dict[str, Any] = Body(...)):
+    """新建提示词大厅 Label。"""
+    username = _require_user(request)
+    return JSONResponse(
+        await run_in_threadpool(prompt_lobby.create_label, username, payload),
+        status_code=201,
+    )
+
+
+@app.put("/api/prompt-lobby/labels/{label_id}")
+async def prompt_lobby_update_label(label_id: str, request: Request, payload: dict[str, Any] = Body(...)):
+    """修改提示词大厅 Label 名称或颜色。"""
+    username = _require_user(request)
+    return JSONResponse(await run_in_threadpool(prompt_lobby.update_label, username, label_id, payload))
+
+
+@app.delete("/api/prompt-lobby/labels/{label_id}")
+async def prompt_lobby_delete_label(label_id: str, request: Request):
+    """删除提示词大厅 Label，并从已关联提示词中移除该标签。"""
+    username = _require_user(request)
+    await run_in_threadpool(prompt_lobby.delete_label, username, label_id)
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/prompt-lobby/items")
+async def prompt_lobby_create_item(request: Request, payload: dict[str, Any] = Body(...)):
+    """在提示词大厅新增一条收集的提示词。"""
+    username = _require_user(request)
+    return JSONResponse(
+        await run_in_threadpool(prompt_lobby.create_item, username, payload),
+        status_code=201,
+    )
+
+
+@app.put("/api/prompt-lobby/items/{item_id}")
+async def prompt_lobby_update_item(item_id: str, request: Request, payload: dict[str, Any] = Body(...)):
+    """修改提示词大厅中的提示词。"""
+    username = _require_user(request)
+    return JSONResponse(await run_in_threadpool(prompt_lobby.update_item, username, item_id, payload))
+
+
+@app.delete("/api/prompt-lobby/items/{item_id}")
+async def prompt_lobby_delete_item(item_id: str, request: Request):
+    """删除提示词大厅中的提示词。"""
+    username = _require_user(request)
+    await run_in_threadpool(prompt_lobby.delete_item, username, item_id)
+    return JSONResponse({"ok": True})
+
+
 @app.get("/api/todos")
 async def todo_list(request: Request):
     """当前账号的全部工位待办与分区（没有分区时自动创建默认分区「工作」）。"""
@@ -1616,6 +1680,7 @@ async def users_delete(username: str, request: Request):
     await run_in_threadpool(model_manager_app.purge_asr_user, username)
     await run_in_threadpool(ocr_records.purge_user, username)
     await run_in_threadpool(todos.purge_user, username)
+    await run_in_threadpool(prompt_lobby.purge_user, username)
     await run_in_threadpool(terminal_commands.purge_user, username)
     await run_in_threadpool(lobby_desks.purge_user, username)
     await run_in_threadpool(lobby_notes.purge_user, username)

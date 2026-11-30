@@ -200,6 +200,33 @@ _MIGRATIONS: list[str] = [
     """
     ALTER TABLE asr_records ADD COLUMN source_url TEXT;
     """,
+    # v13：提示词大厅（收集的提示词与自定义 Label 标签，按账号隔离）
+    """
+    CREATE TABLE prompt_lobby_labels (
+        id         TEXT PRIMARY KEY,
+        owner      TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        color      TEXT NOT NULL DEFAULT '',
+        sort       REAL NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        UNIQUE(owner, name)
+    );
+    CREATE INDEX prompt_lobby_labels_owner ON prompt_lobby_labels(owner, sort, created_at);
+
+    CREATE TABLE prompt_lobby_items (
+        id         TEXT PRIMARY KEY,
+        owner      TEXT NOT NULL,
+        title      TEXT NOT NULL DEFAULT '',
+        content    TEXT NOT NULL,
+        note       TEXT NOT NULL DEFAULT '',
+        labels     TEXT NOT NULL DEFAULT '[]',
+        pinned     INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    CREATE INDEX prompt_lobby_items_owner ON prompt_lobby_items(owner, pinned DESC, updated_at DESC);
+    """,
 ]
 
 _init_lock = threading.Lock()

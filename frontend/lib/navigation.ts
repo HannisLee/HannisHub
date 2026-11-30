@@ -32,7 +32,14 @@ export const navigation: NavGroup[] = [
       { href: "/private-chat", label: "私聊", icon: "chat", adminOnly: true },
     ],
   },
-  { id: "prompts", label: "提示词", items: [{ href: "/prompts", label: "提示词", icon: "prompts" }] },
+  {
+    id: "prompts",
+    label: "提示词",
+    items: [
+      { href: "/prompts", label: "提示词", icon: "prompts" },
+      { href: "/prompts/lobby", label: "提示词大厅", icon: "promptLobby" },
+    ],
+  },
   {
     id: "models",
     label: "模型管理",
@@ -82,6 +89,7 @@ export function navTitle(item: NavItem): string {
 
 export function isActivePath(pathname: string, href: string): boolean {
   if (href === "/files") return pathname === "/files";
+  if (href === "/prompts") return pathname === "/prompts" || pathname === "/prompts/";
   if (href === "/settings") return pathname === "/settings" || pathname === "/settings/";
   if (href === "/files/point-clouds" && pathname === "/point-clouds") return true;
   return pathname === href || pathname.startsWith(`${href}/`);

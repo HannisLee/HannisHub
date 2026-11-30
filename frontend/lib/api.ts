@@ -14,6 +14,7 @@ export const API_PATHS = {
   llama: "/llama-manager/api",
   server: "/server/api",
   prompts: "/prompt/api",
+  promptLobby: "/api/prompt-lobby",
 } as const;
 
 function redirectToLogin(): void {
