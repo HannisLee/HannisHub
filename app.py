@@ -11,7 +11,7 @@ from urllib.parse import unquote
 from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictInt
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -1246,19 +1246,24 @@ async def auth_status(request: Request):
 
 
 class NetworkRecoverySettings(BaseModel):
-    enabled: StrictBool
+    enabled: Optional[StrictBool] = None
+    reconnect_minutes: Optional[StrictInt] = None
+    reboot_hours: Optional[StrictInt] = None
+    reboot_on_wan_down: Optional[StrictBool] = None
+    probe_targets: Optional[list[str]] = None
 
 
 def _network_recovery_status() -> dict[str, Any]:
-    config = get_settings_section(network_recovery.SETTINGS_SECTION)
-    enabled = config is None or (isinstance(config, dict) and config.get("enabled", True) is True)
+    config = network_recovery.normalize_config(get_settings_section(network_recovery.SETTINGS_SECTION))
     state = network_recovery.read_object(network_recovery.state_path())
     fields = (
-        "interface", "authorized", "checked_at", "status", "connectivity",
-        "address", "gateway", "outage_seconds", "last_reconnect", "last_reboot",
+        "interface", "authorized", "checked_at", "status", "lan_status", "connectivity",
+        "address", "gateway", "wan_ok", "wan_total", "outage_seconds", "next_reboot_seconds",
+        "reboot_blocked", "reboot_streak", "last_reconnect", "last_reboot",
     )
     monitor = {field: state.get(field) for field in fields} if state else None
-    return {"enabled": enabled, "monitor": monitor}
+    settings = {key: config[key] for key in network_recovery.DEFAULTS}
+    return {"enabled": config["enabled"], "settings": settings, "monitor": monitor}
 
 
 @app.get("/api/network-recovery")
@@ -1272,11 +1277,28 @@ def read_network_recovery(request: Request):
 def update_network_recovery(request: Request, settings: NetworkRecoverySettings):
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(status_code=403, detail="本机网络恢复仅对管理员开放")
-    if settings.enabled != _network_recovery_status()["enabled"]:
-        update_settings_section(network_recovery.SETTINGS_SECTION, {
-            "enabled": settings.enabled,
-            "revision": secrets.token_hex(8),
-        })
+    changes = settings.model_dump(exclude_none=True)
+    for key, (low, high) in network_recovery.LIMITS.items():
+        if key in changes and not low <= changes[key] <= high:
+            label = {"reconnect_minutes": "重连等待（分钟）", "reboot_hours": "重启等待（小时）"}[key]
+            raise HTTPException(status_code=400, detail=f"{label}需在 {low}–{high} 之间")
+    if "probe_targets" in changes:
+        targets = [target.strip() for target in changes["probe_targets"] if target.strip()]
+        if not 0 < len(targets) <= network_recovery.MAX_PROBE_TARGETS:
+            raise HTTPException(status_code=400, detail=f"外网探测目标需为 1–{network_recovery.MAX_PROBE_TARGETS} 个")
+        try:
+            for target in targets:
+                network_recovery.parse_target(target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        changes["probe_targets"] = targets
+    current = network_recovery.normalize_config(get_settings_section(network_recovery.SETTINGS_SECTION))
+    updated = {**current, **changes}
+    if updated != current:
+        # 只有开关切换才重新计算连续断网时长，调整阈值不打断正在进行的计时。
+        if updated["enabled"] != current["enabled"]:
+            updated["revision"] = secrets.token_hex(8)
+        update_settings_section(network_recovery.SETTINGS_SECTION, updated)
     return JSONResponse(_network_recovery_status(), headers={"Cache-Control": "no-store"})
 
 

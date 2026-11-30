@@ -33,9 +33,13 @@ RULE
     systemctl daemon-reload
     install -d -o root -g root -m 0755 /etc/hannishub-network
     install -o root -g root -m 0440 "$temporary/hannishub-network" /etc/sudoers.d/
+    # 停用并移除旧的「每两天固定重启」，之后仅在确认断网时才重启。
     if systemctl cat scheduled-reboot.timer >/dev/null 2>&1; then
         systemctl disable --now scheduled-reboot.timer
     fi
+    rm -f /etc/systemd/system/scheduled-reboot.timer /etc/systemd/system/scheduled-reboot.service /usr/local/sbin/scheduled-reboot
+    rm -rf /var/lib/scheduled-reboot
+    systemctl daemon-reload
     printf '%s %s\n' "$account" "$interface" > "$temporary/authorized"
     install -o root -g root -m 0644 "$temporary/authorized" /etc/hannishub-network/
     exit

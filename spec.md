@@ -1065,12 +1065,14 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 
 ## 本机网络恢复
 
-- 管理员在「全局设置 → 本机网络恢复」查看主网卡、IPv4 地址、网关、外网探测、连续断网时长及上次恢复动作，可暂停或启用自动恢复。设置存放在根 `settings.json` 的 `network_recovery` 区段，默认启用，系统授权后方可执行恢复动作。
-- `GET /api/network-recovery` 返回 `enabled` 和 `monitor`。未巡检时 `monitor` 为 `null`，否则包含网卡、授权状态、最近检查时间、本地与外网状态、地址、网关、连续断网秒数和最近重连、重启结果。
-- `PUT /api/network-recovery` 接收 JSON `{"enabled": true}` 或 `{"enabled": false}` 并返回同一状态结构。接口需要管理员会话，写请求沿用同源校验。切换开关后重新计算连续断网时长。
-- 独立的用户级 `hannishub-network.timer` 每分钟运行一次巡检，Hub 停止时也能工作。检查指定有线网卡的物理链路、IPv4、默认路由和网关。网关的 ICMP 无响应且邻居解析明确失败时才算故障。NetworkManager 的外网探测状态仅供诊断。
-- 连续确认本机断网 5 分钟且物理链路存在时，重新激活指定的 NetworkManager 连接以重新获取 IPv4 配置，同一故障期间最多每 15 分钟尝试一次。连续确认断网满 5 小时则申请重启整机，无固定时段或跨重启的间隔要求。恢复、状态无法确认、巡检中断超过 3 分钟或系统重启，均重新计算连续时长。
-- 部署时，以 Hub 运行用户执行 `bash scripts/install_network_recovery.sh enp3s0`，网卡名按本机调整。需要用户级 systemd 在退出登录后继续运行时，先启用该账号的 linger。本机已启用。巡检初始为只读，按安装脚本最后输出的命令执行一次 `sudo` 授权，部署固定连接的系统级重连服务和仅允许执行该服务及重启的 sudoers 规则，同时停用已有的 `scheduled-reboot.timer`。安装过程没有重启动作。
+- 目标：服务器不再定时重启，只在确认长时间断网时自动重连、重启，网络正常时从不重启。
+- 管理员在「全局设置 → 本机网络恢复」查看网卡、IPv4 地址、网关、局域网与外网状态、连续断网时长、预计重启剩余时间及上次恢复动作，可暂停或启用自动恢复，并调整阈值与外网探测目标。设置存放在根 `settings.json` 的 `network_recovery` 区段，未配置项取默认值，系统授权后方可执行恢复动作。
+- 配置项：`enabled`（默认 `true`）、`reconnect_minutes`（重连等待，1–60，默认 5）、`reboot_hours`（重启等待，1–48，默认 5）、`reboot_on_wan_down`（局域网正常但外网全部不通时是否允许重启，默认 `true`）、`probe_targets`（1–8 个外网探测目标，`http(s)://` 地址发起不走代理的 GET 请求，`主机:端口` 发起 TCP 连接，默认含 Google、Microsoft 连通性检查地址及 `1.1.1.1:443`、`8.8.8.8:53`、`223.5.5.5:53`）。巡检读到非法值时回退默认值。
+- `GET /api/network-recovery` 返回 `enabled`、`settings`（上述配置项）和 `monitor`。未巡检时 `monitor` 为 `null`，否则包含 `interface`、`authorized`、`checked_at`、`status`（`online` / `wan_down` / 局域网故障状态 / `unknown`）、`lan_status`、`connectivity`、`address`、`gateway`、`wan_ok` / `wan_total`（外网目标可达数 / 总数，局域网故障时 `wan_ok` 为 `null`）、`outage_seconds`、`next_reboot_seconds`、`reboot_blocked`（`wan_disabled` / `rate_limited` / `null`）、`reboot_streak`、`last_reconnect`、`last_reboot`。
+- `PUT /api/network-recovery` 接收上述配置项的任意子集，例如 `{"enabled": false}` 或 `{"reboot_hours": 8, "probe_targets": ["1.1.1.1:443"]}`，越界或格式错误返回 400，成功返回同一状态结构。接口需要管理员会话，写请求沿用同源校验。仅切换开关会重新计算连续断网时长，调整阈值不打断进行中的计时。
+- 独立的用户级 `hannishub-network.timer` 每分钟运行一次巡检（`/usr/bin/python3` 直接执行 `core/network_recovery.py`，仅依赖标准库），Hub 停止时也能工作。先检查指定有线网卡的物理链路、IPv4、默认路由和网关（网关 ICMP 无响应且邻居解析明确失败才算局域网故障）；局域网未故障时并行探测全部外网目标，任意一个可达即为 `online`，全部失败为 `wan_down`。NetworkManager 的外网探测状态仅供诊断。
+- 每分钟采样一次，任何一次在线都会清零断网计时，因此「连续 N 分钟全部失败」即确认断网。确认断网满 `reconnect_minutes` 且物理链路存在时，重新激活指定的 NetworkManager 连接，同一故障期间最多每 15 分钟一次。连续断网满 `reboot_hours` 申请重启整机（`wan_down` 且关闭 `reboot_on_wan_down` 时只重连不重启）。重启后若仍断网，下一次等待时长按 2 倍递增（最长 48 小时），网络恢复一次即归零；按系统时间统计，24 小时内最多重启 3 次。恢复、状态无法确认、巡检中断超过 3 分钟或系统重启，均重新计算连续时长；翻倍计数和重启记录跨重启保留。
+- 部署时，以 Hub 运行用户执行 `bash scripts/install_network_recovery.sh enp3s0`，网卡名按本机调整。需要用户级 systemd 在退出登录后继续运行时，先启用该账号的 linger。本机已启用。巡检初始为只读，按安装脚本最后输出的命令执行一次 `sudo` 授权，部署固定连接的系统级重连服务和仅允许执行该服务及重启的 sudoers 规则，同时停用并删除旧的每两天定时重启（`scheduled-reboot.timer` / `.service`、`/usr/local/sbin/scheduled-reboot` 及其状态目录）。安装过程没有重启动作。
 - 巡检状态位于 `~/.local/state/hannishub-network/status.json`。诊断日志可通过 `journalctl --user -u hannishub-network.service` 查看。自动整机重启会结束网页终端会话及其中的任务。
 
 ## 轻量 HTTP 正向代理
