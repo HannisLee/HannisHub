@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, WebSocket
+import httpx
+
+from server.terminal_notify import OscNotification, OscNotificationParser, notify_hook_token
 
 # 模块位于子目录，ROOT_DIR 指向项目根目录
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -99,6 +102,9 @@ class TerminalSession:
         # 待写入 PTY 的输入；大段粘贴时 PTY 输入缓冲会写满，剩余部分等可写事件再继续
         self._pending_input = bytearray()
         self._writer_registered = False
+        # 实时解析 PTY 输出中的 OSC 9 / 777 / 99 通知序列（无浏览器连接时也持续生效）
+        self._osc_parser = OscNotificationParser()
+        self._notify_tasks: set[asyncio.Task[Any]] = set()
 
         master_fd, slave_fd = os.openpty()
         self._set_winsize(slave_fd, self.rows, self.cols)
@@ -166,6 +172,33 @@ class TerminalSession:
                 queue.put_nowait(None)
                 continue
             queue.put_nowait(data)
+        events = self._osc_parser.feed(data)
+        for item in events:
+            task = self._loop.create_task(self._report_osc_notification(item))
+            self._notify_tasks.add(task)
+            task.add_done_callback(self._notify_tasks.discard)
+
+    async def _report_osc_notification(self, item: OscNotification) -> None:
+        """将终端输出中捕获到的 OSC 通知上报给本机 Hub，不阻塞 PTY 读写。"""
+        try:
+            hub_url = os.environ.get("HANNISHUB_HUB_URL", "http://127.0.0.1:8081").rstrip("/")
+            token = notify_hook_token()
+            payload = {
+                "session_id": self.id,
+                "session_title": self.title,
+                "tool": item.tool,
+                "event": item.event,
+                "summary": f"{item.title}：{item.body}" if item.title else item.body,
+                "detail": item.detail,
+            }
+            async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+                await client.post(
+                    f"{hub_url}/api/terminal/notify/hook",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except Exception:
+            pass
 
     # ---------- 输入 ----------
 

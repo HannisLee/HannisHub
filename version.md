@@ -1730,3 +1730,8 @@
 - 终端提醒邮件正文新增「Agent 最后一段回复」段落（最多保留 4000 字符及原始换行）：支持本机 Claude Code / Codex / Agy Hook（`scripts/terminal_notify_hook.py` 自动从 Agy `transcriptPath`、Claude `last_assistant_message`、Codex `last-assistant-message` 提取）以及远端 SSH 穿透的 `OSC 9;hhb64:<base64_json>` 扩展协议。
 - 本机与远端 `ISLAB-38` 均已配置 Agy（`~/.gemini/config/hooks.json`）`Stop` Hook，自动忽略 `USER_CANCELED` 与未空闲状态并按契约返回 `{"decision":"allow"}`。
 - 补充 `OSC 9;hhb64` 单元测试并同步更新 `spec.md`。
+
+
+### v0.3.56 — 2026-12-01
+- 将终端 `OSC 9 / 777 / 99`（含 `hhb64` 扩展格式）解析从 Hub 代理层（`server/terminal_client.py`）下沉至独立终端后台（`server/terminal_manager.py` 的 PTY 读取回调）并异步上报至本机 Hub，同时移除代理层重复解析。
+- 彻底关掉全部浏览器窗口后，网页终端内嵌套 SSH 跑在远端服务器（如 `ISLAB-38`）上的长任务完成时依然能持续捕获通知并在超时未查看后自动补发邮件；同步更新 `spec.md`。

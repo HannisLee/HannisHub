@@ -1,7 +1,6 @@
 """Hub 到独立终端后台的代理；断开代理连接不会释放 PTY。"""
 import asyncio
 from contextlib import suppress
-import time
 
 import httpx
 from fastapi import HTTPException, WebSocket
@@ -9,10 +8,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from server.terminal_backend import connection
-from server.terminal_notify import OscNotificationParser, notify_hub
-
-# 连接建立初期会回放历史 scrollback，跳过这段窗口避免重连重复触发旧通知
-_OSC_REPLAY_GRACE_SECONDS = 1.2
+from server.terminal_notify import notify_hub
 
 
 async def request(method: str, path: str, payload: dict | None = None):
@@ -47,27 +43,11 @@ async def attach(websocket: WebSocket, session_id: str):
                             notify_hub.mark_viewed(session_id)
                         await upstream.send(text)
 
-            osc_parser = OscNotificationParser()
-            attached_at = time.monotonic()
-
             async def to_browser():
                 while True:
                     message = await upstream.recv()
                     if isinstance(message, bytes):
                         await websocket.send_bytes(message)
-                        events = osc_parser.feed(message)
-                        if events and time.monotonic() - attached_at >= _OSC_REPLAY_GRACE_SECONDS:
-                            for item in events:
-                                asyncio.create_task(
-                                    notify_hub.notify(
-                                        session_id=session_id,
-                                        tool=item.tool,
-                                        event=item.event,
-                                        summary=f"{item.title}：{item.body}" if item.title else item.body,
-                                        detail=item.detail,
-                                        source=item.source,
-                                    )
-                                )
                     else:
                         await websocket.send_text(message)
 
