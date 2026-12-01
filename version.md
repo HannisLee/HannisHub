@@ -1714,3 +1714,7 @@
 - 新增终端任务完成监测与双通道提醒（`server/terminal_notify.py`）：支持通过本机 CLI Hook（Claude Code / Codex / Agy）与终端 OSC 9 / 777 / 99 转义序列（支持远端 SSH 穿透）监测终端任务完成或等待确认事件。
 - 提醒分为站内/桌面与邮件两部分：站内通过现有在线通知通道弹出可点击跳转 `/terminal?session=<id>` 的横幅、提示音、浏览器桌面通知，并在终端标签页显示「完成 / 待确认」徽章；邮件部分接入 Agent Mail CLI（`agently-cli`），支持自动探测 nvm 路径、按终端独立冷却防刷爆每日配额。
 - 全局设置页新增「终端任务完成提醒」面板（`frontend/components/settings/terminal-notify-panel.tsx`），可配置开关、收件邮箱、冷却时间、查看 Agent Mail 授权状态与最近记录并一键发送站内/邮件测试；新增本机通用 Hook 脚本 `scripts/terminal_notify_hook.py` 与单元测试 `tests/test_terminal_notify.py`，同步更新 `spec.md`。
+
+
+### v0.3.53 — 2026-12-01
+- 修复 systemd 运行 `hannishub.service` 时调用 `agently-cli` 提示未授权的问题：在 `server/terminal_notify.py` 构造子进程环境时，若检测到凭证位于 `~/.agently-cli/agents/antigravity` 且无 `default` 目录，自动注入 `ANTIGRAVITY_AGENT=1`，确保后台服务与全局设置页都能正常读取授权并发送提醒邮件。

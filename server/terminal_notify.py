@@ -211,12 +211,23 @@ def resolve_agently_cli(configured_path: str = "") -> str | None:
 
 
 def _cli_subprocess_env(binary: str) -> dict[str, str]:
-    """构造调用 agently-cli 时的环境变量，确保同目录下的 node 在 PATH 中。"""
+    """构造调用 agently-cli 时的环境变量：
+    1. 确保同目录下的 node 在 PATH 中（兼容 systemd 环境）；
+    2. 若本机凭证存放在 agents/antigravity 且无 default 凭证，自动注入 ANTIGRAVITY_AGENT=1。
+    """
     env = dict(os.environ)
     bin_dir = str(Path(binary).resolve().parent)
     old_path = env.get("PATH", "")
     parts = [bin_dir] + ([old_path] if old_path else [])
     env["PATH"] = os.pathsep.join(parts)
+
+    agents_dir = Path.home() / ".agently-cli" / "agents"
+    if (
+        "ANTIGRAVITY_AGENT" not in env
+        and (agents_dir / "antigravity").is_dir()
+        and not (agents_dir / "default").is_dir()
+    ):
+        env["ANTIGRAVITY_AGENT"] = "1"
     return env
 
 
