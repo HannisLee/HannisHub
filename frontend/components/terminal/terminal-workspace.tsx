@@ -180,7 +180,15 @@ export function TerminalWorkspace() {
     layoutRef.current = layout;
   }, [layout]);
 
-  // 监听全局终端任务完成/待确认事件，为后台标签页打上未读状态标记
+  const ackTerminalNotify = useCallback((sessionId: string) => {
+    if (!sessionId || sessionId === PROMPT_TAB) return;
+    void apiFetch(`${API_PATHS.terminalNotify}/ack`, {
+      method: "POST",
+      body: jsonBody({ session_id: sessionId }),
+    }).catch(() => {});
+  }, []);
+
+  // 监听全局终端任务完成/待确认事件，为后台标签页打上未读状态标记；若正盯着当前终端则直接确认已读
   useEffect(() => {
     const onTaskEvent = (event: Event) => {
       const detail = (event as CustomEvent<TerminalTaskNoticeDetail>).detail;
@@ -188,7 +196,10 @@ export function TerminalWorkspace() {
       const cur = layoutRef.current;
       const focusedActive = cur?.groups[cur.focused]?.active;
       const focused = !document.hidden && document.hasFocus();
-      if (focused && focusedActive === detail.session_id) return;
+      if (focused && focusedActive === detail.session_id) {
+        ackTerminalNotify(detail.session_id);
+        return;
+      }
       setTaskAlerts(prev => ({
         ...prev,
         [detail.session_id]: {
@@ -199,19 +210,20 @@ export function TerminalWorkspace() {
     };
     window.addEventListener(TERMINAL_TASK_EVENT, onTaskEvent);
     return () => window.removeEventListener(TERMINAL_TASK_EVENT, onTaskEvent);
-  }, []);
+  }, [ackTerminalNotify]);
 
-  // 切换焦点到某个有提醒标记的标签页时自动消除标记
+  // 切换焦点到某个有提醒标记的标签页时自动消除标记并取消其待发邮件
   const activeAlertTabId = layout?.groups[layout.focused]?.active ?? null;
   useEffect(() => {
     if (!activeAlertTabId) return;
     setTaskAlerts(prev => {
       if (!(activeAlertTabId in prev)) return prev;
+      ackTerminalNotify(activeAlertTabId);
       const next = { ...prev };
       delete next[activeAlertTabId];
       return next;
     });
-  }, [activeAlertTabId]);
+  }, [activeAlertTabId, ackTerminalNotify]);
 
   // 布局仅保存在本机浏览器
   useEffect(() => {

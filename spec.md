@@ -1091,7 +1091,7 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 ## 终端任务完成监测与通知
 
 - 后端模块为 `server/terminal_notify.py`，配置持久化在根 `settings.json` 的 `terminal_notify` 区段：
-  - `enabled`（总开关，默认 `true`）、`in_app_enabled`（站内横幅与终端标签状态标记，默认 `true`）、`desktop_enabled`（浏览器桌面通知，默认 `true`）、`email_enabled`（Agent Mail CLI 邮件通知，默认 `false`）、`email_to`（收件邮箱列表，最多 20 个）、`cooldown_seconds`（同终端站内冷却秒数，0–3600，默认 30）、`email_cooldown_seconds`（同终端邮件冷却秒数，0–86400，默认 180）、`agently_cli_path`（可选自定义 `agently-cli` 路径，留空自动探测 `PATH` 与 `~/.nvm/versions/node/*/bin`）。
+  - `enabled`（总开关，默认 `true`）、`in_app_enabled`（站内横幅与终端标签状态标记，默认 `true`）、`desktop_enabled`（浏览器桌面通知，默认 `true`）、`email_enabled`（Agent Mail CLI 邮件通知，默认 `false`）、`email_to`（收件邮箱列表，最多 20 个）、`cooldown_seconds`（同终端站内冷却秒数，0–3600，默认 30）、`email_delay_minutes`（未查看延迟发信分钟数，0–1440，默认 30；0 表示立即发送）、`email_cooldown_seconds`（同终端邮件冷却秒数，0–86400，默认 180）、`agently_cli_path`（可选自定义 `agently-cli` 路径，留空自动探测 `PATH` 与 `~/.nvm/versions/node/*/bin`）。
 - 支持两种监测途径：
   1. **本机 CLI Hook 上报**：`scripts/terminal_notify_hook.py`（仅用标准库）支持 Claude Code（`Stop` / `Notification`）、Codex（`notify`）以及 Agy / 自定义脚本；携带 `HANNISHUB_TERMINAL` 会话 ID 与派生密钥上报至本机 Hub。
   2. **终端 OSC 序列穿透**：`server/terminal_client.py` 在转发终端输出流时挂载 `OscNotificationParser`，实时捕获 `OSC 9`、`OSC 777;notify`、`OSC 99`（跳过连接初期 1.2 秒历史回放与 `OSC 9;4` 进度条），支持网页终端内嵌套 SSH 到远端服务器穿透回传通知。
@@ -1101,5 +1101,6 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 - 新增接口：
   - `GET /api/terminal/notify/settings`：仅管理员可用，返回配置、`agently-cli +me` 实时状态（发件邮箱、每日配额、CLI 路径）及最近通知历史。
   - `PUT /api/terminal/notify/settings`：仅管理员可用，校验并原子保存配置。
-  - `POST /api/terminal/notify/test`：仅管理员可用，按渠道（`in_app` / `email` / `all`）发送测试提醒（绕过冷却）。
+  - `POST /api/terminal/notify/test`：仅管理员可用，按渠道（`in_app` / `email` / `all`）发送测试提醒（绕过冷却与延迟）。
+  - `POST /api/terminal/notify/ack`：仅管理员可用，标记指定 `session_id` 已被用户查看，自动取消其尚未发出的延迟提醒邮件。
   - `POST /api/terminal/notify/hook`：仅允许本机回环来源且携带专用派生 Bearer 密钥（`hannishub-terminal-notify-v1`）调用，用于本机 CLI Hook 上报事件。

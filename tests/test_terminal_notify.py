@@ -80,6 +80,7 @@ class TestNotifySettingsAndDispatch(unittest.IsolatedAsyncioTestCase):
             "email_enabled": True,
             "email_to": ["user@example.com"],
             "cooldown_seconds": 60,
+            "email_delay_minutes": 0,
             "email_cooldown_seconds": 120,
         })
         broadcasted: list[dict] = []
@@ -95,7 +96,7 @@ class TestNotifySettingsAndDispatch(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(terminal_notify, "send_agently_email", new=AsyncMock(return_value={"ok": True, "error": ""})) as mock_mail:
             r1 = await terminal_notify.notify_hub.notify(session_id="abc123", tool="codex", event="completed", summary="构建完成")
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.05)
             self.assertEqual(r1["session_title"], "Codex-主线")
             self.assertEqual(r1["in_app"], "sent:2")
             self.assertEqual(r1["email"], "sent")
@@ -104,8 +105,34 @@ class TestNotifySettingsAndDispatch(unittest.IsolatedAsyncioTestCase):
 
             # 冷却期内同终端再次触发应被跳过
             r2 = await terminal_notify.notify_hub.notify(session_id="abc123", tool="codex", event="completed", summary="重复")
+            await asyncio.sleep(0.05)
             self.assertEqual(r2["in_app"], "cooldown")
             self.assertEqual(r2["email"], "cooldown")
+
+    async def test_delayed_email_cancelled_on_view(self) -> None:
+        terminal_notify.save_notify_config({
+            "enabled": True,
+            "in_app_enabled": True,
+            "desktop_enabled": True,
+            "email_enabled": True,
+            "email_to": ["user@example.com"],
+            "cooldown_seconds": 0,
+            "email_delay_minutes": 30,
+            "email_cooldown_seconds": 180,
+        })
+        terminal_notify.notify_hub.configure(broadcaster=AsyncMock(return_value=1))
+
+        with patch.object(terminal_notify, "send_agently_email", new=AsyncMock(return_value={"ok": True, "error": ""})) as mock_mail:
+            r1 = await terminal_notify.notify_hub.notify(session_id="longrun1", tool="claude", event="completed", summary="训练完成")
+            self.assertEqual(r1["in_app"], "sent:1")
+            self.assertEqual(r1["email"], "pending:30m")
+
+            # 用户在延迟期内查看或输入，自动取消待发邮件
+            cancelled = terminal_notify.notify_hub.mark_viewed("longrun1")
+            self.assertEqual(cancelled, 1)
+            await asyncio.sleep(0.02)
+            self.assertEqual(r1["email"], "cancelled_viewed")
+            mock_mail.assert_not_awaited()
 
 
 if __name__ == "__main__":

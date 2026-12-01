@@ -1718,3 +1718,9 @@
 
 ### v0.3.53 — 2026-12-01
 - 修复 systemd 运行 `hannishub.service` 时调用 `agently-cli` 提示未授权的问题：在 `server/terminal_notify.py` 构造子进程环境时，若检测到凭证位于 `~/.agently-cli/agents/antigravity` 且无 `default` 目录，自动注入 `ANTIGRAVITY_AGENT=1`，确保后台服务与全局设置页都能正常读取授权并发送提醒邮件。
+
+
+### v0.3.54 — 2026-12-01
+- 终端提醒邮件改为「未查看延迟补发」机制（默认 30 分钟，可在全局设置调整 `email_delay_minutes`，设为 0 则立即发送）；浏览器站内横幅、提示音、桌面通知和标签页徽章仍照常实时触发。
+- 新增 `POST /api/terminal/notify/ack` 接口并在三种场景自动取消待发邮件：在对应终端有新的键盘输入、在前端聚焦/点击查看该终端或通知横幅、以及到期前复核发现终端已被关闭或已有更新的 `last_active` 记录，避免日常高频对话刷屏发邮件。
+- 补充延迟发信与自动取消单元测试，构建前端并同步更新 `spec.md`。

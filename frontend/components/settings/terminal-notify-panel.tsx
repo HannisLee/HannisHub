@@ -11,6 +11,7 @@ type NotifySettings = {
   email_enabled: boolean;
   email_to: string[];
   cooldown_seconds: number;
+  email_delay_minutes: number;
   email_cooldown_seconds: number;
   agently_cli_path: string;
 };
@@ -47,6 +48,9 @@ type NotifyPayload = {
 
 function formatChannelStatus(value: string, err?: string): string {
   if (value.startsWith("sent:")) return `已推送（${value.slice(5)} 会话）`;
+  if (value.startsWith("pending:")) return `待发（${value.slice(8)} 内未查看则发送）`;
+  if (value === "cancelled_viewed") return "已取消（已查看）";
+  if (value === "superseded") return "已合并到后续提醒";
   if (value === "sent") return "已发送";
   if (value === "queued") return "发送中";
   if (value === "cooldown") return "冷却跳过";
@@ -70,6 +74,7 @@ export function TerminalNotifyPanel() {
     email_enabled: false,
     email_to: "",
     cooldown_seconds: "30",
+    email_delay_minutes: "30",
     email_cooldown_seconds: "180",
     agently_cli_path: "",
   });
@@ -82,6 +87,7 @@ export function TerminalNotifyPanel() {
       email_enabled: settings.email_enabled,
       email_to: settings.email_to.join("\n"),
       cooldown_seconds: String(settings.cooldown_seconds),
+      email_delay_minutes: String(settings.email_delay_minutes),
       email_cooldown_seconds: String(settings.email_cooldown_seconds),
       agently_cli_path: settings.agently_cli_path,
     });
@@ -125,6 +131,7 @@ export function TerminalNotifyPanel() {
           email_enabled: form.email_enabled,
           email_to: form.email_to,
           cooldown_seconds: Number(form.cooldown_seconds),
+          email_delay_minutes: Number(form.email_delay_minutes),
           email_cooldown_seconds: Number(form.email_cooldown_seconds),
           agently_cli_path: form.agently_cli_path.trim(),
         }),
@@ -242,7 +249,7 @@ export function TerminalNotifyPanel() {
                 disabled={busy || !form.enabled}
                 onChange={event => edit({ email_enabled: event.currentTarget.checked })}
               />
-              任务完成或待确认时发送邮件提醒
+              任务完成后若长时间未查看，则延迟发送邮件补发提醒
             </label>
             <Field label="收件邮箱" hint="每行一个（或用逗号分隔），最多 20 个">
               <textarea
@@ -255,7 +262,17 @@ export function TerminalNotifyPanel() {
               />
             </Field>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-              <Field label="同一终端邮件冷却（秒）" hint="0–86400，建议 ≥ 180 秒以节省每日配额">
+              <Field label="未查看延迟发信（分钟）" hint="默认 30 分钟；期间若查看或操作该终端则自动取消，0 表示立即发">
+                <input
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={form.email_delay_minutes}
+                  disabled={busy}
+                  onChange={event => edit({ email_delay_minutes: event.target.value })}
+                />
+              </Field>
+              <Field label="同一终端邮件冷却（秒）" hint="0–86400，防止重复发送消耗每日配额">
                 <input
                   type="number"
                   min={0}

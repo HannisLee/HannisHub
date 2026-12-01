@@ -41,8 +41,11 @@ async def attach(websocket: WebSocket, session_id: str):
                     message = await websocket.receive()
                     if message["type"] == "websocket.disconnect":
                         return
-                    if message.get("text") is not None:
-                        await upstream.send(message["text"])
+                    text = message.get("text")
+                    if text is not None:
+                        if '"input"' in text:
+                            notify_hub.mark_viewed(session_id)
+                        await upstream.send(text)
 
             osc_parser = OscNotificationParser()
             attached_at = time.monotonic()

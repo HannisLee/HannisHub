@@ -1591,9 +1591,23 @@ async def _resolve_terminal_title(session_id: str) -> str | None:
     return None
 
 
+async def _resolve_terminal_activity(session_id: str) -> tuple[bool, float | None]:
+    try:
+        data = await terminal_client.request("GET", "/sessions")
+        for item in data.get("sessions") or []:
+            if isinstance(item, dict) and item.get("id") == session_id:
+                last_active = item.get("last_active")
+                return True, float(last_active) if last_active is not None else None
+        return False, None
+    except Exception:
+        # 后台短暂不可达时保守视为仍存在且未确认操作，避免漏发重要邮件
+        return True, None
+
+
 terminal_notify.notify_hub.configure(
     broadcaster=_broadcast_terminal_notice,
     session_resolver=_resolve_terminal_title,
+    session_activity_resolver=_resolve_terminal_activity,
 )
 
 
@@ -1642,6 +1656,15 @@ async def terminal_notify_test(request: Request, payload: dict[str, Any] = Body(
         channels=channels,
     )
     return JSONResponse({"ok": True, "record": record})
+
+
+@app.post("/api/terminal/notify/ack")
+async def terminal_notify_ack(request: Request, payload: dict[str, Any] = Body(default_factory=dict)):
+    """标记指定终端已被用户查看，自动取消其尚未发出的延迟提醒邮件。"""
+    _require_terminal_admin(request.session)
+    session_id = str(payload.get("session_id") or "").strip()
+    cancelled = terminal_notify.notify_hub.mark_viewed(session_id)
+    return JSONResponse({"ok": True, "cancelled": cancelled})
 
 
 @app.post("/api/terminal/notify/hook")

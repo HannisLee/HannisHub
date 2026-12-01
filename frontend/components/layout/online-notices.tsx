@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiFetch } from "../../lib/api";
+import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { getAdminNotifySnapshot } from "../../lib/admin-notify";
 import { playChatDing } from "../../lib/chat-notify";
 import { canUseDesktopNotifications, showDesktopNotification } from "../../lib/desktop-notify";
@@ -51,6 +51,10 @@ export function OnlineNotices({ username }: { username: string }) {
 
     function openTerminalSession(sessionId?: string) {
       if (sessionId) {
+        void apiFetch(`${API_PATHS.terminalNotify}/ack`, {
+          method: "POST",
+          body: jsonBody({ session_id: sessionId }),
+        }).catch(() => {});
         router.push(`/terminal?session=${encodeURIComponent(sessionId)}`);
       } else {
         router.push("/terminal");
@@ -158,6 +162,12 @@ export function OnlineNotices({ username }: { username: string }) {
         onClick={notice.kind === "terminal" ? () => {
           const sid = notice.sessionId;
           setNotice(null);
+          if (sid) {
+            void apiFetch(`${API_PATHS.terminalNotify}/ack`, {
+              method: "POST",
+              body: jsonBody({ session_id: sid }),
+            }).catch(() => {});
+          }
           router.push(sid ? `/terminal?session=${encodeURIComponent(sid)}` : "/terminal");
         } : undefined}
       >

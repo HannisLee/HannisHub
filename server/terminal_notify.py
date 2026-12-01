@@ -28,6 +28,7 @@ DEFAULT_NOTIFY_CONFIG: dict[str, Any] = {
     "email_enabled": False,
     "email_to": [],
     "cooldown_seconds": 30,
+    "email_delay_minutes": 30,
     "email_cooldown_seconds": 180,
     "agently_cli_path": "",
 }
@@ -42,6 +43,7 @@ _MAX_RECIPIENTS = 20
 # 通知派发回调，由 Hub 启动时注入，用于复用在线 WebSocket 广播
 OnlineBroadcaster = Callable[[dict[str, Any]], Awaitable[int]]
 SessionResolver = Callable[[str], Awaitable[str | None]]
+SessionActivityResolver = Callable[[str], Awaitable[tuple[bool, float | None]]]
 
 
 def notify_hook_token() -> str:
@@ -123,6 +125,10 @@ def load_notify_config() -> dict[str, Any]:
         except (TypeError, ValueError):
             pass
         try:
+            config["email_delay_minutes"] = max(0, min(1440, int(raw.get("email_delay_minutes", config["email_delay_minutes"]))))
+        except (TypeError, ValueError):
+            pass
+        try:
             config["email_cooldown_seconds"] = max(0, min(86400, int(raw.get("email_cooldown_seconds", config["email_cooldown_seconds"]))))
         except (TypeError, ValueError):
             pass
@@ -153,6 +159,15 @@ def save_notify_config(patch: dict[str, Any]) -> dict[str, Any]:
         if not 0 <= value <= 3600:
             raise HTTPException(status_code=400, detail="站内冷却时间需在 0 到 3600 秒之间")
         updated["cooldown_seconds"] = value
+
+    if "email_delay_minutes" in patch:
+        try:
+            value = int(patch["email_delay_minutes"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="邮件延迟时间必须是整数") from exc
+        if not 0 <= value <= 1440:
+            raise HTTPException(status_code=400, detail="邮件延迟时间需在 0 到 1440 分钟之间")
+        updated["email_delay_minutes"] = value
 
     if "email_cooldown_seconds" in patch:
         try:
@@ -463,7 +478,7 @@ EVENT_LABELS = {
 
 
 class TerminalNotifyHub:
-    """统一管理终端任务通知的去重、在线广播、异步发信与历史记录。"""
+    """统一管理终端任务通知的去重、在线广播、延迟补发邮件与历史记录。"""
 
     def __init__(self) -> None:
         self._history: deque[dict[str, Any]] = deque(maxlen=_MAX_HISTORY)
@@ -471,24 +486,57 @@ class TerminalNotifyHub:
         self._last_email: dict[str, float] = {}
         self._broadcaster: OnlineBroadcaster | None = None
         self._session_resolver: SessionResolver | None = None
+        self._session_activity_resolver: SessionActivityResolver | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        # key -> (延迟发信任务, 对应历史记录)
+        self._pending_emails: dict[str, tuple[asyncio.Task[Any], dict[str, Any]]] = {}
 
     def configure(
         self,
         *,
         broadcaster: OnlineBroadcaster | None = None,
         session_resolver: SessionResolver | None = None,
+        session_activity_resolver: SessionActivityResolver | None = None,
     ) -> None:
         if broadcaster is not None:
             self._broadcaster = broadcaster
         if session_resolver is not None:
             self._session_resolver = session_resolver
+        if session_activity_resolver is not None:
+            self._session_activity_resolver = session_activity_resolver
 
     def history(self) -> list[dict[str, Any]]:
         return list(self._history)
 
+    def mark_viewed(self, session_id: str) -> int:
+        """用户查看或操作了指定终端时，取消其尚未发出的延迟提醒邮件。"""
+        clean_sid = str(session_id or "").strip()
+        if not clean_sid:
+            return 0
+        keys = list(self._pending_emails.keys()) if clean_sid == "*" else ([clean_sid] if clean_sid in self._pending_emails else [])
+        cancelled = 0
+        for key in keys:
+            item = self._pending_emails.pop(key, None)
+            if not item:
+                continue
+            task, record = item
+            if not task.done():
+                task.cancel()
+            if str(record.get("email") or "").startswith("pending"):
+                record["email"] = "cancelled_viewed"
+                cancelled += 1
+        return cancelled
+
     def clear_state(self) -> None:
         """仅供测试重置内存状态。"""
+        for task, _ in list(self._pending_emails.values()):
+            if not task.done():
+                task.cancel()
+        self._pending_emails.clear()
+        for task in list(self._bg_tasks):
+            if not task.done():
+                task.cancel()
+        self._bg_tasks.clear()
         self._history.clear()
         self._last_in_app.clear()
         self._last_email.clear()
@@ -593,69 +641,130 @@ class TerminalNotifyHub:
         else:
             record["in_app"] = "disabled"
 
-        # 2. Agent Mail CLI 邮件提醒
+        # 2. Agent Mail CLI 邮件提醒（默认延迟等待，期间用户查看/操作该终端则自动取消）
         if want_email:
             recipients = list(config["email_to"])
             if not recipients:
                 record["email"] = "no_recipients"
                 record["email_error"] = "未配置收件邮箱"
             else:
-                email_cooldown = 0 if force else int(config["email_cooldown_seconds"])
-                last_email = self._last_email.get(dedupe_key, 0.0)
-                if not force and email_cooldown > 0 and now - last_email < email_cooldown:
-                    record["email"] = "cooldown"
-                else:
-                    self._last_email[dedupe_key] = now
-                    subject = f"[HannisHub] {display_title}"
-                    time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
-                    body_lines = [
-                        f"终端名称：{resolved_title}",
-                        f"工具来源：{tool_label}",
-                        f"事件状态：{event_label}",
-                        f"触发时间：{time_str}",
-                    ]
-                    if clean_cwd:
-                        body_lines.append(f"工作目录：{clean_cwd}")
-                    if clean_sid:
-                        body_lines.append(f"终端会话：{clean_sid}")
-                    body_lines.append("")
-                    body_lines.append(f"摘要信息：{display_body}")
-                    body_text = "\n".join(body_lines)
+                delay_minutes = 0 if force else int(config["email_delay_minutes"])
+                delay_seconds = 0.0 if force else float(delay_minutes * 60)
+                subject = f"[HannisHub] {display_title}"
+                time_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+                body_lines = [
+                    f"终端名称：{resolved_title}",
+                    f"工具来源：{tool_label}",
+                    f"事件状态：{event_label}",
+                    f"完成时间：{time_str}",
+                ]
+                if not force and delay_minutes > 0:
+                    body_lines.append(f"未查看时长：超过 {delay_minutes} 分钟（期间未在终端操作或查看）")
+                if clean_cwd:
+                    body_lines.append(f"工作目录：{clean_cwd}")
+                if clean_sid:
+                    body_lines.append(f"终端会话：{clean_sid}")
+                body_lines.append("")
+                body_lines.append(f"摘要信息：{display_body}")
+                body_text = "\n".join(body_lines)
 
-                    if force:
-                        # 测试模式直接等待结果返回给前端
-                        result = await send_agently_email(
-                            recipients, subject, body_text, configured_path=config["agently_cli_path"],
+                if force:
+                    # 测试模式直接发送并返回结果
+                    result = await send_agently_email(
+                        recipients, subject, body_text, configured_path=config["agently_cli_path"],
+                    )
+                    record["email"] = "sent" if result["ok"] else "failed"
+                    record["email_error"] = result["error"]
+                else:
+                    # 同一终端若有尚未发出的旧延迟邮件，取消旧定时器并合并为最新事件
+                    existing = self._pending_emails.pop(dedupe_key, None)
+                    if existing:
+                        old_task, old_record = existing
+                        if not old_task.done():
+                            old_task.cancel()
+                        if str(old_record.get("email") or "").startswith("pending"):
+                            old_record["email"] = "superseded"
+
+                    record["email"] = f"pending:{delay_minutes}m" if delay_minutes > 0 else "queued"
+                    task = asyncio.create_task(
+                        self._deliver_email_delayed(
+                            dedupe_key=dedupe_key,
+                            session_id=clean_sid,
+                            record=record,
+                            delay_seconds=delay_seconds,
+                            subject=subject,
+                            body=body_text,
                         )
-                        record["email"] = "sent" if result["ok"] else "failed"
-                        record["email_error"] = result["error"]
-                    else:
-                        record["email"] = "queued"
-                        task = asyncio.create_task(
-                            self._deliver_email_background(
-                                record, recipients, subject, body_text, config["agently_cli_path"],
-                            )
-                        )
-                        self._bg_tasks.add(task)
-                        task.add_done_callback(self._bg_tasks.discard)
+                    )
+                    self._pending_emails[dedupe_key] = (task, record)
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._bg_tasks.discard)
         else:
             record["email"] = "disabled"
 
         self._history.appendleft(record)
         return record
 
-    async def _deliver_email_background(
+    async def _deliver_email_delayed(
         self,
+        *,
+        dedupe_key: str,
+        session_id: str,
         record: dict[str, Any],
-        recipients: list[str],
+        delay_seconds: float,
         subject: str,
         body: str,
-        configured_path: str,
     ) -> None:
         try:
-            result = await send_agently_email(recipients, subject, body, configured_path=configured_path)
+            if delay_seconds > 0:
+                await asyncio.sleep(delay_seconds)
+
+            # 已被新事件替换或已被 mark_viewed 取消则直接退出
+            current = self._pending_emails.get(dedupe_key)
+            if current and current[1] is record:
+                self._pending_emails.pop(dedupe_key, None)
+            elif current is not None:
+                return
+
+            config = load_notify_config()
+            if not config["enabled"] or not config["email_enabled"]:
+                record["email"] = "disabled"
+                return
+            recipients = list(config["email_to"])
+            if not recipients:
+                record["email"] = "no_recipients"
+                record["email_error"] = "未配置收件邮箱"
+                return
+
+            # 到期前复核终端会话活动：若会话已被用户关闭，或完成之后又有新的操作记录，自动取消发信
+            if session_id and self._session_activity_resolver:
+                try:
+                    exists, last_active = await self._session_activity_resolver(session_id)
+                    if not exists or (last_active is not None and last_active > float(record["at"]) + 2.0):
+                        record["email"] = "cancelled_viewed"
+                        return
+                except Exception:
+                    pass
+
+            # 实际发送前再检查邮件冷却
+            now = time.time()
+            email_cooldown = int(config["email_cooldown_seconds"])
+            last_email = self._last_email.get(dedupe_key, 0.0)
+            if email_cooldown > 0 and now - last_email < email_cooldown:
+                record["email"] = "cooldown"
+                return
+
+            self._last_email[dedupe_key] = now
+            record["email"] = "queued"
+            result = await send_agently_email(
+                recipients, subject, body, configured_path=config["agently_cli_path"],
+            )
             record["email"] = "sent" if result["ok"] else "failed"
             record["email_error"] = result["error"]
+        except asyncio.CancelledError:
+            if str(record.get("email") or "").startswith("pending"):
+                record["email"] = "cancelled_viewed"
+            raise
         except Exception as exc:
             record["email"] = "failed"
             record["email_error"] = str(exc)[:240]
