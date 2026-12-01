@@ -1,5 +1,5 @@
 /**
- * 网页终端分组布局：最多横向 3 列 × 竖向 2 行，每个格子是一个独立标签组。
+ * 网页终端分组布局：最多横向 3 列 × 竖向 2 行，支持规整网格与每列独立 1/2 行的非对称布局（如左 2 右 1）。
  * 标签可以是终端会话 id，也可以是停靠的功能面板（提示词 PROMPT_TAB、文档查看 DOCS_TAB）。
  * 布局只保存在本机浏览器 localStorage，不影响终端后台。所有函数都是纯函数，返回新对象。
  */
@@ -26,15 +26,31 @@ export interface TerminalGroup {
 export interface TerminalLayout {
   cols: number;
   rows: number;
+  /** 每列各自的行数（1 或 2），长度等于 cols；全部相等时为规整网格 */
+  colRows: number[];
   /** 每列 / 每行的相对宽高（fr），拖动分隔条时调整 */
   colSizes: number[];
   rowSizes: number[];
-  /** 按行优先排列：第 g 组位于第 g % cols 列、第 floor(g / cols) 行 */
+  /** 按行优先排列存在的格位：先排第 0 行各列，再排第 1 行中 colRows[c] === 2 的列 */
   groups: TerminalGroup[];
   focused: number;
   /** 临时最大化的分组，null 表示正常网格 */
   zoomed: number | null;
 }
+
+export interface AsymmetricPreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  colRows: number[];
+  colSizes: number[];
+}
+
+export const ASYMMETRIC_PRESETS: readonly AsymmetricPreset[] = [
+  { id: "2-1", label: "左 2 右 1（左上下终端 + 右半屏整高）", shortLabel: "左2右1", colRows: [2, 1], colSizes: [1, 1] },
+  { id: "1-2", label: "左 1 右 2（左半屏整高 + 右上下终端）", shortLabel: "左1右2", colRows: [1, 2], colSizes: [1, 1] },
+  { id: "2-2-1", label: "左 2 中 2 右 1（四终端 + 最右整高）", shortLabel: "2·2·1", colRows: [2, 2, 1], colSizes: [1, 1, 1] },
+];
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const number = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : fallback;
@@ -49,20 +65,53 @@ function sizesOf(value: unknown, count: number): number[] {
   });
 }
 
+function normalizeColRows(raw: unknown, cols: number, fallbackRows: number): number[] {
+  const list = Array.isArray(raw) ? raw : [];
+  return Array.from({ length: cols }, (_, index) => clampInt(list[index], 1, MAX_ROWS, fallbackRows));
+}
+
 function emptyGroups(count: number): TerminalGroup[] {
   return Array.from({ length: count }, () => ({ tabs: [], active: null }));
 }
 
+/** 计算每个分组索引对应的 (col, row, spanFull)；规整网格下顺序与旧版 row * cols + col 完全一致 */
+export function groupCoords(colRows: readonly number[]): Array<{ col: number; row: number; spanFull: boolean }> {
+  const maxRows = Math.max(1, ...colRows);
+  const coords: Array<{ col: number; row: number; spanFull: boolean }> = [];
+  for (let row = 0; row < maxRows; row += 1) {
+    for (let col = 0; col < colRows.length; col += 1) {
+      if (row < colRows[col]) {
+        coords.push({ col, row, spanFull: maxRows > 1 && colRows[col] === 1 });
+      }
+    }
+  }
+  return coords;
+}
+
+export function isUniformLayout(layout: Pick<TerminalLayout, "colRows">): boolean {
+  return layout.colRows.every(r => r === layout.colRows[0]);
+}
+
+export function layoutLabel(layout: Pick<TerminalLayout, "cols" | "rows" | "colRows">): string {
+  if (isUniformLayout(layout)) return `${layout.cols} × ${layout.rows}`;
+  const preset = ASYMMETRIC_PRESETS.find(
+    item => item.colRows.length === layout.colRows.length && item.colRows.every((r, i) => r === layout.colRows[i]),
+  );
+  return preset ? preset.shortLabel : layout.colRows.join("·");
+}
+
 export function defaultLayout(): TerminalLayout {
-  return { cols: 1, rows: 1, colSizes: [1], rowSizes: [1], groups: emptyGroups(1), focused: 0, zoomed: null };
+  return { cols: 1, rows: 1, colRows: [1], colSizes: [1], rowSizes: [1], groups: emptyGroups(1), focused: 0, zoomed: null };
 }
 
 /** 校正任意来源（本地存储、旧版本）的布局：数量匹配、标签去重、活动标签有效 */
 export function normalizeLayout(raw: unknown): TerminalLayout {
   const source = (raw && typeof raw === "object" ? raw : {}) as Partial<TerminalLayout>;
   const cols = clampInt(source.cols, 1, MAX_COLS, 1);
-  const rows = clampInt(source.rows, 1, MAX_ROWS, 1);
-  const count = cols * rows;
+  const rawRows = clampInt(source.rows, 1, MAX_ROWS, 1);
+  const colRows = normalizeColRows(source.colRows, cols, rawRows);
+  const rows = Math.max(1, ...colRows);
+  const count = colRows.reduce((sum, r) => sum + r, 0);
   const seen = new Set<string>();
   const rawGroups = Array.isArray(source.groups) ? source.groups : [];
   const groups = Array.from({ length: count }, (_, index) => {
@@ -79,6 +128,7 @@ export function normalizeLayout(raw: unknown): TerminalLayout {
   return {
     cols,
     rows,
+    colRows,
     colSizes: sizesOf(source.colSizes, cols),
     rowSizes: sizesOf(source.rowSizes, rows),
     groups,
@@ -126,7 +176,7 @@ function dropFromGroup(group: TerminalGroup, id: string): TerminalGroup {
 }
 
 /**
- * 与服务端会话列表对齐：删除已不存在的会话标签（提示词标签保留），
+ * 与服务端会话列表对齐：删除已不存在的会话标签（功能面板标签保留），
  * 新出现的会话（其他页面或设备新建）追加到当前聚焦分组。
  */
 export function reconcileLayout(layout: TerminalLayout, sessionIds: string[]): TerminalLayout {
@@ -192,29 +242,62 @@ export function focusGroup(layout: TerminalLayout, index: number): TerminalLayou
 }
 
 /**
- * 改变网格行列数：保留仍在范围内的分组位置；被裁掉的列 / 行中的标签
- * 并入同一行（或同一列）最近的保留分组，不丢失任何终端。
+ * 切换到指定的每列行数分布（同时覆盖规整网格与非对称预设）：
+ * 保留仍在范围内的分组位置，被裁掉的格子中的标签并入同一行或同一列最近的保留分组，不丢失任何终端。
  */
+export function applyColRows(layout: TerminalLayout, rawColRows: readonly number[], nextColSizes?: readonly number[]): TerminalLayout {
+  const nextCols = clampInt(rawColRows.length, 1, MAX_COLS, 1);
+  const nextColRows = normalizeColRows(rawColRows, nextCols, 1);
+  const nextRows = Math.max(1, ...nextColRows);
+  const sameShape =
+    nextCols === layout.cols
+    && nextColRows.length === layout.colRows.length
+    && nextColRows.every((r, i) => r === layout.colRows[i]);
+  if (sameShape && !nextColSizes) return layout;
+
+  const oldCoords = groupCoords(layout.colRows);
+  const newCoords = groupCoords(nextColRows);
+  const coordToIndex = new Map<string, number>();
+  newCoords.forEach((coord, idx) => coordToIndex.set(`${coord.col},${coord.row}`, idx));
+
+  const mapIndex = (g: number) => {
+    const old = oldCoords[g] ?? { col: 0, row: 0 };
+    const col = Math.min(old.col, nextCols - 1);
+    const row = Math.min(old.row, nextColRows[col] - 1);
+    return coordToIndex.get(`${col},${row}`) ?? 0;
+  };
+
+  const groups = emptyGroups(newCoords.length);
+  layout.groups.forEach((group, g) => {
+    const old = oldCoords[g] ?? { col: 0, row: 0 };
+    const targetIdx = mapIndex(g);
+    const target = groups[targetIdx];
+    const keepsPosition = old.col < nextCols && old.row < nextColRows[old.col];
+    target.tabs.push(...group.tabs);
+    if (keepsPosition || !target.active) target.active = group.active ?? target.active;
+  });
+
+  const colSizes = nextColSizes
+    ? sizesOf(nextColSizes, nextCols)
+    : Array.from({ length: nextCols }, (_, index) => layout.colSizes[index] ?? 1);
+  const rowSizes = Array.from({ length: nextRows }, (_, index) => layout.rowSizes[index] ?? 1);
+  return normalizeLayout({
+    cols: nextCols,
+    rows: nextRows,
+    colRows: nextColRows,
+    colSizes,
+    rowSizes,
+    groups,
+    focused: mapIndex(layout.focused),
+    zoomed: null,
+  });
+}
+
+/** 改变规整网格行列数 */
 export function resizeGrid(layout: TerminalLayout, cols: number, rows: number): TerminalLayout {
   const nextCols = clampInt(cols, 1, MAX_COLS, 1);
   const nextRows = clampInt(rows, 1, MAX_ROWS, 1);
-  if (nextCols === layout.cols && nextRows === layout.rows) return layout;
-  const groups = emptyGroups(nextCols * nextRows);
-  const mapIndex = (g: number) => {
-    const col = Math.min(g % layout.cols, nextCols - 1);
-    const row = Math.min(Math.floor(g / layout.cols), nextRows - 1);
-    return row * nextCols + col;
-  };
-  layout.groups.forEach((group, g) => {
-    const target = groups[mapIndex(g)];
-    const keepsPosition = g % layout.cols < nextCols && Math.floor(g / layout.cols) < nextRows;
-    target.tabs.push(...group.tabs);
-    // 原位保留的分组优先保持自己的活动标签
-    if (keepsPosition || !target.active) target.active = group.active ?? target.active;
-  });
-  const colSizes = Array.from({ length: nextCols }, (_, index) => layout.colSizes[index] ?? 1);
-  const rowSizes = Array.from({ length: nextRows }, (_, index) => layout.rowSizes[index] ?? 1);
-  return normalizeLayout({ cols: nextCols, rows: nextRows, colSizes, rowSizes, groups, focused: mapIndex(layout.focused), zoomed: null });
+  return applyColRows(layout, Array.from({ length: nextCols }, () => nextRows));
 }
 
 export function resetSizes(layout: TerminalLayout): TerminalLayout {
@@ -235,7 +318,7 @@ export function splitSizes(sizes: number[], index: number, ratio: number, minRat
   return next;
 }
 
-/** 提示词面板停靠位置：优先最后一个空分组，否则右下角（最后一组） */
+/** 功能面板停靠位置：优先最后一个空分组，否则最右侧/最后一组 */
 export function dockTarget(layout: TerminalLayout): number {
   for (let index = layout.groups.length - 1; index >= 0; index -= 1) {
     if (!layout.groups[index].tabs.length) return index;
@@ -254,42 +337,52 @@ export function gridTemplate(layout: TerminalLayout): { columns: string; rows: s
   return { columns, rows };
 }
 
-/** 分组在网格中的位置（1 起始的 grid line）；最大化时其他分组返回 null */
-export function groupCell(layout: TerminalLayout, index: number): { column: number; tabRow: number; bodyRow: number } | null {
+/** 分组在网格中的位置（1 起始的 grid line）；最大化时其他分组返回 null；整高列跨第 2~5 行 */
+export function groupCell(layout: TerminalLayout, index: number): { column: number; tabRow: number; bodyRow: string | number } | null {
   if (layout.zoomed !== null) return index === layout.zoomed ? { column: 1, tabRow: 1, bodyRow: 2 } : null;
-  const col = index % layout.cols;
-  const row = Math.floor(index / layout.cols);
-  return { column: col * 2 + 1, tabRow: row * 3 + 1, bodyRow: row * 3 + 2 };
+  const coord = groupCoords(layout.colRows)[index];
+  if (!coord) return null;
+  const column = coord.col * 2 + 1;
+  const tabRow = coord.row * 3 + 1;
+  const bodyRow = coord.spanFull ? `2 / ${layout.rows * 3}` : coord.row * 3 + 2;
+  return { column, tabRow, bodyRow };
 }
 
 /**
- * 停靠功能面板（提示词 / 文档）：有空分组时放入最后一个空分组；否则在列数未满时向右加一列放入新列顶部；
+ * 停靠功能面板（提示词 / 文档）：有空分组时放入最后一个空分组；否则在列数未满时向右加一整列放入新列；
  * 已是 3 列时作为标签放入右下角分组。
  */
-export function dockPanel(layout: TerminalLayout, tabId: string, ratio = 0.5): TerminalLayout {
+export function dockPanel(layout: TerminalLayout, tabId: string, ratio = 0.5, fullHeightCol = false): TerminalLayout {
   if (groupOfTab(layout, tabId) >= 0) return activateTab(layout, tabId);
   const hasEmpty = layout.groups.some(group => !group.tabs.length);
   if (hasEmpty || layout.cols >= MAX_COLS) return addTab(layout, tabId, dockTarget(layout));
   const average = layout.colSizes.reduce((sum, size) => sum + size, 0) / layout.cols;
-  const expanded = resizeGrid(layout, layout.cols + 1, layout.rows);
-  const colSizes = [...expanded.colSizes];
-  colSizes[colSizes.length - 1] = average * ratio;
-  return addTab({ ...expanded, colSizes }, tabId, expanded.cols - 1);
+  const nextColRows = [...layout.colRows, fullHeightCol ? 1 : layout.rows];
+  const nextColSizes = [...layout.colSizes, average * ratio];
+  const expanded = applyColRows(layout, nextColRows, nextColSizes);
+  // 找到新列顶部的分组索引
+  const coords = groupCoords(expanded.colRows);
+  const targetIdx = coords.findIndex(coord => coord.col === expanded.cols - 1 && coord.row === 0);
+  return addTab(expanded, tabId, targetIdx >= 0 ? targetIdx : expanded.groups.length - 1);
 }
 
 /** 取消停靠功能面板：移除标签；若最右一列因此整列为空，则顺带收起这一列 */
 export function undockPanel(layout: TerminalLayout, tabId: string): TerminalLayout {
   const index = groupOfTab(layout, tabId);
   if (index < 0) return layout;
+  const coords = groupCoords(layout.colRows);
+  const removedCol = coords[index]?.col ?? -1;
   const next = removeTab(layout, tabId);
   const lastCol = next.cols - 1;
-  const columnEmpty = next.groups.every((group, g) => g % next.cols !== lastCol || !group.tabs.length);
-  if (next.cols > 1 && index % next.cols === lastCol && columnEmpty) return resizeGrid(next, next.cols - 1, next.rows);
+  const columnEmpty = next.groups.every((group, g) => coords[g]?.col !== lastCol || !group.tabs.length);
+  if (next.cols > 1 && removedCol === lastCol && columnEmpty) {
+    return applyColRows(next, next.colRows.slice(0, -1), next.colSizes.slice(0, -1));
+  }
   return next;
 }
 
 export function dockPrompt(layout: TerminalLayout): TerminalLayout {
-  return dockPanel(layout, PROMPT_TAB, 0.5);
+  return dockPanel(layout, PROMPT_TAB, 0.5, false);
 }
 
 export function undockPrompt(layout: TerminalLayout): TerminalLayout {
@@ -297,7 +390,7 @@ export function undockPrompt(layout: TerminalLayout): TerminalLayout {
 }
 
 export function dockDocs(layout: TerminalLayout): TerminalLayout {
-  return dockPanel(layout, DOCS_TAB, 0.85);
+  return dockPanel(layout, DOCS_TAB, 1.0, true);
 }
 
 export function undockDocs(layout: TerminalLayout): TerminalLayout {
@@ -306,14 +399,15 @@ export function undockDocs(layout: TerminalLayout): TerminalLayout {
 
 /** 相邻分组（用于 Alt + Shift + 方向键把标签移到旁边的分组），不存在时返回 -1 */
 export function neighborGroup(layout: TerminalLayout, index: number, direction: "left" | "right" | "up" | "down"): number {
-  const col = index % layout.cols;
-  const row = Math.floor(index / layout.cols);
-  const next = {
-    left: [col - 1, row],
-    right: [col + 1, row],
-    up: [col, row - 1],
-    down: [col, row + 1],
-  }[direction];
-  if (next[0] < 0 || next[0] >= layout.cols || next[1] < 0 || next[1] >= layout.rows) return -1;
-  return next[1] * layout.cols + next[0];
+  const coords = groupCoords(layout.colRows);
+  const cur = coords[index];
+  if (!cur) return -1;
+  const delta = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[direction];
+  const nextCol = cur.col + delta[0];
+  if (nextCol < 0 || nextCol >= layout.cols) return -1;
+  const nextRow = delta[1] !== 0
+    ? cur.row + delta[1]
+    : Math.min(cur.row, layout.colRows[nextCol] - 1);
+  if (nextRow < 0 || nextRow >= layout.colRows[nextCol]) return -1;
+  return coords.findIndex(coord => coord.col === nextCol && coord.row === nextRow);
 }

@@ -2184,3 +2184,54 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .terminal-docs-slot .document-viewer {
   gap: var(--space-3);
 }
+
+/* 终端布局弹窗中的非对称预设按钮 */
+.terminal-layout-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-divider);
+}
+.terminal-layout-preset {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-soft);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.terminal-layout-preset:hover,
+.terminal-layout-preset.is-active {
+  border-color: var(--color-brand);
+  background: color-mix(in srgb, var(--color-brand) 12%, var(--color-surface-soft));
+  color: var(--color-brand);
+}
+.terminal-layout-preset-icon {
+  display: grid;
+  gap: 2px;
+  width: 34px;
+  height: 22px;
+}
+.terminal-layout-preset-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 100%;
+}
+.terminal-layout-preset-box {
+  flex: 1 1 0;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.terminal-layout-preset-name {
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}

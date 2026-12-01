@@ -7,6 +7,7 @@ import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { singleLinePromptText } from "../../lib/clipboard";
 import { TERMINAL_TASK_EVENT, type TerminalTaskNoticeDetail } from "../../lib/online-notice-events";
 import {
+  ASYMMETRIC_PRESETS,
   DOCS_TAB,
   MAX_COLS,
   MAX_ROWS,
@@ -15,6 +16,7 @@ import {
   TABBAR_PX,
   activateTab,
   addTab,
+  applyColRows,
   dockDocs,
   dockPrompt,
   focusGroup,
@@ -22,6 +24,8 @@ import {
   groupCell,
   groupOfTab,
   isPanelTab,
+  isUniformLayout,
+  layoutLabel,
   loadLayout,
   moveTab,
   neighborGroup,
@@ -33,6 +37,7 @@ import {
   splitSizes,
   undockDocs,
   undockPrompt,
+  type AsymmetricPreset,
   type TerminalLayout,
 } from "../../lib/terminal-layout";
 import type { TerminalCommandGroup, TerminalCommandGroupList, TerminalSession, TerminalSessionList } from "../../lib/types";
@@ -81,11 +86,23 @@ interface DropHint { group: number; targetId: string | null; after: boolean }
 /** 分隔条拖动状态：kind 为 col 时调整第 index 与 index + 1 列 */
 interface SplitDrag { kind: "col" | "row"; index: number; pointerId: number }
 
-/** 布局选择器：类似插入表格的 3 × 2 网格，悬停预览、点击应用 */
-function LayoutPicker({ layout, onPick, onReset }: { layout: TerminalLayout; onPick: (cols: number, rows: number) => void; onReset: () => void }) {
+/** 布局选择器：3 × 2 规整网格框选 + 常用非对称三屏/多屏预设 */
+function LayoutPicker({
+  layout,
+  onPick,
+  onPickPreset,
+  onReset,
+}: {
+  layout: TerminalLayout;
+  onPick: (cols: number, rows: number) => void;
+  onPickPreset: (preset: AsymmetricPreset) => void;
+  onReset: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [hover, setHover] = useState<{ cols: number; rows: number } | null>(null);
+  const [hoverPreset, setHoverPreset] = useState<AsymmetricPreset | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const uniform = isUniformLayout(layout);
   const preview = hover ?? { cols: layout.cols, rows: layout.rows };
 
   useEffect(() => {
@@ -102,6 +119,13 @@ function LayoutPicker({ layout, onPick, onReset }: { layout: TerminalLayout; onP
     };
   }, [open]);
 
+  function isPresetActive(preset: AsymmetricPreset): boolean {
+    return (
+      layout.colRows.length === preset.colRows.length
+      && preset.colRows.every((r, index) => layout.colRows[index] === r)
+    );
+  }
+
   return (
     <div className="terminal-layout-picker" ref={rootRef}>
       <button
@@ -109,32 +133,65 @@ function LayoutPicker({ layout, onPick, onReset }: { layout: TerminalLayout; onP
         className="terminal-command-manage terminal-layout-button"
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="分组布局：最多横向 3 组 × 竖向 2 组"
-        onClick={() => { setOpen(value => !value); setHover(null); }}
+        title="分组布局：3 × 2 规整网格或左 2 右 1 等非对称预设"
+        onClick={() => { setOpen(value => !value); setHover(null); setHoverPreset(null); }}
       >
         <Icon name="layout" />
-        {layout.cols} × {layout.rows}
+        {layoutLabel(layout)}
       </button>
       {open ? (
         <div className="terminal-layout-popover" role="dialog" aria-label="选择分组布局">
           <div className="terminal-layout-grid" onPointerLeave={() => setHover(null)} style={{ gridTemplateColumns: `repeat(${MAX_COLS}, 1fr)` }}>
             {Array.from({ length: MAX_ROWS }, (_, row) => Array.from({ length: MAX_COLS }, (_, col) => {
-              const lit = col < preview.cols && row < preview.rows;
+              const lit = (hover ? true : uniform) && col < preview.cols && row < preview.rows;
               return (
                 <button
                   type="button"
                   key={`${col}-${row}`}
                   className={`terminal-layout-cell${lit ? " is-lit" : ""}`}
                   aria-label={`横向 ${col + 1} 组，竖向 ${row + 1} 组`}
-                  onPointerEnter={() => setHover({ cols: col + 1, rows: row + 1 })}
-                  onFocus={() => setHover({ cols: col + 1, rows: row + 1 })}
+                  onPointerEnter={() => { setHover({ cols: col + 1, rows: row + 1 }); setHoverPreset(null); }}
+                  onFocus={() => { setHover({ cols: col + 1, rows: row + 1 }); setHoverPreset(null); }}
                   onClick={() => { onPick(col + 1, row + 1); setOpen(false); }}
                 />
               );
             }))}
           </div>
+          <div className="terminal-layout-presets" onPointerLeave={() => setHoverPreset(null)}>
+            {ASYMMETRIC_PRESETS.map(preset => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`terminal-layout-preset${isPresetActive(preset) ? " is-active" : ""}`}
+                title={preset.label}
+                aria-label={preset.label}
+                onPointerEnter={() => { setHoverPreset(preset); setHover(null); }}
+                onFocus={() => { setHoverPreset(preset); setHover(null); }}
+                onClick={() => { onPickPreset(preset); setOpen(false); }}
+              >
+                <span
+                  className="terminal-layout-preset-icon"
+                  style={{ gridTemplateColumns: `repeat(${preset.colRows.length}, 1fr)` }}
+                  aria-hidden="true"
+                >
+                  {preset.colRows.map((rowsInCol, colIdx) => (
+                    <span key={colIdx} className="terminal-layout-preset-col">
+                      {Array.from({ length: rowsInCol }, (_, rIdx) => (
+                        <span key={rIdx} className="terminal-layout-preset-box" />
+                      ))}
+                    </span>
+                  ))}
+                </span>
+                <span className="terminal-layout-preset-name">{preset.shortLabel}</span>
+              </button>
+            ))}
+          </div>
           <p className="terminal-layout-caption">
-            横向 {preview.cols} 组 × 竖向 {preview.rows} 组
+            {hoverPreset
+              ? hoverPreset.label
+              : hover || uniform
+                ? `横向 ${preview.cols} 组 × 竖向 ${preview.rows} 组`
+                : `当前：${layoutLabel(layout)}`}
             <span>缩减时多出的标签并入相邻分组</span>
           </p>
           <button type="button" className="terminal-layout-reset" onClick={() => { onReset(); setOpen(false); }}>均分各组尺寸</button>
@@ -778,6 +835,7 @@ export function TerminalWorkspace() {
             <LayoutPicker
               layout={layout}
               onPick={(cols, rows) => updateLayout(current => resizeGrid(current, cols, rows))}
+              onPickPreset={preset => updateLayout(current => applyColRows(current, preset.colRows, preset.colSizes))}
               onReset={() => updateLayout(resetSizes)}
             />
             <button
@@ -896,21 +954,41 @@ export function TerminalWorkspace() {
               onDoubleClick={() => updateLayout(current => ({ ...current, colSizes: current.colSizes.map(() => 1) }))}
             />
           )) : null}
-          {layout.zoomed === null ? Array.from({ length: layout.rows - 1 }, (_, index) => (
-            <div
-              key={`split-row-${index}`}
-              className={`terminal-splitter is-row${splitDrag?.kind === "row" && splitDrag.index === index ? " is-active" : ""}`}
-              style={{ gridColumn: "1 / -1", gridRow: index * 3 + 3 }}
-              role="separator"
-              aria-orientation="horizontal"
-              title="拖动调整高度，双击均分"
-              onPointerDown={event => onSplitPointerDown(event, "row", index)}
-              onPointerMove={onSplitPointerMove}
-              onPointerUp={onSplitPointerUp}
-              onPointerCancel={onSplitPointerUp}
-              onDoubleClick={() => updateLayout(current => ({ ...current, rowSizes: current.rowSizes.map(() => 1) }))}
-            />
-          )) : null}
+          {layout.zoomed === null ? Array.from({ length: layout.rows - 1 }, (_, index) => {
+            if (isUniformLayout(layout)) {
+              return (
+                <div
+                  key={`split-row-${index}`}
+                  className={`terminal-splitter is-row${splitDrag?.kind === "row" && splitDrag.index === index ? " is-active" : ""}`}
+                  style={{ gridColumn: "1 / -1", gridRow: index * 3 + 3 }}
+                  role="separator"
+                  aria-orientation="horizontal"
+                  title="拖动调整高度，双击均分"
+                  onPointerDown={event => onSplitPointerDown(event, "row", index)}
+                  onPointerMove={onSplitPointerMove}
+                  onPointerUp={onSplitPointerUp}
+                  onPointerCancel={onSplitPointerUp}
+                  onDoubleClick={() => updateLayout(current => ({ ...current, rowSizes: current.rowSizes.map(() => 1) }))}
+                />
+              );
+            }
+            // 非对称网格：仅在包含 2 行的列渲染横向分隔条，不穿过整高列
+            return layout.colRows.map((rowsInCol, colIdx) => (rowsInCol > index + 1 ? (
+              <div
+                key={`split-row-${index}-col-${colIdx}`}
+                className={`terminal-splitter is-row${splitDrag?.kind === "row" && splitDrag.index === index ? " is-active" : ""}`}
+                style={{ gridColumn: colIdx * 2 + 1, gridRow: index * 3 + 3 }}
+                role="separator"
+                aria-orientation="horizontal"
+                title="拖动调整高度，双击均分"
+                onPointerDown={event => onSplitPointerDown(event, "row", index)}
+                onPointerMove={onSplitPointerMove}
+                onPointerUp={onSplitPointerUp}
+                onPointerCancel={onSplitPointerUp}
+                onDoubleClick={() => updateLayout(current => ({ ...current, rowSizes: current.rowSizes.map(() => 1) }))}
+              />
+            ) : null));
+          }) : null}
 
           {/* 终端实例始终是网格的直接子元素、按会话 id 保持稳定，跨分组移动只改网格位置，不会重建 xterm 或断开连接 */}
           {sessions.map(session => {
