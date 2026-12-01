@@ -496,7 +496,7 @@ function ImageLightbox({ src, name, onClose }: { src: string; name: string; onCl
   );
 }
 
-export function DocumentViewer() {
+export function DocumentViewer({ onTitleChange }: { onTitleChange?: (title: string) => void } = {}) {
   // 连接与常用目录
   const [connections, setConnections] = useState<FileConnection[]>([
     { id: "local", name: "本机", type: "local" },
@@ -535,6 +535,10 @@ export function DocumentViewer() {
   const activeConnection = connections.find(c => c.id === activeConnectionId);
   const selectedEntry = directory?.entries.find(entry => entry.type !== "directory" && entry.path === selectedPath);
   const selectedKind = fileKind(selectedPath);
+  const activeDocTitle = selectedEntry?.name || (markdownDocument && markdownDocument.path === selectedPath ? markdownDocument.name : "");
+  useEffect(() => {
+    onTitleChange?.(activeDocTitle);
+  }, [activeDocTitle, onTitleChange]);
   const framedPreview = selectedKind === "pdf" || selectedKind === "html";
   const htmlPreviewKey = `${activeConnectionId}:${rootIndex}:${selectedPath}`;
   const currentHtmlPreview = htmlPreview?.key === htmlPreviewKey ? htmlPreview : null;

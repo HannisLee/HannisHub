@@ -6,11 +6,29 @@
 
 export const PROMPT_TAB = "__prompt__";
 export const DOCS_TAB = "__docs__";
+export const DOCS_TAB_PREFIX = "__docs__:";
 export const MAX_COLS = 3;
 export const MAX_ROWS = 2;
 
+export function isDocsTab(id: string | null | undefined): boolean {
+  return typeof id === "string" && (id === DOCS_TAB || id.startsWith(DOCS_TAB_PREFIX));
+}
+
 export function isPanelTab(id: string | null | undefined): boolean {
-  return id === PROMPT_TAB || id === DOCS_TAB;
+  return id === PROMPT_TAB || isDocsTab(id);
+}
+
+export function listDocsTabs(layout: TerminalLayout): string[] {
+  return layout.groups.flatMap(group => group.tabs.filter(id => isDocsTab(id)));
+}
+
+export function nextDocsTabId(layout: TerminalLayout): string {
+  const existing = new Set(listDocsTabs(layout));
+  for (let n = 1; n < 1000; n += 1) {
+    const candidate = `${DOCS_TAB_PREFIX}${n}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${DOCS_TAB_PREFIX}${Date.now()}`;
 }
 
 const LAYOUT_STORAGE_KEY = "hannishub_terminal_layout";
@@ -389,12 +407,26 @@ export function undockPrompt(layout: TerminalLayout): TerminalLayout {
   return undockPanel(layout, PROMPT_TAB);
 }
 
-export function dockDocs(layout: TerminalLayout): TerminalLayout {
-  return dockPanel(layout, DOCS_TAB, 1.0, true);
+export function dockDocs(layout: TerminalLayout, groupIndex?: number): TerminalLayout {
+  const tabId = nextDocsTabId(layout);
+  if (typeof groupIndex === "number" && groupIndex >= 0 && groupIndex < layout.groups.length) {
+    return addTab(layout, tabId, groupIndex);
+  }
+  const existingDocs = listDocsTabs(layout);
+  if (existingDocs.length > 0) {
+    // 已有文档面板时：优先放入当前聚焦分组或最后一个含文档的分组，方便直接多开对比
+    const focused = layout.groups[layout.focused];
+    if (focused && focused.tabs.some(id => isDocsTab(id))) {
+      return addTab(layout, tabId, layout.focused);
+    }
+    const lastDocsGroup = groupOfTab(layout, existingDocs[existingDocs.length - 1]);
+    return addTab(layout, tabId, lastDocsGroup >= 0 ? lastDocsGroup : layout.focused);
+  }
+  return dockPanel(layout, tabId, 1.0, true);
 }
 
-export function undockDocs(layout: TerminalLayout): TerminalLayout {
-  return undockPanel(layout, DOCS_TAB);
+export function undockDocs(layout: TerminalLayout, tabId: string): TerminalLayout {
+  return undockPanel(layout, tabId);
 }
 
 /** 相邻分组（用于 Alt + Shift + 方向键把标签移到旁边的分组），不存在时返回 -1 */
