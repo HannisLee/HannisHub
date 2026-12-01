@@ -61,9 +61,10 @@ async def attach(websocket: WebSocket, session_id: str):
                                 asyncio.create_task(
                                     notify_hub.notify(
                                         session_id=session_id,
-                                        tool="osc",
-                                        event="completed",
+                                        tool=item.tool,
+                                        event=item.event,
                                         summary=f"{item.title}：{item.body}" if item.title else item.body,
+                                        detail=item.detail,
                                         source=item.source,
                                     )
                                 )

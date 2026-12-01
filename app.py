@@ -1676,6 +1676,7 @@ async def terminal_notify_hook(request: Request, payload: dict[str, Any] = Body(
         tool=str(payload.get("tool") or "shell"),
         event=str(payload.get("event") or "completed"),
         summary=str(payload.get("summary") or ""),
+        detail=str(payload.get("detail") or ""),
         cwd=str(payload.get("cwd") or ""),
         source="hook",
     )

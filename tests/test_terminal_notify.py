@@ -30,6 +30,22 @@ class TestOscParser(unittest.TestCase):
         self.assertEqual(out[1].title, "Claude")
         self.assertEqual(out[1].body, "All tests passed")
 
+    def test_osc9_hhb64_multiline_reply(self) -> None:
+        import base64
+        parser = terminal_notify.OscNotificationParser()
+        payload = {
+            "tool": "agy",
+            "event": "completed",
+            "summary": "第一行 第二行",
+            "detail": "第一行\n第二行\n第三行",
+        }
+        encoded = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        out = parser.feed(f"\x1b]9;hhb64:{encoded}\x07".encode("ascii"))
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].tool, "agy")
+        self.assertEqual(out[0].event, "completed")
+        self.assertEqual(out[0].detail, "第一行\n第二行\n第三行")
+
 
 class TestNotifySettingsAndDispatch(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:

@@ -1724,3 +1724,9 @@
 - 终端提醒邮件改为「未查看延迟补发」机制（默认 30 分钟，可在全局设置调整 `email_delay_minutes`，设为 0 则立即发送）；浏览器站内横幅、提示音、桌面通知和标签页徽章仍照常实时触发。
 - 新增 `POST /api/terminal/notify/ack` 接口并在三种场景自动取消待发邮件：在对应终端有新的键盘输入、在前端聚焦/点击查看该终端或通知横幅、以及到期前复核发现终端已被关闭或已有更新的 `last_active` 记录，避免日常高频对话刷屏发邮件。
 - 补充延迟发信与自动取消单元测试，构建前端并同步更新 `spec.md`。
+
+
+### v0.3.55 — 2026-12-01
+- 终端提醒邮件正文新增「Agent 最后一段回复」段落（最多保留 4000 字符及原始换行）：支持本机 Claude Code / Codex / Agy Hook（`scripts/terminal_notify_hook.py` 自动从 Agy `transcriptPath`、Claude `last_assistant_message`、Codex `last-assistant-message` 提取）以及远端 SSH 穿透的 `OSC 9;hhb64:<base64_json>` 扩展协议。
+- 本机与远端 `ISLAB-38` 均已配置 Agy（`~/.gemini/config/hooks.json`）`Stop` Hook，自动忽略 `USER_CANCELED` 与未空闲状态并按契约返回 `{"decision":"allow"}`。
+- 补充 `OSC 9;hhb64` 单元测试并同步更新 `spec.md`。

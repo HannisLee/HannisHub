@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections import deque
 from dataclasses import dataclass
 import hashlib
@@ -36,7 +37,8 @@ DEFAULT_NOTIFY_CONFIG: dict[str, Any] = {
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SETTINGS_LOCK = threading.Lock()
-_MAX_OSC_BUFFER = 4096
+_MAX_OSC_BUFFER = 16384
+_MAX_DETAIL_CHARS = 4000
 _MAX_HISTORY = 30
 _MAX_RECIPIENTS = 20
 
@@ -363,11 +365,25 @@ class OscNotification:
     title: str
     body: str
     source: str
+    tool: str = "osc"
+    event: str = "completed"
+    detail: str = ""
 
 
 def _clean_text(value: str, limit: int = 240) -> str:
     cleaned = _CONTROL_RE.sub("", value or "").strip()
     return " ".join(cleaned.split())[:limit]
+
+
+def _clean_multiline(value: str, limit: int = _MAX_DETAIL_CHARS) -> str:
+    """保留换行与段落结构的清理函数，用于邮件正文中的 Agent 最后一段回复。"""
+    if not value:
+        return ""
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text).strip()
+    if len(text) > limit:
+        return text[:limit].rstrip() + "\n…（内容较长，已截断）"
+    return text
 
 
 class OscNotificationParser:
@@ -430,6 +446,28 @@ class OscNotificationParser:
             # OSC 9;4;... 是 ConEmu / Windows Terminal 进度条协议，非任务完成通知
             if payload.startswith("4;"):
                 return None
+            # HannisHub 远端 SSH 扩展格式：OSC 9;hhb64:<base64_json>（支持完整多行回复、tool、event）
+            if payload.startswith("hhb64:"):
+                try:
+                    raw_json = base64.b64decode(payload[6:].encode("ascii"), validate=False).decode("utf-8", errors="replace")
+                    obj = json.loads(raw_json)
+                    if isinstance(obj, dict):
+                        tool = _clean_text(str(obj.get("tool") or "osc"), limit=32).lower() or "osc"
+                        event = "attention" if str(obj.get("event") or "").lower() == "attention" else "completed"
+                        detail = _clean_multiline(str(obj.get("detail") or ""))
+                        summary = _clean_text(str(obj.get("summary") or detail or ""), limit=240)
+                        if not summary and not detail:
+                            return None
+                        return OscNotification(
+                            title=_clean_text(str(obj.get("title") or ""), limit=80),
+                            body=summary,
+                            source="osc9-hh",
+                            tool=tool,
+                            event=event,
+                            detail=detail,
+                        )
+                except Exception:
+                    return None
             body = _clean_text(payload)
             if not body:
                 return None
@@ -549,6 +587,7 @@ class TerminalNotifyHub:
         tool: str = "shell",
         event: str = "completed",
         summary: str = "",
+        detail: str = "",
         cwd: str = "",
         source: str = "hook",
         force: bool = False,
@@ -559,7 +598,8 @@ class TerminalNotifyHub:
         clean_sid = str(session_id or "").strip()[:32]
         clean_tool = str(tool or "shell").strip().lower()[:32]
         clean_event = "attention" if str(event or "").strip().lower() == "attention" else "completed"
-        clean_summary = _clean_text(summary, limit=260)
+        clean_detail = _clean_multiline(detail)
+        clean_summary = _clean_text(summary or clean_detail, limit=260)
         clean_cwd = _clean_text(cwd, limit=200)
 
         resolved_title = _clean_text(session_title, limit=80)
@@ -665,7 +705,11 @@ class TerminalNotifyHub:
                 if clean_sid:
                     body_lines.append(f"终端会话：{clean_sid}")
                 body_lines.append("")
-                body_lines.append(f"摘要信息：{display_body}")
+                if clean_detail:
+                    body_lines.append("--- Agent 最后一段回复 ---")
+                    body_lines.append(clean_detail)
+                else:
+                    body_lines.append(f"摘要信息：{display_body}")
                 body_text = "\n".join(body_lines)
 
                 if force:
