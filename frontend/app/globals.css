@@ -2155,21 +2155,32 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
   .linkup-overlay-title, .linkup-banner-title { font-size: 22px; }
 }
 
-/* 终端标签页任务完成 / 待确认徽章 */
-.terminal-tab-alert {
+/* 终端标签页任务完成 / 待确认圆点提醒 */
+.terminal-tab-alert-dot {
   flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
-  white-space: nowrap;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
-.terminal-tab-alert.is-completed {
-  background: rgba(34, 197, 94, 0.18);
-  color: #16a34a;
+.terminal-tab-alert-dot.is-completed {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.28);
 }
-.terminal-tab-alert.is-attention {
-  background: rgba(245, 158, 11, 0.22);
-  color: #d97706;
+.terminal-tab-alert-dot.is-attention {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.32);
+}
+
+/* 停靠在终端网格中的文档查看面板 */
+.terminal-docs-slot {
+  display: block;
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--color-surface);
+}
+.terminal-docs-slot[hidden] {
+  display: none;
+}
+.terminal-docs-slot .document-viewer {
+  gap: var(--space-3);
 }

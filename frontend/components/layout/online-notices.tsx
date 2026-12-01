@@ -85,7 +85,8 @@ export function OnlineNotices({ username }: { username: string }) {
             const body = typeof detail.body === "string" ? detail.body : "";
             const sessionId = typeof detail.session_id === "string" ? detail.session_id : "";
 
-            if (detail.in_app !== false) {
+            const onTerminalPage = location.pathname === "/terminal" || location.pathname === "/terminal/";
+            if (detail.in_app !== false && !onTerminalPage) {
               playChatDing();
               setNotice({ id, kind: "terminal", title, body, sessionId });
               setPermissionStatus("");
@@ -93,7 +94,7 @@ export function OnlineNotices({ username }: { username: string }) {
               expiry = setTimeout(() => setNotice(null), 15000);
             }
             const pageUnfocused = document.hidden || !document.hasFocus();
-            if (detail.desktop !== false && (pageUnfocused || location.pathname !== "/terminal")) {
+            if (detail.desktop !== false && (pageUnfocused || !onTerminalPage)) {
               showDesktopNotification(title, {
                 body: body.slice(0, 240),
                 icon: "/icon.svg",

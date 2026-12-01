@@ -7,6 +7,7 @@ import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { singleLinePromptText } from "../../lib/clipboard";
 import { TERMINAL_TASK_EVENT, type TerminalTaskNoticeDetail } from "../../lib/online-notice-events";
 import {
+  DOCS_TAB,
   MAX_COLS,
   MAX_ROWS,
   PROMPT_TAB,
@@ -14,11 +15,13 @@ import {
   TABBAR_PX,
   activateTab,
   addTab,
+  dockDocs,
   dockPrompt,
   focusGroup,
   gridTemplate,
   groupCell,
   groupOfTab,
+  isPanelTab,
   loadLayout,
   moveTab,
   neighborGroup,
@@ -28,6 +31,7 @@ import {
   resizeGrid,
   saveLayout,
   splitSizes,
+  undockDocs,
   undockPrompt,
   type TerminalLayout,
 } from "../../lib/terminal-layout";
@@ -45,6 +49,7 @@ function withDeadline(session: TerminalSession): LocalSession {
 }
 
 const TerminalView = dynamic(() => import("./terminal-view"), { ssr: false });
+const DocumentViewer = dynamic(() => import("../file-manager/document-viewer").then(mod => mod.DocumentViewer), { ssr: false });
 
 const LIST_REFRESH_MS = 30_000;
 /** 拖动标签时使用的自定义 MIME，避免把外部拖入的文件 / 文本当成标签 */
@@ -181,7 +186,7 @@ export function TerminalWorkspace() {
   }, [layout]);
 
   const ackTerminalNotify = useCallback((sessionId: string) => {
-    if (!sessionId || sessionId === PROMPT_TAB) return;
+    if (!sessionId || isPanelTab(sessionId)) return;
     void apiFetch(`${API_PATHS.terminalNotify}/ack`, {
       method: "POST",
       body: jsonBody({ session_id: sessionId }),
@@ -212,17 +217,27 @@ export function TerminalWorkspace() {
     return () => window.removeEventListener(TERMINAL_TASK_EVENT, onTaskEvent);
   }, [ackTerminalNotify]);
 
-  // 切换焦点到某个有提醒标记的标签页时自动消除标记并取消其待发邮件
+  // 切换焦点到某个有提醒标记的标签页，或窗口重新获得焦点时，自动消除当前聚焦标签页的圆点并取消待发邮件
   const activeAlertTabId = layout?.groups[layout.focused]?.active ?? null;
   useEffect(() => {
-    if (!activeAlertTabId) return;
-    setTaskAlerts(prev => {
-      if (!(activeAlertTabId in prev)) return prev;
-      ackTerminalNotify(activeAlertTabId);
-      const next = { ...prev };
-      delete next[activeAlertTabId];
-      return next;
-    });
+    if (!activeAlertTabId || isPanelTab(activeAlertTabId)) return;
+    const clearIfFocused = () => {
+      if (document.hidden || !document.hasFocus()) return;
+      setTaskAlerts(prev => {
+        if (!(activeAlertTabId in prev)) return prev;
+        ackTerminalNotify(activeAlertTabId);
+        const next = { ...prev };
+        delete next[activeAlertTabId];
+        return next;
+      });
+    };
+    clearIfFocused();
+    window.addEventListener("focus", clearIfFocused);
+    document.addEventListener("visibilitychange", clearIfFocused);
+    return () => {
+      window.removeEventListener("focus", clearIfFocused);
+      document.removeEventListener("visibilitychange", clearIfFocused);
+    };
   }, [activeAlertTabId, ackTerminalNotify]);
 
   // 布局仅保存在本机浏览器
@@ -490,7 +505,7 @@ export function TerminalWorkspace() {
 
   function selectTab(id: string) {
     updateLayout(current => activateTab(current, id));
-    if (id !== PROMPT_TAB) setLastTerminalId(id);
+    if (!isPanelTab(id)) setLastTerminalId(id);
   }
 
   // ---- 标签拖放：同组排序、跨组移动、拖到分组内容区放到末尾 ----
@@ -503,7 +518,8 @@ export function TerminalWorkspace() {
     setDraggingId(id);
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(TAB_MIME, id);
-    event.dataTransfer.setData("text/plain", id === PROMPT_TAB ? "提示词" : sessions.find(item => item.id === id)?.title ?? id);
+    const label = id === PROMPT_TAB ? "提示词" : id === DOCS_TAB ? "文档" : sessions.find(item => item.id === id)?.title ?? id;
+    event.dataTransfer.setData("text/plain", label);
   }
 
   function endDrag() {
@@ -592,6 +608,7 @@ export function TerminalWorkspace() {
   const remainingOf = (session: LocalSession) => Math.max(0, (session.expiresAt - now) / 1000);
   const sessionById = new Map(sessions.map(item => [item.id, item]));
   const promptDocked = layout ? groupOfTab(layout, PROMPT_TAB) >= 0 : false;
+  const docsDocked = layout ? groupOfTab(layout, DOCS_TAB) >= 0 : false;
   const multiGroup = layout ? layout.groups.length > 1 : false;
 
   /** 某个标签当前是否显示：是所在分组的活动标签，且该分组未被其他分组的最大化遮住 */
@@ -602,7 +619,7 @@ export function TerminalWorkspace() {
   };
   const focusedGroup = layout?.groups[layout.focused];
   const focusedTabId = focusedGroup?.active ?? null;
-  const focusedSession = focusedTabId && focusedTabId !== PROMPT_TAB ? sessionById.get(focusedTabId) ?? null : null;
+  const focusedSession = focusedTabId && !isPanelTab(focusedTabId) ? sessionById.get(focusedTabId) ?? null : null;
   // 状态栏与「粘贴到终端」的目标：优先聚焦分组的终端，其次最近使用且仍可见的终端，再其次任一可见终端
   const targetSession = focusedSession
     ?? (lastTerminalId && isShown(lastTerminalId) ? sessionById.get(lastTerminalId) ?? null : null)
@@ -646,11 +663,13 @@ export function TerminalWorkspace() {
   function renderTab(group: number, id: string) {
     if (!layout) return null;
     const isPrompt = id === PROMPT_TAB;
-    const session = isPrompt ? null : sessionById.get(id);
-    if (!isPrompt && !session) return null;
-    const title = isPrompt ? "提示词" : session!.title;
+    const isDocs = id === DOCS_TAB;
+    const isPanel = isPrompt || isDocs;
+    const session = isPanel ? null : sessionById.get(id);
+    if (!isPanel && !session) return null;
+    const title = isPrompt ? "提示词" : isDocs ? "文档" : session!.title;
     const selected = layout.groups[group].active === id;
-    const alert = isPrompt ? undefined : taskAlerts[id];
+    const alert = isPanel ? undefined : taskAlerts[id];
     const hintClass = dropHint && dropHint.group === group && dropHint.targetId === id ? (dropHint.after ? " is-drop-after" : " is-drop-before") : "";
     return (
       <div
@@ -658,7 +677,7 @@ export function TerminalWorkspace() {
         role="tab"
         aria-selected={selected}
         tabIndex={0}
-        className={`terminal-tab${selected ? " is-active" : ""}${isPrompt ? " is-prompt" : ""}${draggingId === id ? " is-dragging" : ""}${alert ? ` has-alert is-alert-${alert.event}` : ""}${hintClass}`}
+        className={`terminal-tab${selected ? " is-active" : ""}${isPanel ? " is-prompt" : ""}${draggingId === id ? " is-dragging" : ""}${alert ? ` has-alert is-alert-${alert.event}` : ""}${hintClass}`}
         draggable={editing?.id !== id}
         onDragStart={event => onTabDragStart(event, id)}
         onDragEnd={endDrag}
@@ -667,6 +686,7 @@ export function TerminalWorkspace() {
         onClick={() => {
           selectTab(id);
           if (alert) {
+            ackTerminalNotify(id);
             setTaskAlerts(prev => {
               if (!(id in prev)) return prev;
               const next = { ...prev };
@@ -679,9 +699,15 @@ export function TerminalWorkspace() {
         onDoubleClick={() => { if (session) setEditing({ id, value: session.title }); }}
         title={isPrompt
           ? "提示词 · 拖动可移到其他分组 · × 收回为浮动按钮"
-          : `${alert ? `[${alert.event === "attention" ? "需要确认" : "已完成"}] ${alert.summary}\n` : ""}${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名 · 约 ${formatRemaining(remainingOf(session!))}后因无操作释放`}
+          : isDocs
+            ? "文档查看 · 拖动可移到其他分组 · × 关闭文档面板"
+            : `${alert ? `[${alert.event === "attention" ? "需要确认" : "已完成"}] ${alert.summary}\n` : ""}${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名 · 约 ${formatRemaining(remainingOf(session!))}后因无操作释放`}
       >
-        {isPrompt ? <Icon name="prompts" className="terminal-tab-icon" /> : <span className={`terminal-tab-dot${connected[id] ? " is-online" : ""}`} />}
+        {isPrompt
+          ? <Icon name="prompts" className="terminal-tab-icon" />
+          : isDocs
+            ? <Icon name="documents" className="terminal-tab-icon" />
+            : <span className={`terminal-tab-dot${connected[id] ? " is-online" : ""}`} />}
         {editing?.id === id ? (
           <input
             className="terminal-tab-input"
@@ -698,20 +724,19 @@ export function TerminalWorkspace() {
         )}
         {alert ? (
           <span
-            className={`terminal-tab-alert is-${alert.event}`}
+            className={`terminal-tab-alert-dot is-${alert.event}`}
             aria-label={alert.event === "attention" ? "等待确认" : "任务已完成"}
-          >
-            {alert.event === "attention" ? "待确认" : "完成"}
-          </span>
+          />
         ) : null}
         <button
           type="button"
           className="terminal-tab-close"
-          aria-label={isPrompt ? "收回提示词面板" : `关闭 ${title}`}
-          title={isPrompt ? "收回为浮动按钮（草稿保留）" : "关闭终端"}
+          aria-label={isPrompt ? "收回提示词面板" : isDocs ? "关闭文档面板" : `关闭 ${title}`}
+          title={isPrompt ? "收回为浮动按钮（草稿保留）" : isDocs ? "关闭文档面板" : "关闭终端"}
           onClick={event => {
             event.stopPropagation();
             if (isPrompt) updateLayout(undockPrompt);
+            else if (isDocs) updateLayout(undockDocs);
             else void closeSession(session!);
           }}
         >
@@ -755,6 +780,16 @@ export function TerminalWorkspace() {
               onPick={(cols, rows) => updateLayout(current => resizeGrid(current, cols, rows))}
               onReset={() => updateLayout(resetSizes)}
             />
+            <button
+              type="button"
+              className="terminal-command-manage terminal-prompt-dock"
+              aria-pressed={docsDocked}
+              title={docsDocked ? "关闭文档查看面板" : "把文档查看停靠为一个分组面板"}
+              onClick={() => updateLayout(current => (groupOfTab(current, DOCS_TAB) >= 0 ? undockDocs(current) : dockDocs(current)))}
+            >
+              <Icon name="documents" />
+              文档
+            </button>
             <button
               type="button"
               className="terminal-command-manage terminal-prompt-dock"
@@ -832,6 +867,9 @@ export function TerminalWorkspace() {
                       )}
                       <div className="terminal-empty-actions">
                         <Button onClick={() => void createSession(index)} disabled={creating}>新建终端</Button>
+                        {!docsDocked ? (
+                          <Button variant="secondary" onClick={() => updateLayout(current => addTab(current, DOCS_TAB, index))}>放入文档</Button>
+                        ) : null}
                         {!promptDocked ? (
                           <Button variant="secondary" onClick={() => updateLayout(current => addTab(current, PROMPT_TAB, index))}>放入提示词</Button>
                         ) : null}
@@ -906,6 +944,17 @@ export function TerminalWorkspace() {
               </div>
             );
           })}
+          {docsDocked ? (
+            <div
+              key={DOCS_TAB}
+              className="terminal-slot terminal-docs-slot"
+              style={slotStyle(DOCS_TAB)}
+              hidden={!isShown(DOCS_TAB)}
+              onPointerDownCapture={() => updateLayout(current => focusGroup(current, groupOfTab(current, DOCS_TAB)))}
+            >
+              <DocumentViewer />
+            </div>
+          ) : null}
           {promptDocked ? (
             <div
               key={PROMPT_TAB}

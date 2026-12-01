@@ -1,12 +1,17 @@
 /**
  * 网页终端分组布局：最多横向 3 列 × 竖向 2 行，每个格子是一个独立标签组。
- * 标签可以是终端会话 id，也可以是停靠的提示词面板（PROMPT_TAB）。
+ * 标签可以是终端会话 id，也可以是停靠的功能面板（提示词 PROMPT_TAB、文档查看 DOCS_TAB）。
  * 布局只保存在本机浏览器 localStorage，不影响终端后台。所有函数都是纯函数，返回新对象。
  */
 
 export const PROMPT_TAB = "__prompt__";
+export const DOCS_TAB = "__docs__";
 export const MAX_COLS = 3;
 export const MAX_ROWS = 2;
+
+export function isPanelTab(id: string | null | undefined): boolean {
+  return id === PROMPT_TAB || id === DOCS_TAB;
+}
 
 const LAYOUT_STORAGE_KEY = "hannishub_terminal_layout";
 // 旧版单标签栏的排序与活动标签，首次载入时迁移到第一个分组
@@ -130,7 +135,7 @@ export function reconcileLayout(layout: TerminalLayout, sessionIds: string[]): T
   let groups = layout.groups.map(group => {
     let next = group;
     for (const id of group.tabs) {
-      if (id !== PROMPT_TAB && !alive.has(id)) {
+      if (!isPanelTab(id) && !alive.has(id)) {
         next = dropFromGroup(next, id);
         changed = true;
       }
@@ -258,29 +263,45 @@ export function groupCell(layout: TerminalLayout, index: number): { column: numb
 }
 
 /**
- * 停靠提示词：有空分组时放入最后一个空分组；否则在列数未满时向右加一列（宽度为普通列的一半）放入新列顶部；
+ * 停靠功能面板（提示词 / 文档）：有空分组时放入最后一个空分组；否则在列数未满时向右加一列放入新列顶部；
  * 已是 3 列时作为标签放入右下角分组。
  */
-export function dockPrompt(layout: TerminalLayout): TerminalLayout {
-  if (groupOfTab(layout, PROMPT_TAB) >= 0) return activateTab(layout, PROMPT_TAB);
+export function dockPanel(layout: TerminalLayout, tabId: string, ratio = 0.5): TerminalLayout {
+  if (groupOfTab(layout, tabId) >= 0) return activateTab(layout, tabId);
   const hasEmpty = layout.groups.some(group => !group.tabs.length);
-  if (hasEmpty || layout.cols >= MAX_COLS) return addTab(layout, PROMPT_TAB, dockTarget(layout));
+  if (hasEmpty || layout.cols >= MAX_COLS) return addTab(layout, tabId, dockTarget(layout));
   const average = layout.colSizes.reduce((sum, size) => sum + size, 0) / layout.cols;
   const expanded = resizeGrid(layout, layout.cols + 1, layout.rows);
   const colSizes = [...expanded.colSizes];
-  colSizes[colSizes.length - 1] = average / 2;
-  return addTab({ ...expanded, colSizes }, PROMPT_TAB, expanded.cols - 1);
+  colSizes[colSizes.length - 1] = average * ratio;
+  return addTab({ ...expanded, colSizes }, tabId, expanded.cols - 1);
 }
 
-/** 取消停靠：移除提示词标签；若最右一列因此整列为空，则顺带收起这一列 */
-export function undockPrompt(layout: TerminalLayout): TerminalLayout {
-  const index = groupOfTab(layout, PROMPT_TAB);
+/** 取消停靠功能面板：移除标签；若最右一列因此整列为空，则顺带收起这一列 */
+export function undockPanel(layout: TerminalLayout, tabId: string): TerminalLayout {
+  const index = groupOfTab(layout, tabId);
   if (index < 0) return layout;
-  const next = removeTab(layout, PROMPT_TAB);
+  const next = removeTab(layout, tabId);
   const lastCol = next.cols - 1;
   const columnEmpty = next.groups.every((group, g) => g % next.cols !== lastCol || !group.tabs.length);
   if (next.cols > 1 && index % next.cols === lastCol && columnEmpty) return resizeGrid(next, next.cols - 1, next.rows);
   return next;
+}
+
+export function dockPrompt(layout: TerminalLayout): TerminalLayout {
+  return dockPanel(layout, PROMPT_TAB, 0.5);
+}
+
+export function undockPrompt(layout: TerminalLayout): TerminalLayout {
+  return undockPanel(layout, PROMPT_TAB);
+}
+
+export function dockDocs(layout: TerminalLayout): TerminalLayout {
+  return dockPanel(layout, DOCS_TAB, 0.85);
+}
+
+export function undockDocs(layout: TerminalLayout): TerminalLayout {
+  return undockPanel(layout, DOCS_TAB);
 }
 
 /** 相邻分组（用于 Alt + Shift + 方向键把标签移到旁边的分组），不存在时返回 -1 */

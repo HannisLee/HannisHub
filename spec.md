@@ -1096,7 +1096,8 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   1. **本机 CLI Hook 上报**：`scripts/terminal_notify_hook.py`（仅用标准库）支持 Claude Code（`Stop` / `Notification`）、Codex（`notify`）以及 Agy / 自定义脚本；携带 `HANNISHUB_TERMINAL` 会话 ID 与派生密钥上报至本机 Hub。
   2. **终端 OSC 序列穿透**：`server/terminal_manager.py` 在独立终端后台读取 PTY 输出流时直接挂载 `OscNotificationParser`，实时捕获 `OSC 9`（含 `OSC 9;hhb64:<base64_json>` 扩展格式，可无损携带 `tool`、`event` 与多行最后一段回复）、`OSC 777;notify`、`OSC 99`（忽略 `OSC 9;4` 进度条）并异步上报至本机 Hub `/api/terminal/notify/hook`；即使所有浏览器窗口全部关闭，远端 SSH 任务完成后仍能持续捕获并触发 30 分钟未查看延迟补发邮件。
 - 通知分发包含两部分：
-  1. **站内与桌面提醒**：通过 `/api/notifications/ws` 向管理员在线会话推送 `type: "terminal-task"`，前端 `OnlineNotices` 播放提示音、展示可点击跳转 `/terminal?session=<id>` 的横幅与桌面通知，`TerminalWorkspace` 为后台标签页打上「完成 / 待确认」徽章并在聚焦切换时自动清除。
+  1. **站内与桌面提醒**：通过 `/api/notifications/ws` 向管理员在线会话推送 `type: "terminal-task"`；在非终端页面时 `OnlineNotices` 播放提示音并展示可点击跳转 `/terminal?session=<id>` 的横幅，在 `/terminal` 页面时静默站内横幅，仅由 `TerminalWorkspace` 在对应后台标签页显示绿/黄圆点并在聚焦切换或窗口回焦时自动消除并发送 `ack`；页面未聚焦时桌面通知照常触发。
+  2. **终端文档停靠面板**：`frontend/lib/terminal-layout.ts` 新增 `DOCS_TAB`（`__docs__`）及 `dockDocs` / `undockDocs`，终端命令条右上角在「提示词」左侧新增「文档」按钮，可将 `DocumentViewer` 停靠为终端网格中的独立标签页并与终端并排对照。
   2. **邮件提醒**：异步调用本机已授权的 Agent Mail CLI（`agently-cli message +send ... --confirmed`）发送通知邮件，自动将 `agently-cli` 同目录 `node` 加入子进程 `PATH` 以兼容 systemd 环境。
 - 新增接口：
   - `GET /api/terminal/notify/settings`：仅管理员可用，返回配置、`agently-cli +me` 实时状态（发件邮箱、每日配额、CLI 路径）及最近通知历史。
