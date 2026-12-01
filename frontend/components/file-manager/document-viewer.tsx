@@ -568,11 +568,16 @@ export function DocumentViewer() {
 
   useEffect(() => {
     if (!pdfExpanded) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     function handleKey(event: KeyboardEvent) {
       if (event.key === "Escape") setPdfExpanded(false);
     }
     window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKey);
+    };
   }, [pdfExpanded]);
 
   useEffect(() => {
@@ -1020,7 +1025,7 @@ export function DocumentViewer() {
                     <Button variant="secondary" size="sm" type="button" onClick={() => setPdfExpanded(value => !value)}>{pdfExpanded ? "退出全屏" : "全屏查看"}</Button>
                   </div>
                   {selectedKind === "html" ? (
-                    <iframe ref={htmlFrameRef} key={previewUrl} className="document-pdf-preview document-html-preview" title={`${selectedEntry.name} 预览`} src={previewUrl} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => htmlFrameRef.current?.contentWindow?.focus()} />
+                    <iframe ref={htmlFrameRef} key={previewUrl} className="document-pdf-preview document-html-preview" title={`${selectedEntry.name} 预览`} src={previewUrl} sandbox="allow-scripts" allow="fullscreen" allowFullScreen referrerPolicy="no-referrer" onLoad={() => htmlFrameRef.current?.contentWindow?.focus()} />
                   ) : <iframe className="document-pdf-preview" title={`${selectedEntry.name} 预览`} src={`${previewUrl}#view=FitH&navpanes=0`} />}
                 </div>
               ) : <EmptyState title="暂不支持预览此文件" detail="目前支持 Markdown、HTML、图片、SVG 和 PDF。" />}
