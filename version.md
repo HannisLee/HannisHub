@@ -1749,3 +1749,4 @@
 - `core/auth.py` 的 `PUBLIC_PATHS` 放行 manifest 与图标文件，主屏幕安装时的匿名拉取不再被重定向到登录页；新增 `tests/test_pwa_assets.py`；同步更新 `spec.md`。
 - 修复移动端网页终端无法上下滑动、向下拖动触发页面刷新的问题：新增 `frontend/lib/terminal-touch.ts`，在终端区域接管单指纵向拖动，普通缓冲区滚动回滚区，备用屏幕发送方向键，开启鼠标上报的程序收到 SGR 滚轮事件；终端区域设置 `touch-action: none`；选区模式下不接管。
 - 新增 `frontend/tests/terminal-touch.test.mjs`（8 个用例）；同步更新 `spec.md` 的网页终端章节。
+- 修复移动端终端页被整体拖动的问题：终端页锁定 `html` / `body` 的整页滚动（`overflow: hidden`），外壳设置 `touch-action: none`，标签栏与命令条仅允许横向滑动，终端始终占满一屏，与电脑端一致。

@@ -1596,6 +1596,11 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .terminal-view { position: absolute; inset: var(--space-2) var(--space-2) var(--space-1) var(--space-3); }
 .terminal-view[hidden] { display: none; }
 .terminal-view { touch-action: none; overscroll-behavior: contain; }
+/* 终端页锁定整页滚动与下拉：移动端手指拖动只作用于终端内容，外壳始终占满一屏，与电脑端一致 */
+html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.shell-content:has(> .terminal-page) { touch-action: none; overscroll-behavior: none; }
+/* 标签栏与命令条仅允许横向滑动，纵向拖动不会带动页面 */
+.terminal-tabs, .terminal-command-list { touch-action: pan-x; }
 .terminal-view .xterm { height: 100%; }
 .terminal-view .xterm-viewport { background: transparent !important; }
 .terminal-view.is-selecting .xterm-screen { cursor: text; }
