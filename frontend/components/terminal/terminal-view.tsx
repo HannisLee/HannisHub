@@ -7,6 +7,7 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { API_PATHS } from "../../lib/api";
 import { clipboardShortcut } from "../../lib/terminal-clipboard";
 import { bindTerminalSelection } from "../../lib/terminal-selection";
+import { bindTerminalTouchScroll } from "../../lib/terminal-touch";
 import { copyToClipboard } from "../../lib/clipboard";
 
 /** 终端结束原因：exit = shell 自己退出，released = 空闲回收，closed = 被关闭，missing = 已不存在 */
@@ -246,6 +247,15 @@ export default function TerminalView({ sessionId, active, focused, selectionMode
       selectionRef.current = null;
       selection.dispose();
     };
+  }, [active, selectionMode, sessionId]);
+
+  // 触摸滚动：选区模式依赖鼠标拖选，此时不接管触摸，保持原有行为
+  useEffect(() => {
+    const host = hostRef.current;
+    const term = termRef.current;
+    const screen = host?.querySelector<HTMLElement>(".xterm-screen");
+    if (!active || selectionMode || !host || !term || !screen) return;
+    return bindTerminalTouchScroll(host, screen, term);
   }, [active, selectionMode, sessionId]);
 
   useEffect(() => {

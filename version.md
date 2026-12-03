@@ -1747,3 +1747,5 @@
 - 根布局新增 `appleWebApp`（`black` 状态栏）、`apple-touch-icon` 与 `apple-mobile-web-app-capable` 元信息，Next 默认只输出不带 `apple-` 前缀的标签，需手动补充。
 - 新增 `scripts/build_pwa_icons.py` 并生成 `frontend/public/` 下的 `icon-192.png`、`icon-512.png`、`icon-maskable-512.png`、`apple-touch-icon.png`（图形与 `icon.svg` 一致）。
 - `core/auth.py` 的 `PUBLIC_PATHS` 放行 manifest 与图标文件，主屏幕安装时的匿名拉取不再被重定向到登录页；新增 `tests/test_pwa_assets.py`；同步更新 `spec.md`。
+- 修复移动端网页终端无法上下滑动、向下拖动触发页面刷新的问题：新增 `frontend/lib/terminal-touch.ts`，在终端区域接管单指纵向拖动，普通缓冲区滚动回滚区，备用屏幕发送方向键，开启鼠标上报的程序收到 SGR 滚轮事件；终端区域设置 `touch-action: none`；选区模式下不接管。
+- 新增 `frontend/tests/terminal-touch.test.mjs`（8 个用例）；同步更新 `spec.md` 的网页终端章节。

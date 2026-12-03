@@ -1595,6 +1595,7 @@ html.todo-is-dragging, html.todo-is-dragging * { cursor: grabbing !important; us
 .terminal-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
 .terminal-view { position: absolute; inset: var(--space-2) var(--space-2) var(--space-1) var(--space-3); }
 .terminal-view[hidden] { display: none; }
+.terminal-view { touch-action: none; overscroll-behavior: contain; }
 .terminal-view .xterm { height: 100%; }
 .terminal-view .xterm-viewport { background: transparent !important; }
 .terminal-view.is-selecting .xterm-screen { cursor: text; }
