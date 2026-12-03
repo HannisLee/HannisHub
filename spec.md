@@ -223,6 +223,7 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 - 移动端触摸滚动（`frontend/lib/terminal-touch.ts`）：xterm 的滚动层被渲染层覆盖，单指拖动原本落在不可滚动元素上，浏览器会把下拉识别为页面刷新。终端区域在捕获阶段接管单指纵向拖动，并阻止默认行为（`touch-action: none`，同时阻止下拉刷新与 xterm 自身的重复滚动）：普通缓冲区滚动回滚区，程序开启鼠标上报时发送 SGR 滚轮事件，备用屏幕（vim、less 等）无鼠标上报时发送方向键。不足一行的拖动量会保留到下次。文字选择开启时不接管触摸。
 - 终端页锁定整页：`html`、`body` 在终端页（`:has(.terminal-page)`）下 `overflow: hidden`，外壳 `touch-action: none`，移动端手指在标签栏、状态条或终端区拖动时只滚动终端内容，整个界面始终占满一屏、不会被拖动或触发下拉刷新。标签栏与命令条仅 `touch-action: pan-x`，允许横向滑动。
 - 移动端标签拖动（`TerminalWorkspace` 的 `onTabTouch*`）：移动端浏览器不触发 HTML5 拖放，因此触摸设备上按住标签约 250ms 进入拖动（手指移动超过 10px 视为滑动标签栏，不进入拖动）。拖动中通过 `elementFromPoint` 命中 `data-drop-group` / `data-tab-id` 计算落点，复用鼠标拖放的 `DropHint` 与 `moveTab`，并在拖动期间阻止页面平移、屏蔽原生拖放。
+- 触摸拖动标签期间阻止系统右键菜单：标签上的 `contextmenu` 在触摸拖动状态存在时被取消，并设置 `-webkit-touch-callout: none`，避免长按先弹出菜单。
 - 触屏输入字号：`pointer: coarse` 下 `input`、`textarea`、`select` 及提示词输入框、标签改名框统一 16px，避免 iOS Safari 聚焦时自动放大页面且之后无法缩回。
 - 终端同时观察外框和 xterm 绘制区域，在浏览器尺寸变化、恢复焦点、页面重新可见、页面恢复、全屏切换与字体加载完成时，于下一动画帧重新适配并刷新绘制；即使本地行列数未变化，也同步当前尺寸到 PTY，纠正其他连接留下的小尺寸。隐藏页面或非活动终端不发送尺寸，重连后等待可见再校准，避免覆盖正在使用的终端尺寸。
 - 剪贴板（`frontend/lib/terminal-clipboard.ts` + xterm `attachCustomKeyEventHandler`）：Ctrl+V、Ctrl+Shift+V、Shift+Insert 交给浏览器原生粘贴，兼容 HTTP 局域网访问；Ctrl+C 始终发送中断信号，选中文本后可用 Ctrl+Shift+C 或右键菜单复制，Ctrl+Insert 与 macOS Cmd+C 也可复制。右键菜单在右键按下时保存选区。粘贴遵循 bracketed paste，Windows 剪贴板的 CRLF 换行由 xterm 转为回车；输入法组字与 AltGr 组合不拦截。

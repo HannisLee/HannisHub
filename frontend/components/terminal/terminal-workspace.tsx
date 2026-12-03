@@ -846,6 +846,7 @@ export function TerminalWorkspace() {
         data-tab-id={id}
         data-drop-group={group}
         draggable={editing?.id !== id}
+        onContextMenu={event => { if (touchTabRef.current) event.preventDefault(); }}
         onPointerDown={event => onTabTouchDown(event, id)}
         onPointerMove={onTabTouchMove}
         onPointerUp={onTabTouchUp}

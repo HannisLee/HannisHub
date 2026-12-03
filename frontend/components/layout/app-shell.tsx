@@ -175,7 +175,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
         <aside className={`sidebar${collapsed ? " is-collapsed" : ""}${mobileDrawerOpen ? " is-open" : ""}`} id="main-sidebar">
           <div className="sidebar-head">
             <div className="brand-lockup">
-              <Link href={admin ? ADMIN_HOME : REGULAR_HOME} className="brand-mark" aria-label="返回 HannisHub 首页" title="返回 HannisHub 首页">HH</Link>
+              <Link href={admin ? ADMIN_HOME : REGULAR_HOME} className="brand-mark" aria-label="返回 HannisHub 首页" title="返回 HannisHub 首页"><img src="/icon-192.png" alt="" width={38} height={38} /></Link>
               <div><strong>HannisHub</strong><span>本地管理工作台</span></div>
             </div>
             <button
