@@ -23,8 +23,41 @@ const REMOTE_LOCATION_KEY = "hannishub_document_viewer_remote_locations";
 const ACTIVE_CONN_KEY = "hannishub_doc_active_connection";
 const INDEX_WIDTH_KEY = "hannishub_document_index_width";
 const INDEX_COLLAPSED_KEY = "hannishub_document_index_collapsed";
+// 多文档标签：仅文档查看页启用，保存在本机浏览器，不影响其他设备
+const DOCUMENT_TABS_KEY = "hannishub_document_tabs";
+const MAX_DOCUMENT_TABS = 20;
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "apng", "bmp", "ico", "svg", "tif", "tiff", "heic", "heif", "jxl"]);
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdown", "mkdn"]);
+
+/** 已打开的文档标签：连接、开放目录与相对路径唯一确定一个文档 */
+interface DocumentTab {
+  connectionId: string;
+  rootIndex: number;
+  folder: string;
+  path: string;
+}
+
+function documentTabKey(tab: Pick<DocumentTab, "connectionId" | "rootIndex" | "path">): string {
+  return JSON.stringify([tab.connectionId, tab.rootIndex, tab.path]);
+}
+
+function documentTabName(path: string): string {
+  return path.split("/").filter(Boolean).pop() || path;
+}
+
+function parentFolder(path: string): string {
+  return path.split("/").slice(0, -1).join("/");
+}
+
+function readDocumentTabs(): DocumentTab[] {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(DOCUMENT_TABS_KEY) || "[]");
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is DocumentTab => typeof item?.connectionId === "string" && typeof item?.rootIndex === "number" && typeof item?.path === "string" && typeof item?.folder === "string").slice(0, MAX_DOCUMENT_TABS);
+  } catch {
+    return [];
+  }
+}
 
 interface SavedDocumentLocation {
   root: string;
@@ -496,7 +529,7 @@ function ImageLightbox({ src, name, onClose }: { src: string; name: string; onCl
   );
 }
 
-export function DocumentViewer({ onTitleChange }: { onTitleChange?: (title: string) => void } = {}) {
+export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleChange?: (title: string) => void; multiTab?: boolean } = {}) {
   // 连接与常用目录
   const [connections, setConnections] = useState<FileConnection[]>([
     { id: "local", name: "本机", type: "local" },
@@ -527,9 +560,26 @@ export function DocumentViewer({ onTitleChange }: { onTitleChange?: (title: stri
   const [indexWidth, setIndexWidth] = useState(300);
   const [indexCollapsed, setIndexCollapsed] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const [documentTabs, setDocumentTabs] = useState<DocumentTab[]>([]);
+  const [documentTabsReady, setDocumentTabsReady] = useState(false);
 
 
   const restoredDirectoryRef = useRef<FileManagerDirectoryResponse | null>(null);
+
+  useEffect(() => {
+    if (!multiTab) return;
+    setDocumentTabs(readDocumentTabs());
+    setDocumentTabsReady(true);
+  }, [multiTab]);
+
+  useEffect(() => {
+    if (!multiTab || !documentTabsReady) return;
+    try {
+      window.localStorage.setItem(DOCUMENT_TABS_KEY, JSON.stringify(documentTabs));
+    } catch {
+      // 存储不可用时仅失去标签记忆
+    }
+  }, [documentTabs, documentTabsReady, multiTab]);
 
   const isRemote = activeConnectionId !== "local";
   const activeConnection = connections.find(c => c.id === activeConnectionId);
@@ -540,6 +590,8 @@ export function DocumentViewer({ onTitleChange }: { onTitleChange?: (title: stri
     onTitleChange?.(activeDocTitle);
   }, [activeDocTitle, onTitleChange]);
   const framedPreview = selectedKind === "pdf" || selectedKind === "html";
+  const currentTabRoot = isRemote ? 0 : rootIndex;
+  const activeTabKey = selectedPath ? documentTabKey({ connectionId: activeConnectionId, rootIndex: currentTabRoot, path: selectedPath }) : "";
   const htmlPreviewKey = `${activeConnectionId}:${rootIndex}:${selectedPath}`;
   const currentHtmlPreview = htmlPreview?.key === htmlPreviewKey ? htmlPreview : null;
   const previewUrl = selectedKind === "html" ? currentHtmlPreview?.url || "" : resourceUrl(rootIndex, selectedPath, activeConnectionId);
@@ -905,6 +957,14 @@ export function DocumentViewer({ onTitleChange }: { onTitleChange?: (title: stri
   }
 
   function selectDocument(path: string) {
+    if (multiTab && path) {
+      const tab: DocumentTab = { connectionId: activeConnectionId, rootIndex: currentTabRoot, folder: parentFolder(path), path };
+      setDocumentTabs(current => {
+        const key = documentTabKey(tab);
+        if (current.some(item => documentTabKey(item) === key)) return current;
+        return [...current, tab].slice(-MAX_DOCUMENT_TABS);
+      });
+    }
     if (path === selectedPath) return;
     setPdfExpanded(false);
     setLoadingDocument(fileKind(path) === "markdown");
@@ -914,8 +974,77 @@ export function DocumentViewer({ onTitleChange }: { onTitleChange?: (title: stri
     setSelectedPath(path);
   }
 
+  function activateDocumentTab(tab: DocumentTab) {
+    const key = documentTabKey({ connectionId: tab.connectionId, rootIndex: tab.rootIndex, path: tab.path });
+    if (key === activeTabKey) return;
+    setPdfExpanded(false);
+    setCopyStatus("");
+    setPreviewError(false);
+    setError("");
+    const sameLocation = tab.connectionId === activeConnectionId && tab.rootIndex === currentTabRoot && tab.folder === folder;
+    if (sameLocation) {
+      selectDocument(tab.path);
+      return;
+    }
+    setLoadingFiles(true);
+    setDirectory(null);
+    if (tab.connectionId !== activeConnectionId) setActiveConnectionId(tab.connectionId);
+    setRootIndex(tab.rootIndex);
+    setFolder(tab.folder);
+    setSelectedPath(tab.path);
+    setLoadingDocument(fileKind(tab.path) === "markdown");
+    setMarkdownDocument(null);
+  }
+
+  function closeDocumentTab(tab: DocumentTab) {
+    const key = documentTabKey(tab);
+    const index = documentTabs.findIndex(item => documentTabKey(item) === key);
+    const remaining = documentTabs.filter(item => documentTabKey(item) !== key);
+    setDocumentTabs(remaining);
+    if (key !== activeTabKey) return;
+    const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
+    if (next) {
+      activateDocumentTab(next);
+      return;
+    }
+    setPdfExpanded(false);
+    setMarkdownDocument(null);
+    setLoadingDocument(false);
+    setSelectedPath("");
+  }
+
   return (
     <section className="document-viewer">
+      {multiTab ? (
+        <div className="document-tabbar" role="tablist" aria-label="已打开的文档">
+          {documentTabs.map(tab => {
+            const key = documentTabKey(tab);
+            const selected = key === activeTabKey;
+            const name = documentTabName(tab.path);
+            return (
+              <div
+                key={key}
+                role="tab"
+                tabIndex={0}
+                aria-selected={selected}
+                className={`document-tab${selected ? " is-active" : ""}`}
+                title={tab.path}
+                onClick={() => activateDocumentTab(tab)}
+                onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activateDocumentTab(tab); } }}
+              >
+                <span className="document-tab-title">{name}</span>
+                <button
+                  type="button"
+                  className="document-tab-close"
+                  aria-label={`关闭 ${name}`}
+                  title="关闭此文档标签"
+                  onClick={event => { event.stopPropagation(); closeDocumentTab(tab); }}
+                >×</button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       {/* 顶部服务器连接与常用目录切换栏 */}
       <FileConnectionBar
         connections={connections}

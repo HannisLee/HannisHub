@@ -390,6 +390,7 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 
 ### 文件管理组件
 
+- 文档查看页（`/files/documents`，`DocumentViewer multiTab`）顶部为多文档标签栏：用户明确选中的文档会加入标签（不含自动选中的第一个文件），点击标签切换（跨目录或跨连接时同时恢复目录与连接），`×` 关闭当前标签后激活相邻标签。标签记录为 `{connectionId, rootIndex, folder, path}`，最多 20 个，仅保存在本机 `localStorage`（`hannishub_document_tabs`），刷新后保留；终端停靠的文档面板不启用标签栏。
 - `server/file_manager.py` 是文件浏览、下载和目录复用的基础模块；顶层目录保存在根目录 `settings.json.file_manager.roots`，未显式配置时默认暴露 `~`（家目录），保存空数组会暂停文件暴露。顶层目录里的软链接（例如 `RadioGS-perlight/data -> /home/lihan/data`）会作为可进入的文件夹正常显示，并支持在其内部上传与下载。
 - 浏览接口只返回某个受限顶层目录的直接子项，单目录最多返回 1,000 条；文件夹与文件按稳定顺序排列，文件提供独立下载 URL。
 - 文件游览在浏览器 `localStorage.hannishub_file_browser_location` 保存最后成功访问的顶层目录真实路径和相对路径；刷新及再次打开时恢复，顶层目录配置重排时按路径匹配。记录损坏、目录被删除或链接失效时回退到当前开放的顶层目录，不影响点云页的独立默认位置。

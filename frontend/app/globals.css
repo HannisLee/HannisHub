@@ -857,6 +857,17 @@ input[type="checkbox"] { width: 16px; min-height: 16px; accent-color: var(--colo
 .document-index-toggle:hover, .document-index-toggle:focus-visible { color: var(--color-text-primary); background: var(--color-surface-hover); }
 .document-index-resizer { position: absolute; z-index: 1; top: 0; right: -4px; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .document-index-resizer:hover, .document-index-resizer:focus-visible { background: var(--color-brand); outline: none; }
+/* 文档查看多标签栏：与终端标签风格一致，横向滚动，标签名过长时省略 */
+.document-tabbar { display: flex; min-width: 0; flex: 0 0 auto; align-items: stretch; overflow-x: auto; border-bottom: 1px solid var(--color-divider); background: var(--color-surface); scrollbar-width: none; touch-action: pan-x; }
+.document-tabbar::-webkit-scrollbar { display: none; }
+.document-tab { position: relative; display: flex; flex: 0 0 auto; max-width: 220px; align-items: center; gap: var(--space-2); padding: 0 var(--space-2) 0 var(--space-4); border-right: 1px solid var(--color-divider); color: var(--color-text-muted); font-size: 13px; cursor: pointer; user-select: none; -webkit-touch-callout: none; transition: background-color 160ms ease, color 160ms ease; }
+.document-tab:hover { background: var(--color-surface-hover); color: var(--color-text-secondary); }
+.document-tab.is-active { background: var(--color-bg); color: var(--color-text-primary); box-shadow: inset 0 -2px 0 var(--color-brand); }
+.document-tab:focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
+.document-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-tab-close { display: grid; flex: 0 0 auto; width: 22px; height: 22px; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font-size: 15px; line-height: 1; opacity: 0.7; cursor: pointer; }
+.document-tab-close:hover { background: var(--color-surface-hover); opacity: 1; }
+@media (pointer: coarse) { .document-tab-close { width: 32px; height: 32px; } }
 .document-index-head { display: flex; align-items: center; min-width: 0; gap: var(--space-3); padding: var(--space-2) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
 .document-index-breadcrumb { display: flex; flex: 1 1 auto; min-width: 0; overflow: auto; align-items: center; gap: var(--space-1); white-space: nowrap; color: var(--color-text-muted); font-family: var(--font-mono); font-size: 11px; }
 .document-index-breadcrumb span { display: inline-flex; min-width: 0; align-items: center; gap: var(--space-1); }
