@@ -161,6 +161,18 @@ HannisHub/
 
 `AuthMiddleware` 对 `/_next/` 静态资源以及 `/icon.svg` 图标开放读取，以便未登录用户加载登录页；业务页面和全部业务 API 仍需要有效会话。
 
+### PWA 主屏幕应用（iOS / Android）
+
+统一前端支持「添加到主屏幕」，以独立窗口（无地址栏）打开，电脑端浏览器体验不变。实现方式：
+
+- `frontend/app/manifest.ts`（`dynamic = "force-static"`）导出 `/manifest.webmanifest`：`display: standalone`、`start_url` / `scope` 为 `/`、深色主题色 `#141413`，声明 `icon-192.png`、`icon-512.png` 与 `icon-maskable-512.png`（maskable 用于 Android 自适应裁切）。
+- `frontend/app/layout.tsx`：`appleWebApp` 设为 `capable: true`、状态栏 `black`（实色黑底，内容位于状态栏之下，不启用 `viewport-fit=cover`，避免与固定布局冲突）；`<head>` 手动补充 `apple-mobile-web-app-capable`，因为 Next 只输出不带 `apple-` 前缀的 `mobile-web-app-capable`；`viewport.themeColor` 为 `#141413`；`apple-touch-icon` 指向 `/apple-touch-icon.png`。
+- 图标由 `scripts/build_pwa_icons.py` 生成到 `frontend/public/`（图形与 `frontend/app/icon.svg` 一致）。`apple-touch-icon.png` 为 180px 满版不透明图标，iOS 会自行加圆角，不能带透明边。
+- 未配置 Service Worker，不提供离线缓存：HannisHub 依赖实时服务与会话，缓存旧页面反而可能显示过期数据。
+- `AuthMiddleware` 的 `PUBLIC_PATHS` 放行 `/manifest.webmanifest` 与各图标文件，因为主屏幕安装时的拉取不带会话 Cookie，否则会被重定向到登录页，图标和独立窗口配置都会失效。`tests/test_pwa_assets.py` 覆盖这一约束。
+- `.webmanifest` 由 `StaticFiles` 返回 `application/manifest+json`。
+- 注意：iOS 主屏幕应用的 Cookie 与 Safari 可能不共享，首次从主屏幕打开时可能需要重新登录一次。
+
 ## 统一 Dashboard 前端架构（frontend/）
 
 前端使用根目录唯一的 Next.js + React + TypeScript 工程，不为每个子服务建立独立 React 应用。所有界面使用 `app/globals.css` 中从 `design.md` 落地的 CSS tokens：暖黑背景、暖白文字、衬线 display 标题、无阴影低对比边框卡片、浅色主按钮、8px 间距网格和响应式侧栏。

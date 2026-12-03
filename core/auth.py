@@ -30,6 +30,12 @@ PUBLIC_PATHS = {
     "/favicon.ico",
     "/icon.png",
     "/icon.svg",
+    # PWA 元数据与图标：iOS / Android 添加到主屏幕时不带会话 Cookie 拉取，必须可匿名读取，否则图标与独立窗口配置失效
+    "/manifest.webmanifest",
+    "/apple-touch-icon.png",
+    "/icon-192.png",
+    "/icon-512.png",
+    "/icon-maskable-512.png",
 }
 
 _SETTINGS_LOCK = threading.RLock()

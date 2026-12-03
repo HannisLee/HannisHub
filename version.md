@@ -1740,3 +1740,10 @@
 - 终端布局选择器（`frontend/lib/terminal-layout.ts`、`LayoutPicker`）支持每列独立 1/2 行的非对称布局，并在 3 × 2 框选网格下方新增「左2右1」「左1右2」「2·2·1」三款线框预设；横向分隔条仅在 2 行列内显示，不穿过整高列，同时停靠「文档」时若当前为上下两终端自动右加一整高列。
 - 适配终端停靠文档面板中的 HTML / PDF 全屏查看：修复 `.terminal-slot` 层叠上下文遮挡全屏弹窗的问题（全屏时自动提升槽位 `z-index` 压过顶栏、侧栏、终端分隔条与浮动提示词），为 HTML `iframe` 开启 `allow="fullscreen"` 以支持文档内置全屏，并优化停靠面板内 HTML 预览的高度自适应。
 - 终端停靠文档面板支持多开：新增 `__docs__:<n>` 多实例标签（兼容旧版 `__docs__`），点右上角「文档 / 文档 +」或空分组「放入文档」可连续新建多个独立状态的文档查看标签，标签页自动同步显示当前打开的文件名，支持各自独立拖拽跨组与点击 `×` 关闭。
+
+
+### v0.3.57 — 2026-12-03
+- 统一前端支持 iOS / Android「添加到主屏幕」的独立窗口体验（电脑端不变）：新增 `frontend/app/manifest.ts` 生成 `/manifest.webmanifest`（`display: standalone`，深色主题色 `#141413`，含 `any` 与 `maskable` 图标）。
+- 根布局新增 `appleWebApp`（`black` 状态栏）、`apple-touch-icon` 与 `apple-mobile-web-app-capable` 元信息，Next 默认只输出不带 `apple-` 前缀的标签，需手动补充。
+- 新增 `scripts/build_pwa_icons.py` 并生成 `frontend/public/` 下的 `icon-192.png`、`icon-512.png`、`icon-maskable-512.png`、`apple-touch-icon.png`（图形与 `icon.svg` 一致）。
+- `core/auth.py` 的 `PUBLIC_PATHS` 放行 manifest 与图标文件，主屏幕安装时的匿名拉取不再被重定向到登录页；新增 `tests/test_pwa_assets.py`；同步更新 `spec.md`。
