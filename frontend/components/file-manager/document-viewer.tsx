@@ -18,6 +18,12 @@ import "katex/dist/katex.min.css";
 type MarkdownLinkHandler = (path: string) => void;
 
 const DEFAULT_DOCUMENT_FOLDER = "/home/lihan/reproduce/RadioGS-stage1";
+// 默认文档位置：远程连接「38-ushas」下的 Lumimotion-stage2-perlight/LIHAN 目录
+const DEFAULT_DOCUMENT_CONNECTION_ID = "conn_04fcedd5d11f";
+const DEFAULT_REMOTE_DOCUMENT_FOLDER = "Lumimotion-stage2-perlight/LIHAN";
+// 默认位置只在首次迁移时应用一次，之后用户手动切换的位置照常保存
+const DEFAULT_LOCATION_VERSION_KEY = "hannishub_document_default_location_version";
+const DEFAULT_LOCATION_VERSION = "remote-lumimotion-v1";
 const DOCUMENT_LOCATION_KEY = "hannishub_document_viewer_location";
 const REMOTE_LOCATION_KEY = "hannishub_document_viewer_remote_locations";
 const ACTIVE_CONN_KEY = "hannishub_doc_active_connection";
@@ -715,10 +721,23 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
         let nextDirectory: FileManagerDirectoryResponse | null = null;
 
         try {
-          const savedConn = window.localStorage.getItem(ACTIVE_CONN_KEY);
+          let savedConn: string | null = window.localStorage.getItem(ACTIVE_CONN_KEY);
+          let applyDefault = false;
+          try {
+            applyDefault = window.localStorage.getItem(DEFAULT_LOCATION_VERSION_KEY) !== DEFAULT_LOCATION_VERSION;
+            if (applyDefault) {
+              window.localStorage.setItem(ACTIVE_CONN_KEY, DEFAULT_DOCUMENT_CONNECTION_ID);
+              window.localStorage.setItem(DEFAULT_LOCATION_VERSION_KEY, DEFAULT_LOCATION_VERSION);
+              savedConn = DEFAULT_DOCUMENT_CONNECTION_ID;
+            }
+          } catch {
+            // 存储不可用时使用原有逻辑
+          }
           if (savedConn && savedConn !== "local") {
             setActiveConnectionId(savedConn);
-            const saved = readRemoteLocation(savedConn);
+            const saved = applyDefault
+              ? { folder: DEFAULT_REMOTE_DOCUMENT_FOLDER, document: "" }
+              : readRemoteLocation(savedConn);
             setFolder(saved.folder);
             setSelectedPath(saved.document);
             setLoadingDocument(Boolean(saved.document) && fileKind(saved.document) === "markdown");
