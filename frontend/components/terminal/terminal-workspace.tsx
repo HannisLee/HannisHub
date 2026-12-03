@@ -60,6 +60,22 @@ const DocumentViewer = dynamic(() => import("../file-manager/document-viewer").t
 const LIST_REFRESH_MS = 30_000;
 /** 拖动标签时使用的自定义 MIME，避免把外部拖入的文件 / 文本当成标签 */
 const TAB_MIME = "application/x-hannishub-terminal-tab";
+// 触摸拖动：按住超过该时长进入拖动；手指先移动超过 slop 则视为滑动标签栏，不进入拖动
+const TOUCH_DRAG_DELAY_MS = 250;
+const TOUCH_DRAG_SLOP_PX = 10;
+// 拖动期间阻止浏览器把手指移动解释为平移页面或标签栏
+function blockTouchPan(event: TouchEvent) {
+  if (event.cancelable) event.preventDefault();
+}
+interface TouchTabDrag {
+  id: string;
+  pointerId: number;
+  el: HTMLElement;
+  startX: number;
+  startY: number;
+  dragging: boolean;
+  timer: number | undefined;
+}
 
 const END_NOTICE: Record<TerminalEndReason, string> = {
   exit: "已退出",
@@ -237,6 +253,8 @@ export function TerminalWorkspace() {
   const gridRef = useRef<HTMLDivElement | null>(null);
   const pasteFns = useRef(new Map<string, (text: string) => void>());
   const floatDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
+  // 触摸设备长按标签后拖动：移动端不触发 HTML5 拖放，改用指针事件
+  const touchTabRef = useRef<TouchTabDrag | null>(null);
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
@@ -574,6 +592,11 @@ export function TerminalWorkspace() {
   }
 
   function onTabDragStart(event: ReactDragEvent<HTMLElement>, id: string) {
+    // 触摸拖动已接管时取消原生拖放，避免两条路径同时生效
+    if (touchTabRef.current) {
+      event.preventDefault();
+      return;
+    }
     setDraggingId(id);
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(TAB_MIME, id);
@@ -588,6 +611,83 @@ export function TerminalWorkspace() {
   function endDrag() {
     setDraggingId(null);
     setDropHint(null);
+  }
+
+  // 触摸拖动：落点由手指坐标经 elementFromPoint 计算，与鼠标拖放共用 DropHint 与 moveTab
+  function hintAtPoint(x: number, y: number): DropHint | null {
+    const zone = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-group]");
+    if (!zone?.dataset.dropGroup) return null;
+    const group = Number(zone.dataset.dropGroup);
+    const tab = zone.closest<HTMLElement>("[data-tab-id]");
+    if (tab?.dataset.tabId) {
+      const rect = tab.getBoundingClientRect();
+      return { group, targetId: tab.dataset.tabId, after: x > rect.left + rect.width / 2 };
+    }
+    return { group, targetId: null, after: false };
+  }
+
+  function clearTouchTab() {
+    const state = touchTabRef.current;
+    if (!state) return;
+    window.clearTimeout(state.timer);
+    if (state.dragging) {
+      document.removeEventListener("touchmove", blockTouchPan);
+      try { state.el.releasePointerCapture(state.pointerId); } catch { /* 指针可能已释放 */ }
+    }
+    touchTabRef.current = null;
+  }
+
+  function onTabTouchDown(event: ReactPointerEvent<HTMLElement>, id: string) {
+    if (event.pointerType !== "touch" || event.button !== 0 || editing?.id === id) return;
+    if (event.target instanceof Element && event.target.closest("button, input")) return;
+    clearTouchTab();
+    const el = event.currentTarget;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const timer = window.setTimeout(() => {
+      const state = touchTabRef.current;
+      if (!state || state.id !== id) return;
+      state.timer = undefined;
+      state.dragging = true;
+      try { el.setPointerCapture(pointerId); } catch { /* 部分浏览器不支持捕获，仍可通过坐标计算落点 */ }
+      document.addEventListener("touchmove", blockTouchPan, { passive: false });
+      setDraggingId(id);
+    }, TOUCH_DRAG_DELAY_MS);
+    touchTabRef.current = { id, pointerId, el, startX, startY, dragging: false, timer };
+  }
+
+  function onTabTouchMove(event: ReactPointerEvent<HTMLElement>) {
+    const state = touchTabRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    if (!state.dragging) {
+      if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) > TOUCH_DRAG_SLOP_PX) clearTouchTab();
+      return;
+    }
+    const hint = hintAtPoint(event.clientX, event.clientY);
+    setDropHint(current => {
+      if (!hint) return null;
+      return current && current.group === hint.group && current.targetId === hint.targetId && current.after === hint.after ? current : hint;
+    });
+  }
+
+  function onTabTouchUp(event: ReactPointerEvent<HTMLElement>) {
+    const state = touchTabRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    if (state.dragging) {
+      const hint = hintAtPoint(event.clientX, event.clientY);
+      const id = state.id;
+      endDrag();
+      if (hint && hint.targetId !== id) updateLayout(current => moveTab(current, id, hint.group, hint.targetId, hint.after));
+    }
+    clearTouchTab();
+  }
+
+  function onTabTouchCancel(event: ReactPointerEvent<HTMLElement>) {
+    const state = touchTabRef.current;
+    if (!state || state.pointerId !== event.pointerId) return;
+    if (state.dragging) endDrag();
+    clearTouchTab();
   }
 
   function hintFromTab(event: ReactDragEvent<HTMLElement>, group: number, targetId: string): DropHint {
@@ -743,7 +843,13 @@ export function TerminalWorkspace() {
         aria-selected={selected}
         tabIndex={0}
         className={`terminal-tab${selected ? " is-active" : ""}${isPanel ? " is-prompt" : ""}${draggingId === id ? " is-dragging" : ""}${alert ? ` has-alert is-alert-${alert.event}` : ""}${hintClass}`}
+        data-tab-id={id}
+        data-drop-group={group}
         draggable={editing?.id !== id}
+        onPointerDown={event => onTabTouchDown(event, id)}
+        onPointerMove={onTabTouchMove}
+        onPointerUp={onTabTouchUp}
+        onPointerCancel={onTabTouchCancel}
         onDragStart={event => onTabDragStart(event, id)}
         onDragEnd={endDrag}
         onDragOver={event => onDragOverHint(event, hintFromTab(event, group, id))}
@@ -902,6 +1008,7 @@ export function TerminalWorkspace() {
                   className={`terminal-tabbar${focused ? " is-focused" : ""}${dropHint?.group === index && dropHint.targetId === null ? " is-drop-target" : ""}`}
                   style={{ gridColumn: cell.column, gridRow: cell.tabRow }}
                   role="tablist"
+                  data-drop-group={index}
                   aria-label={multiGroup ? `终端分组 ${index + 1}` : "终端列表"}
                   onPointerDown={() => updateLayout(current => focusGroup(current, index))}
                   onDragOver={event => onDragOverHint(event, appendHint)}
@@ -1088,6 +1195,7 @@ export function TerminalWorkspace() {
               <div
                 key={`drop-${index}`}
                 className={`terminal-drop-zone${active ? " is-active" : ""}`}
+                data-drop-group={index}
                 style={{ gridColumn: cell.column, gridRow: cell.bodyRow }}
                 onDragOver={event => onDragOverHint(event, hint)}
                 onDragLeave={() => setDropHint(current => (current === hint || current?.group === index && current.targetId === null ? null : current))}

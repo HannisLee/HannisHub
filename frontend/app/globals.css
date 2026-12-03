@@ -1652,6 +1652,10 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
 .prompt-float-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); }
 .prompt-float-status { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--color-text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .prompt-float-status.is-error { color: var(--color-error); }
+/* 触屏设备上输入控件字号至少 16px：iOS Safari 对小于 16px 的输入框聚焦时会自动放大页面，之后常无法缩回 */
+@media (pointer: coarse) {
+  input, textarea, select, .prompt-float-input, .terminal-tab-input, .terminal-command-dialog textarea { font-size: 16px !important; }
+}
 
 @media (max-width: 1023px) {
   .ocr-stage { grid-template-columns: 1fr; }
