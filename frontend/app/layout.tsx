@@ -12,7 +12,12 @@ export const metadata: Metadata = {
     title: "HannisHub",
     statusBarStyle: "black",
   },
+  // 显式声明标签页图标：设置 icons 会覆盖 app/icon.svg 自动生成的 favicon，因此这里一并列出
   icons: {
+    icon: [
+      { url: "/icon-192.png", type: "image/png", sizes: "192x192" },
+      { url: "/icon-512.png", type: "image/png", sizes: "512x512" },
+    ],
     apple: "/apple-touch-icon.png",
   },
 };

@@ -166,7 +166,7 @@ HannisHub/
 统一前端支持「添加到主屏幕」，以独立窗口（无地址栏）打开，电脑端浏览器体验不变。实现方式：
 
 - `frontend/app/manifest.ts`（`dynamic = "force-static"`）导出 `/manifest.webmanifest`：`display: standalone`、`start_url` / `scope` 为 `/`、深色主题色 `#141413`，声明 `icon-192.png`、`icon-512.png` 与 `icon-maskable-512.png`（maskable 用于 Android 自适应裁切）。
-- `frontend/app/layout.tsx`：`appleWebApp` 设为 `capable: true`、状态栏 `black`（实色黑底，内容位于状态栏之下，不启用 `viewport-fit=cover`，避免与固定布局冲突）；`<head>` 手动补充 `apple-mobile-web-app-capable`，因为 Next 只输出不带 `apple-` 前缀的 `mobile-web-app-capable`；`viewport.themeColor` 为 `#141413`；`apple-touch-icon` 指向 `/apple-touch-icon.png`。
+- `frontend/app/layout.tsx`：`appleWebApp` 设为 `capable: true`、状态栏 `black`（实色黑底，内容位于状态栏之下，不启用 `viewport-fit=cover`，避免与固定布局冲突）；`<head>` 手动补充 `apple-mobile-web-app-capable`，因为 Next 只输出不带 `apple-` 前缀的 `mobile-web-app-capable`；`viewport.themeColor` 为 `#141413`；`apple-touch-icon` 指向 `/apple-touch-icon.png`；标签页 favicon 显式声明为 `icon-192.png` / `icon-512.png`，因为设置 `metadata.icons` 会覆盖 `app/icon.svg` 自动生成的图标标签。
 - 图标由 `scripts/build_pwa_icons.py` 生成到 `frontend/public/`（图形与 `frontend/app/icon.svg` 一致）。`apple-touch-icon.png` 为 180px 满版不透明图标，iOS 会自行加圆角，不能带透明边。
 - 未配置 Service Worker，不提供离线缓存：HannisHub 依赖实时服务与会话，缓存旧页面反而可能显示过期数据。
 - `AuthMiddleware` 的 `PUBLIC_PATHS` 放行 `/manifest.webmanifest` 与各图标文件，因为主屏幕安装时的拉取不带会话 Cookie，否则会被重定向到登录页，图标和独立窗口配置都会失效。`tests/test_pwa_assets.py` 覆盖这一约束。
