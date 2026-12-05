@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+import json
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -14,6 +16,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from core.auth import get_settings_section, update_settings_section
+from model_manager import ai_settings as ai_settings_module
 
 SETTINGS_SECTION = "llm_relay"
 DEFAULT_TIMEOUT_SECONDS = 300
@@ -80,6 +83,7 @@ def _default_config() -> dict[str, Any]:
         "public_base_url": "",
         "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
         "idle_stop_minutes": DEFAULT_IDLE_STOP_MINUTES,
+        "enabled_provider_ids": None,
     }
 
 
@@ -130,8 +134,25 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
     if idle_stop_minutes < 0 or idle_stop_minutes > MAX_IDLE_STOP_MINUTES:
         raise ValueError(f"空闲自动停止时间需在 0 到 {MAX_IDLE_STOP_MINUTES} 分钟之间（0 表示关闭）")
 
-    if enabled and not upstream_base_url:
-        raise ValueError("启用中转站前请先填写内网 LLM API 地址")
+    raw_provider_ids = raw.get("enabled_provider_ids", base.get("enabled_provider_ids"))
+    enabled_provider_ids: list[str] | None
+    if raw_provider_ids is None:
+        enabled_provider_ids = None
+    elif isinstance(raw_provider_ids, list):
+        seen_ids: set[str] = set()
+        enabled_provider_ids = []
+        for item in raw_provider_ids:
+            pid = str(item or "").strip()
+            if pid and pid not in seen_ids:
+                seen_ids.add(pid)
+                enabled_provider_ids.append(pid)
+    else:
+        raise ValueError("enabled_provider_ids 必须为字符串列表")
+
+    if enabled and not upstream_base_url and not enabled_provider_ids:
+        # 若用户尚未手动配置 enabled_provider_ids（None）且 AI 能力中有可用供应商，也允许启用
+        if enabled_provider_ids is not None or not _available_ai_providers():
+            raise ValueError("启用中转站前请先填写内网 LLM API 地址或启用至少一个 AI 能力供应商")
 
     return {
         "enabled": enabled,
@@ -141,19 +162,89 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
         "public_base_url": public_base_url,
         "timeout_seconds": timeout_seconds,
         "idle_stop_minutes": idle_stop_minutes,
+        "enabled_provider_ids": enabled_provider_ids,
     }
 
 
+_VERSION_SUFFIX_RE = re.compile(r"/v\d+$", re.IGNORECASE)
+
+
 def build_upstream_url(upstream_base_url: str, path: str, query: str = "") -> str:
-    """将请求子路径与内网基础地址智能拼接，避免 /v1/v1 重复。"""
+    """将请求子路径与上游基础地址智能拼接，兼容 /v1 与 /v4（如智谱 GLM）避免路径重复。"""
     base = upstream_base_url.strip().rstrip("/")
     clean_path = path.lstrip("/")
-    if base.endswith("/v1") and (clean_path == "v1" or clean_path.startswith("v1/")):
+    if _VERSION_SUFFIX_RE.search(base) and (clean_path == "v1" or clean_path.startswith("v1/")):
         clean_path = clean_path[2:].lstrip("/")
     target = f"{base}/{clean_path}" if clean_path else base
     if query:
         target = f"{target}?{query}"
     return target
+
+
+def _available_ai_providers() -> list[dict[str, Any]]:
+    """读取「AI 能力」中已配置 base_url 的供应商列表，并汇总其模型列表。"""
+    providers: list[dict[str, Any]] = []
+    try:
+        connections = ai_settings_module.get_ai_connections()
+    except Exception:
+        return providers
+    for conn in connections:
+        base_url = str(conn.get("base_url") or "").strip().rstrip("/")
+        if not base_url:
+            continue
+        models: list[str] = []
+        seen: set[str] = set()
+        for m in (conn.get("models") or []):
+            name = str(m or "").strip()
+            if name and name not in seen:
+                seen.add(name)
+                models.append(name)
+        default_model = str(conn.get("model") or "").strip()
+        if default_model and default_model not in seen:
+            models.insert(0, default_model)
+        providers.append({
+            "id": str(conn.get("id") or ""),
+            "name": str(conn.get("name") or "").strip() or "未命名供应商",
+            "base_url": base_url,
+            "api_key": str(conn.get("api_key") or "").strip(),
+            "default_model": default_model,
+            "models": models,
+        })
+    return providers
+
+
+def _enabled_ai_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """返回当前在中转站中已启用的 AI 能力供应商（enabled_provider_ids 为 None 时默认全部启用）。"""
+    all_providers = _available_ai_providers()
+    selected = cfg.get("enabled_provider_ids")
+    if selected is None:
+        return all_providers
+    selected_set = set(selected)
+    return [p for p in all_providers if p["id"] in selected_set]
+
+
+def resolve_provider_for_model(model_name: str, providers: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+    """根据请求中的 model 匹配已启用的 AI 能力供应商，返回 (provider, 实际转发模型名)。"""
+    cleaned = model_name.strip()
+    if not cleaned:
+        return None, cleaned
+
+    # 1. 优先精确匹配某个供应商的模型列表或默认模型
+    for provider in providers:
+        if cleaned in provider["models"] or (provider["default_model"] and cleaned == provider["default_model"]):
+            return provider, cleaned
+
+    # 2. 支持 "供应商名/模型名" 前缀路由（如 GLM/glm-5.3、DeepSeek/deepseek-v4-pro）
+    if "/" in cleaned:
+        prefix, real_model = cleaned.split("/", 1)
+        prefix_lower = prefix.strip().lower()
+        real_model = real_model.strip()
+        if prefix_lower and real_model:
+            for provider in providers:
+                if provider["name"].strip().lower() == prefix_lower or provider["id"].lower() == prefix_lower:
+                    return provider, real_model
+
+    return None, cleaned
 
 
 def webui_upstream_root(upstream_base_url: str) -> str:
@@ -252,8 +343,24 @@ class LlmRelayService:
 
     def status_snapshot(self) -> dict[str, Any]:
         cfg = self.load_config()
+        all_providers = _available_ai_providers()
+        selected_ids = cfg.get("enabled_provider_ids")
+        enabled_set = {p["id"] for p in all_providers} if selected_ids is None else set(selected_ids)
+        public_providers = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "base_url": p["base_url"],
+                "default_model": p["default_model"],
+                "models": p["models"],
+                "has_api_key": bool(p["api_key"]),
+                "enabled": p["id"] in enabled_set,
+            }
+            for p in all_providers
+        ]
         return {
             "config": cfg,
+            "providers": public_providers,
             "active_requests": self.active_requests,
             "total_requests": self.total_requests,
             "failed_requests": self.failed_requests,
@@ -277,25 +384,111 @@ class LlmRelayService:
     def rotate_api_key(self) -> dict[str, Any]:
         return self.apply_config({"relay_api_key": generate_relay_api_key()})
 
+    async def _aggregate_models_response(self, cfg: dict[str, Any], providers: list[dict[str, Any]]) -> JSONResponse:
+        """聚合内网默认服务（若在线）与所有已启用 AI 能力供应商的模型列表。"""
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        upstream_base = cfg.get("upstream_base_url") or ""
+        if upstream_base:
+            headers: dict[str, str] = {"Accept": "application/json"}
+            if cfg.get("upstream_api_key"):
+                headers["Authorization"] = f"Bearer {cfg['upstream_api_key']}"
+            try:
+                client = self._get_client()
+                resp = await client.get(
+                    build_upstream_url(upstream_base, "v1/models"),
+                    headers=headers,
+                    timeout=httpx.Timeout(2.5, connect=1.0),
+                )
+                if 200 <= resp.status_code < 300:
+                    data = resp.json()
+                    raw_list = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+                    for entry in raw_list:
+                        if isinstance(entry, dict) and entry.get("id"):
+                            mid = str(entry["id"])
+                            if mid not in seen:
+                                seen.add(mid)
+                                items.append(entry)
+            except Exception:
+                # 内网 llama.cpp 未启动或休眠时不影响返回云端供应商模型列表
+                pass
+
+        for provider in providers:
+            for model_id in provider["models"]:
+                if model_id in seen:
+                    continue
+                seen.add(model_id)
+                items.append({
+                    "id": model_id,
+                    "object": "model",
+                    "created": 0,
+                    "owned_by": provider["name"],
+                })
+
+        return JSONResponse(
+            {"object": "list", "data": items},
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
     async def forward(self, request: Request, path: str) -> Response:
-        """接收外部请求，校验中转密钥后流式转发给内网 LLM API。"""
+        """接收外部请求，校验中转密钥后按模型名路由至对应供应商或默认内网 LLM API。"""
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=_CORS_HEADERS)
 
         cfg = self.load_config()
         if not cfg["enabled"]:
             return _openai_error(503, "LLM 中转站未启用", "service_unavailable")
-        if not cfg["upstream_base_url"]:
-            return _openai_error(503, "未配置内网 LLM API 地址", "service_unavailable")
 
         token, auth_source = extract_client_api_key(request.headers)
         if not token or not hmac.compare_digest(token, cfg["relay_api_key"]):
             self.auth_failures += 1
             return _openai_error(401, "无效的中转 API Key", "authentication_error")
 
-        target_url = build_upstream_url(cfg["upstream_base_url"], path, request.url.query)
+        enabled_providers = _enabled_ai_providers(cfg)
+        clean_path = path.strip("/")
 
-        # 构造转发请求头：过滤逐跳头与原中转鉴权头，按需注入内网鉴权头
+        # GET /relay/v1/models 或 /relay/models：有启用供应商时聚合返回全部模型
+        if request.method == "GET" and clean_path in {"v1/models", "models"} and enabled_providers:
+            self.total_requests += 1
+            self.last_request_at = datetime.now(timezone.utc).isoformat()
+            return await self._aggregate_models_response(cfg, enabled_providers)
+
+        body = await request.body()
+        routed_provider: dict[str, Any] | None = None
+
+        # 对 JSON 请求尝试按 body.model 匹配已启用的 AI 能力供应商
+        if body and enabled_providers:
+            content_type_req = (request.headers.get("content-type") or "").lower()
+            if "json" in content_type_req or body.lstrip().startswith(b"{"):
+                try:
+                    parsed_body = json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    parsed_body = None
+                if isinstance(parsed_body, dict) and isinstance(parsed_body.get("model"), str):
+                    requested_model = parsed_body["model"]
+                    matched, rewritten_model = resolve_provider_for_model(requested_model, enabled_providers)
+                    if matched is not None:
+                        routed_provider = matched
+                        if rewritten_model != requested_model:
+                            parsed_body["model"] = rewritten_model
+                            body = json.dumps(parsed_body, ensure_ascii=False).encode("utf-8")
+
+        if routed_provider is not None:
+            target_base = routed_provider["base_url"]
+            target_api_key = routed_provider["api_key"]
+            is_local_upstream = False
+        else:
+            target_base = cfg.get("upstream_base_url") or ""
+            target_api_key = cfg.get("upstream_api_key") or ""
+            is_local_upstream = True
+            if not target_base:
+                return _openai_error(503, "未配置内网 LLM API 地址，且请求模型未命中已启用的供应商", "service_unavailable")
+
+        target_url = build_upstream_url(target_base, path, request.url.query)
+
+        # 构造转发请求头：过滤逐跳头与原中转鉴权头，按需注入目标上游鉴权头
         forward_headers: list[tuple[str, str]] = []
         for key, value in request.headers.raw:
             lower = key.decode("latin-1").lower()
@@ -304,23 +497,22 @@ class LlmRelayService:
             forward_headers.append((key.decode("latin-1"), value.decode("latin-1")))
         forward_headers.append(("Accept-Encoding", "identity"))
 
-        upstream_key = cfg.get("upstream_api_key") or ""
-        if upstream_key:
+        if target_api_key:
             if auth_source == "x-api-key":
-                forward_headers.append(("x-api-key", upstream_key))
+                forward_headers.append(("x-api-key", target_api_key))
             elif auth_source == "x-goog-api-key":
-                forward_headers.append(("x-goog-api-key", upstream_key))
+                forward_headers.append(("x-goog-api-key", target_api_key))
             else:
-                forward_headers.append(("Authorization", f"Bearer {upstream_key}"))
+                forward_headers.append(("Authorization", f"Bearer {target_api_key}"))
 
-        body = await request.body()
         client = self._get_client()
         timeout = httpx.Timeout(float(cfg["timeout_seconds"]), connect=10.0)
 
         self.active_requests += 1
         self.total_requests += 1
         self.last_request_at = datetime.now(timezone.utc).isoformat()
-        self.touch_activity()
+        if is_local_upstream:
+            self.touch_activity()
 
         upstream_req = client.build_request(
             method=request.method,
@@ -335,13 +527,13 @@ class LlmRelayService:
         except httpx.TimeoutException as exc:
             self.active_requests = max(0, self.active_requests - 1)
             self.failed_requests += 1
-            self.last_error = f"内网 API 响应超时：{exc}"
-            return _openai_error(504, "内网 LLM API 响应超时", "gateway_timeout")
+            self.last_error = f"上游 API 响应超时：{exc}"
+            return _openai_error(504, "上游 LLM API 响应超时", "gateway_timeout")
         except httpx.RequestError as exc:
             self.active_requests = max(0, self.active_requests - 1)
             self.failed_requests += 1
-            self.last_error = f"连接内网 API 失败：{exc}"
-            return _openai_error(502, f"连接内网 LLM API 失败：{exc}", "bad_gateway")
+            self.last_error = f"连接上游 API 失败：{exc}"
+            return _openai_error(502, f"连接上游 LLM API 失败：{exc}", "bad_gateway")
 
         self.last_error = None
 
@@ -365,11 +557,12 @@ class LlmRelayService:
                         yield chunk
             except httpx.HTTPError as exc:
                 self.failed_requests += 1
-                self.last_error = f"流式读取内网响应中断：{exc}"
+                self.last_error = f"流式读取上游响应中断：{exc}"
             finally:
                 await upstream_resp.aclose()
                 self.active_requests = max(0, self.active_requests - 1)
-                self.touch_activity()
+                if is_local_upstream:
+                    self.touch_activity()
 
         return StreamingResponse(
             _stream_body(),
@@ -466,17 +659,30 @@ class LlmRelayService:
         mode: str = "models",
         upstream_base_url: str | None = None,
         upstream_api_key: str | None = None,
+        provider_id: str | None = None,
         model: str | None = None,
         message: str | None = None,
     ) -> dict[str, Any]:
-        """测试内网 LLM API 连通性（拉取模型列表或发起一次简短对话）。"""
+        """测试内网默认 LLM API 或指定 AI 能力供应商的连通性与对话接口。"""
         cfg = self.load_config()
-        raw_base = cfg["upstream_base_url"] if upstream_base_url is None else upstream_base_url
-        base_url = _validate_http_url(str(raw_base), "内网 LLM API 地址")
-        if not base_url:
-            raise ValueError("请先填写内网 LLM API 地址")
+        chosen_provider: dict[str, Any] | None = None
+        if provider_id:
+            for item in _available_ai_providers():
+                if item["id"] == provider_id.strip():
+                    chosen_provider = item
+                    break
+            if chosen_provider is None:
+                raise ValueError(f"未找到 AI 能力供应商：{provider_id}")
+            raw_base = chosen_provider["base_url"]
+            api_key = chosen_provider["api_key"]
+        else:
+            raw_base = cfg["upstream_base_url"] if upstream_base_url is None else upstream_base_url
+            api_key = cfg["upstream_api_key"] if upstream_api_key is None else str(upstream_api_key).strip()
 
-        api_key = cfg["upstream_api_key"] if upstream_api_key is None else str(upstream_api_key).strip()
+        base_url = _validate_http_url(str(raw_base), "目标 LLM API 地址")
+        if not base_url:
+            raise ValueError("请先填写目标 LLM API 地址")
+
         headers: dict[str, str] = {"Accept": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
@@ -501,7 +707,7 @@ class LlmRelayService:
                     "latency_ms": round((time.perf_counter() - started) * 1000),
                     "target_url": target_url,
                     "models": [],
-                    "detail": f"无法连接内网服务：{exc}",
+                    "detail": f"无法连接目标服务：{exc}",
                 }
             latency_ms = round((time.perf_counter() - started) * 1000)
             models: list[str] = []
@@ -539,16 +745,19 @@ class LlmRelayService:
                 "latency_ms": latency_ms,
                 "target_url": target_url,
                 "models": models,
-                "detail": f"内网接口返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else ""),
+                "detail": f"目标接口返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else ""),
             }
 
         # mode == "chat"
         chosen_model = (model or "").strip()
+        if not chosen_model and chosen_provider and chosen_provider["default_model"]:
+            chosen_model = chosen_provider["default_model"]
         if not chosen_model:
             models_probe = await self.test_upstream(
                 mode="models",
                 upstream_base_url=base_url,
                 upstream_api_key=api_key,
+                provider_id=provider_id,
             )
             if models_probe.get("models"):
                 chosen_model = str(models_probe["models"][0])

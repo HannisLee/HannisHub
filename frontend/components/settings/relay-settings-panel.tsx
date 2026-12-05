@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { copyToClipboard } from "../../lib/clipboard";
@@ -16,10 +17,22 @@ type RelayConfig = {
   public_base_url: string;
   timeout_seconds: number;
   idle_stop_minutes: number;
+  enabled_provider_ids: string[] | null;
+};
+
+type RelayProvider = {
+  id: string;
+  name: string;
+  base_url: string;
+  default_model: string;
+  models: string[];
+  has_api_key: boolean;
+  enabled: boolean;
 };
 
 type RelayStatus = {
   config: RelayConfig;
+  providers: RelayProvider[];
   active_requests: number;
   total_requests: number;
   failed_requests: number;
@@ -64,6 +77,7 @@ export function RelaySettingsPanel() {
   const [testError, setTestError] = useState("");
   const [testResult, setTestResult] = useState<RelayTestResult | null>(null);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [testTarget, setTestTarget] = useState<string>("upstream");
   const [testModel, setTestModel] = useState("");
   const [testMessage, setTestMessage] = useState("请简短回复 OK");
   const [browserOrigin, setBrowserOrigin] = useState("");
@@ -182,16 +196,41 @@ export function RelaySettingsPanel() {
     }
   }
 
+  async function toggleProvider(providerId: string, nextEnabled: boolean) {
+    if (!status) return;
+    setBusy(true);
+    setSaveError("");
+    setNotice("");
+    const currentEnabled = status.providers.filter(p => p.enabled).map(p => p.id);
+    const nextIds = nextEnabled
+      ? Array.from(new Set([...currentEnabled, providerId]))
+      : currentEnabled.filter(id => id !== providerId);
+    try {
+      const data = await apiFetch<RelayStatus>(API_PATHS.llmRelay, {
+        method: "PUT",
+        body: jsonBody({ enabled_provider_ids: nextIds }),
+      });
+      setStatus(data);
+      setNotice(nextEnabled ? "已将该供应商接入中转站路由。" : "已从该中转站路由中停用该供应商。");
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runTest(mode: "models" | "chat") {
     setTestingMode(mode);
     setTestError("");
+    const isProviderTarget = testTarget !== "upstream";
     try {
       const result = await apiFetch<RelayTestResult>(`${API_PATHS.llmRelay}/test`, {
         method: "POST",
         body: jsonBody({
           mode,
-          upstream_base_url: upstreamBaseUrl.trim(),
-          upstream_api_key: upstreamApiKey.trim(),
+          provider_id: isProviderTarget ? testTarget : undefined,
+          upstream_base_url: isProviderTarget ? undefined : upstreamBaseUrl.trim(),
+          upstream_api_key: isProviderTarget ? undefined : upstreamApiKey.trim(),
           model: mode === "chat" ? testModel.trim() : undefined,
           message: mode === "chat" ? testMessage.trim() : undefined,
         }),
@@ -346,6 +385,80 @@ export function RelaySettingsPanel() {
                 </div>
               </div>
             </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="供应商模型（复用 AI 能力）"
+              description="自动复用「AI 能力」中已配置的供应商与模型；外网调用 /relay/v1 时按请求体中的 model 自动路由（也支持 供应商名/模型名），未命中则默认转发到内网 llama.cpp。调用云端供应商不会刷新内网显卡空闲计时。"
+              actions={
+                <Link href="/settings" className="button button-secondary button-sm" style={{ textDecoration: "none" }}>
+                  管理 AI 能力
+                </Link>
+              }
+            />
+
+            {status.providers.length === 0 ? (
+              <p className="field-hint">「AI 能力」中尚未配置任何带接口地址的供应商，可点击右上角前往添加。</p>
+            ) : (
+              <div style={{ display: "grid", gap: 10 }}>
+                {status.providers.map(provider => (
+                  <div
+                    key={provider.id}
+                    style={{
+                      display: "grid",
+                      gap: 8,
+                      padding: 12,
+                      borderRadius: 8,
+                      background: "var(--surface-2, rgba(255,255,255,0.03))",
+                      border: "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                      opacity: provider.enabled ? 1 : 0.65,
+                    }}
+                  >
+                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <label className="check-choice" style={{ margin: 0, fontWeight: 600 }}>
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          checked={provider.enabled}
+                          disabled={busy}
+                          onChange={event => void toggleProvider(provider.id, event.currentTarget.checked)}
+                        />
+                        {provider.name}
+                      </label>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <Badge tone={provider.has_api_key ? "success" : "warning"}>
+                          {provider.has_api_key ? "已配密钥" : "无密钥"}
+                        </Badge>
+                        <code className="field-hint" style={{ fontSize: 12 }}>{provider.base_url}</code>
+                      </div>
+                    </div>
+
+                    {provider.models.length > 0 ? (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                        {provider.models.map(modelName => (
+                          <Button
+                            key={modelName}
+                            type="button"
+                            variant={testTarget === provider.id && testModel === modelName ? "primary" : "secondary"}
+                            size="sm"
+                            onClick={() => {
+                              setTestTarget(provider.id);
+                              setTestModel(modelName);
+                              void copyField(`模型名 ${modelName}`, modelName);
+                            }}
+                          >
+                            {modelName}
+                          </Button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="field-hint">暂未拉取模型列表（可在「AI 能力」中拉取或直接用 {provider.name}/模型名 调用）</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           <Card>
@@ -536,14 +649,37 @@ export function RelaySettingsPanel() {
           <Card>
             <CardHeader
               title="测试 API 接口"
-              description="直接向当前表单填写的内网 LLM API 发起连通性与对话测试，无需先保存即可验证。"
+              description="选择内网默认服务或任意 AI 能力供应商，发起连通性与对话测试。"
             />
             <div style={{ display: "grid", gap: 14 }}>
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                <Field label="测试目标" hint="内网默认使用上方表单地址；供应商直接复用 AI 能力配置">
+                  <select
+                    value={testTarget}
+                    onChange={event => {
+                      const nextTarget = event.target.value;
+                      setTestTarget(nextTarget);
+                      if (nextTarget === "upstream") {
+                        setTestModel("");
+                      } else {
+                        const found = status.providers.find(p => p.id === nextTarget);
+                        setTestModel(found?.default_model || found?.models[0] || "");
+                      }
+                    }}
+                    disabled={testingMode !== null}
+                  >
+                    <option value="upstream">内网默认（llama.cpp）</option>
+                    {status.providers.map(p => (
+                      <option key={p.id} value={p.id}>
+                        供应商：{p.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
                 <Button
                   type="button"
                   variant="secondary"
-                  disabled={testingMode !== null || !upstreamBaseUrl.trim()}
+                  disabled={testingMode !== null || (testTarget === "upstream" && !upstreamBaseUrl.trim())}
                   onClick={() => void runTest("models")}
                 >
                   {testingMode === "models" ? "测试中…" : "测试连通 / 拉取模型"}
@@ -551,7 +687,7 @@ export function RelaySettingsPanel() {
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-                <Field label="测试模型" hint="可先点上方拉取模型后选择，也可直接手动填写模型 ID">
+                <Field label="测试模型" hint="可点击上方供应商模型标签或先拉取模型后选择，也可手动填写">
                   <input
                     type="text"
                     list="relay-discovered-models"
@@ -581,7 +717,7 @@ export function RelaySettingsPanel() {
                 <Button
                   type="button"
                   variant="primary"
-                  disabled={testingMode !== null || !upstreamBaseUrl.trim()}
+                  disabled={testingMode !== null || (testTarget === "upstream" && !upstreamBaseUrl.trim())}
                   onClick={() => void runTest("chat")}
                 >
                   {testingMode === "chat" ? "对话测试中…" : "测试对话接口"}

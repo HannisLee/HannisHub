@@ -7,11 +7,13 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 import app as hub_app
 from core import auth, llm_relay
+from model_manager import ai_settings as ai_settings_module
 
 
 class _MockUpstreamHandler(BaseHTTPRequestHandler):
@@ -103,7 +105,12 @@ class LlmRelayUnitTest(unittest.TestCase):
         self.assertEqual(cfg["timeout_seconds"], 120)
 
         with self.assertRaises(ValueError):
-            llm_relay.normalize_config({"enabled": True, "upstream_base_url": "", "relay_api_key": "sk-hub-12345678"})
+            llm_relay.normalize_config({
+                "enabled": True,
+                "upstream_base_url": "",
+                "enabled_provider_ids": [],
+                "relay_api_key": "sk-hub-12345678",
+            })
         with self.assertRaises(ValueError):
             llm_relay.normalize_config({"upstream_base_url": "ftp://192.168.1.10/v1", "relay_api_key": "sk-hub-12345678"})
         with self.assertRaises(ValueError):
@@ -123,6 +130,10 @@ class LlmRelayUnitTest(unittest.TestCase):
         self.assertEqual(
             llm_relay.build_upstream_url("http://127.0.0.1:8000/v1/", "chat/completions", "a=1"),
             "http://127.0.0.1:8000/v1/chat/completions?a=1",
+        )
+        self.assertEqual(
+            llm_relay.build_upstream_url("https://open.bigmodel.cn/api/paas/v4", "v1/chat/completions"),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions",
         )
         self.assertEqual(
             llm_relay.webui_upstream_root("http://127.0.0.1:8083/v1/"),
@@ -324,6 +335,67 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         )
         self.assertEqual(stream.status_code, 200)
         self.assertIn("data: [DONE]", stream.text)
+
+    def test_ai_provider_model_routing_and_aggregation(self):
+        # 模拟一个独立的 AI 能力供应商（复用本机 mock 上游端口，但要求独立密钥）
+        fake_providers = [
+            {
+                "id": "prov_glm",
+                "name": "GLM",
+                "base_url": f"http://127.0.0.1:{self._upstream_port}/v1",
+                "api_key": "glm-provider-key",
+                "model": "glm-5.3",
+                "models": ["glm-5.3", "glm-5.3-flash"],
+            },
+        ]
+        client = TestClient(hub_app.app, base_url="http://testserver")
+
+        with patch.object(ai_settings_module, "get_ai_connections", return_value=fake_providers):
+            llm_relay.relay_service.apply_config({
+                "enabled": True,
+                "upstream_base_url": "http://127.0.0.1:1",  # 故意指向未监听端口，模拟内网 llama.cpp 已休眠
+                "upstream_api_key": "",
+                "relay_api_key": "sk-hub-provider-test",
+                "enabled_provider_ids": ["prov_glm"],
+            })
+
+            # 1. GET /relay/v1/models 在内网休眠时仍返回已启用供应商的模型列表
+            r_models = client.get(
+                "/relay/v1/models",
+                headers={"Authorization": "Bearer sk-hub-provider-test"},
+            )
+            self.assertEqual(r_models.status_code, 200)
+            model_ids = [item["id"] for item in r_models.json()["data"]]
+            self.assertIn("glm-5.3", model_ids)
+            self.assertIn("glm-5.3-flash", model_ids)
+
+            # 2. 按精确模型名路由到 GLM 供应商，自动注入供应商密钥，且不刷新内网显卡空闲计时
+            llm_relay.relay_service.last_activity_mono -= 3600
+            before_mono = llm_relay.relay_service.last_activity_mono
+            r_chat = client.post(
+                "/relay/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-hub-provider-test"},
+                json={"model": "glm-5.3", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            self.assertEqual(r_chat.status_code, 200)
+            self.assertEqual(r_chat.json()["model"], "glm-5.3")
+            self.assertEqual(_MockUpstreamHandler.last_headers.get("authorization"), "Bearer glm-provider-key")
+            self.assertEqual(llm_relay.relay_service.last_activity_mono, before_mono)
+
+            # 3. 支持 "供应商名/模型名" 前缀路由并自动剥离前缀
+            r_prefix = client.post(
+                "/relay/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-hub-provider-test"},
+                json={"model": "GLM/glm-5.3-flash", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            self.assertEqual(r_prefix.status_code, 200)
+            self.assertEqual(r_prefix.json()["model"], "glm-5.3-flash")
+
+            # 4. status_snapshot 不泄露供应商原始 api_key，只返回 has_api_key
+            snap = llm_relay.relay_service.status_snapshot()
+            self.assertEqual(len(snap["providers"]), 1)
+            self.assertTrue(snap["providers"][0]["has_api_key"])
+            self.assertNotIn("api_key", snap["providers"][0])
 
 
 if __name__ == "__main__":

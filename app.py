@@ -1448,12 +1448,14 @@ class LlmRelaySettingsPayload(BaseModel):
     public_base_url: Optional[str] = None
     timeout_seconds: Optional[int] = None
     idle_stop_minutes: Optional[int] = None
+    enabled_provider_ids: Optional[list[str]] = None
 
 
 class LlmRelayTestPayload(BaseModel):
     mode: str = "models"
     upstream_base_url: Optional[str] = None
     upstream_api_key: Optional[str] = None
+    provider_id: Optional[str] = None
     model: Optional[str] = None
     message: Optional[str] = None
 
@@ -1503,6 +1505,7 @@ async def test_llm_relay(request: Request, payload: LlmRelayTestPayload):
             mode=payload.mode,
             upstream_base_url=payload.upstream_base_url,
             upstream_api_key=payload.upstream_api_key,
+            provider_id=payload.provider_id,
             model=payload.model,
             message=payload.message,
         )
