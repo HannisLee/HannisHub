@@ -1144,4 +1144,9 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/llm-relay/rotate-key`：重新生成中转 API Key 并立即生效。
   - `POST /api/llm-relay/test`：测试内网 LLM API 接口，支持 `mode: "models"`（拉取 `/v1/models` 并返回耗时与模型列表）与 `mode: "chat"`（发送简短测试消息验证 `/v1/chat/completions` 并返回回复正文与耗时）。
 - 内网 llama.cpp WebUI 代理：`/relay-webui`（307 跳转至 `/relay-webui/`）与 `/relay-webui/{path:path}` 仅管理员登录会话可访问，自动剥离 `upstream_base_url` 末尾的 `/v1` 并将静态资源与 SSE 对话请求透传至内网 llama.cpp 根地址（按需自动注入内网 `upstream_api_key`，移除 `X-Frame-Options` 以支持中转站页内嵌 iframe 预览或新标签页打开）。
+- 远端模型启停控制（`core/relay_remote.py`）：通过本机已配置公钥的 SSH 并行巡检 `ISLAB-32`（`10.10.2.32`）与 `ISLAB-33`（`10.10.2.33`）的 6 张 RTX 6000 Ada 显卡显存与 `llama-server` 进程状态；支持自动选空闲显存最多的显卡（或手动点选指定服务器的指定显卡）以 `nohup setsid` 后台启动 `Qwen4-35B-A3B-Uncensored`，启动后自动将中转站 `upstream_base_url` 切换至目标服务器并轮询 `/health` 就绪状态，也支持一键停止与查看远端日志：
+  - `GET /api/llm-relay/remote/status`：仅管理员可用，返回两台服务器的显卡显存/利用率、运行中的 `llama-server` 进程与所在卡号、`/health` 状态及推荐启动显卡。
+  - `POST /api/llm-relay/remote/start`：仅管理员可用，支持自动或指定 `host` / `gpu_index`（以及 `force` 跳过 40 GiB 空闲显存预警）启动模型并自动同步中转站上游地址；已有进程运行时拒绝重复启动。
+  - `POST /api/llm-relay/remote/stop`：仅管理员可用，优雅停止远端 `llama-server` 进程（5 秒超时后强杀）。
+  - `GET /api/llm-relay/remote/logs`：仅管理员可用，读取远端 `/home/han.li/run/llama-server.log` 末尾日志。
 

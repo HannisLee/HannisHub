@@ -6,6 +6,7 @@ import { copyToClipboard } from "../../lib/clipboard";
 import { errorMessage, formatDate } from "../../lib/format";
 import { useShell } from "../layout/shell-context";
 import { Badge, Button, Card, CardHeader, ErrorState, Field, LoadingState } from "../ui/primitives";
+import { RelayRemoteCard } from "./relay-remote-card";
 
 type RelayConfig = {
   enabled: boolean;
@@ -239,6 +240,8 @@ export function RelaySettingsPanel() {
 
       {status && cfg ? (
         <div className="stack-grid">
+          <RelayRemoteCard onUpstreamChanged={() => void refreshStatus(true)} />
+
           <Card>
             <CardHeader
               title="运行状态"

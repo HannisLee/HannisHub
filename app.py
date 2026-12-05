@@ -39,7 +39,7 @@ from core.auth import (
     validate_password,
     validate_username,
 )
-from core import http_proxy, llm_relay, network_recovery
+from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
@@ -1453,6 +1453,16 @@ class LlmRelayTestPayload(BaseModel):
     message: Optional[str] = None
 
 
+class RelayRemoteStartPayload(BaseModel):
+    host: Optional[str] = None
+    gpu_index: Optional[StrictInt] = None
+    force: StrictBool = False
+
+
+class RelayRemoteStopPayload(BaseModel):
+    host: Optional[str] = None
+
+
 @app.get("/api/llm-relay")
 def read_llm_relay(request: Request):
     if not is_terminal_admin(current_username(request.session)):
@@ -1493,6 +1503,59 @@ async def test_llm_relay(request: Request, payload: LlmRelayTestPayload):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/llm-relay/remote/status")
+async def read_relay_remote_status(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="远端模型控制仅对管理员开放")
+    snapshot = await relay_remote.inspect_cluster()
+    return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/llm-relay/remote/start")
+async def start_relay_remote(request: Request, payload: RelayRemoteStartPayload):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="远端模型控制仅对管理员开放")
+    try:
+        result = await relay_remote.start_remote_llama(
+            host_alias=payload.host,
+            gpu_index=payload.gpu_index,
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/llm-relay/remote/stop")
+async def stop_relay_remote(request: Request, payload: RelayRemoteStopPayload):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="远端模型控制仅对管理员开放")
+    try:
+        result = await relay_remote.stop_remote_llama(host_alias=payload.host)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/llm-relay/remote/logs")
+async def read_relay_remote_logs(
+    request: Request,
+    host: Optional[str] = Query(default=None),
+    lines: int = Query(default=80, ge=10, le=500),
+):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="远端模型控制仅对管理员开放")
+    try:
+        result = await relay_remote.read_remote_logs(host_alias=host, lines=lines)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 

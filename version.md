@@ -1793,3 +1793,9 @@
 ### v0.3.62 — 2026-12-05
 - 修复中转站代理 `llama.cpp` WebUI（`/relay-webui/`）时报错 `Error: gzip is not supported by this browser` 的问题：`core/llm_relay.py` 的 `forward_webui` 改为透传浏览器 `Accept-Encoding`（缺省补 `gzip`）并在原始流转发时保留 `Content-Encoding` 响应头，以兼容 `llama-server` 预压缩的 `index.html.gz` WebUI。
 - 更新 `tests/test_llm_relay.py` 模拟 `llama-server` 强制校验 `Accept-Encoding: gzip` 并返回 gzip 压缩页面。
+
+### v0.3.63 — 2026-12-05
+- 中转站新增远端 `llama.cpp` 按需启停控制（`ISLAB-32` / `ISLAB-33`）：新增 `core/relay_remote.py` 与 `/api/llm-relay/remote/{status,start,stop,logs}` 管理员接口。
+- 支持通过 SSH 并行巡检 `ISLAB-32`（`10.10.2.32`）与 `ISLAB-33`（`10.10.2.33`）全部显卡显存占用、利用率、运行中的 `llama-server` 所在卡号及 `/health` 状态；按需启动时可自动挑选空闲显存最大的卡（也可手动点选任意服务器和卡号），防重复启动、支持 40 GiB 显存预警与强制启动，启动后自动将中转站 `upstream_base_url` 切换到对应服务器。
+- 前端新增 `frontend/components/settings/relay-remote-card.tsx` 挂载于中转站页面顶部，支持一键启动/停止、点击选卡、启动加载阶段自动轮询就绪状态以及展开查看 `/home/han.li/run/llama-server.log`。
+- 新增 `tests/test_relay_remote.py` 单元测试，完成实机 SSH 巡检验证与前端构建，同步更新 `spec.md`。
