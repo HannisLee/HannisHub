@@ -35,7 +35,9 @@ class RelayRemoteUnitTest(unittest.TestCase):
         self.assertIn("nohup setsid env", cmd)
         self.assertIn(relay_remote.LLAMA_SERVER_BIN, cmd)
         self.assertIn("--alias Qwen4-35B-A3B-Uncensored", cmd)
-        self.assertIn("-c 409600", cmd)
+        self.assertIn("-c 819200", cmd)
+        self.assertIn("-ctk q8_0", cmd)
+        self.assertIn("-ctv q8_0", cmd)
         self.assertIn("/home/han.li/run/llama-server.log", cmd)
 
         with self.assertRaises(ValueError):

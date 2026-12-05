@@ -1799,3 +1799,6 @@
 - 支持通过 SSH 并行巡检 `ISLAB-32`（`10.10.2.32`）与 `ISLAB-33`（`10.10.2.33`）全部显卡显存占用、利用率、运行中的 `llama-server` 所在卡号及 `/health` 状态；按需启动时可自动挑选空闲显存最大的卡（也可手动点选任意服务器和卡号），防重复启动、支持 40 GiB 显存预警与强制启动，启动后自动将中转站 `upstream_base_url` 切换到对应服务器。
 - 前端新增 `frontend/components/settings/relay-remote-card.tsx` 挂载于中转站页面顶部，支持一键启动/停止、点击选卡、启动加载阶段自动轮询就绪状态以及展开查看 `/home/han.li/run/llama-server.log`。
 - 新增 `tests/test_relay_remote.py` 单元测试，完成实机 SSH 巡检验证与前端构建，同步更新 `spec.md`。
+
+### v0.3.64 — 2026-12-05
+- 调整远端 `llama.cpp` 默认启动参数（`core/relay_remote.py`）：将共享 KV Cache 容量由 `-c 409600` 扩大至 `-c 819200`（800K），并启用 `-ctk q8_0 -ctv q8_0` KV Cache 量化，避免 `-np 2` 双槽位并发长上下文时触发 `Context size has been exceeded` 导致流式中断；同步更新 `tests/test_relay_remote.py` 并重启 `ISLAB-32` 实例验证。
