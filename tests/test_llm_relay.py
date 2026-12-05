@@ -1,5 +1,6 @@
 """LLM API 中转站单元测试（使用临时配置文件与本机临时模拟上游，不触碰线上配置与外网）。"""
 
+import gzip
 import json
 import tempfile
 import threading
@@ -24,9 +25,19 @@ class _MockUpstreamHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         _MockUpstreamHandler.last_headers = {k.lower(): v for k, v in self.headers.items()}
         if self.path == "/":
-            body = b"<!doctype html><html><body>llama.cpp webui</body></html>"
+            accept_enc = self.headers.get("Accept-Encoding", "")
+            if "gzip" not in accept_enc.lower():
+                body = b"Error: gzip is not supported by this browser"
+                self.send_response(500)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = gzip.compress(b"<!doctype html><html><body>llama.cpp webui</body></html>")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Encoding", "gzip")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

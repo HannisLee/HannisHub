@@ -368,14 +368,19 @@ class LlmRelayService:
 
         forward_headers: list[tuple[str, str]] = []
         has_auth = False
+        has_accept_encoding = False
         for key, value in request.headers.raw:
             lower = key.decode("latin-1").lower()
-            if lower in _HOP_BY_HOP_HEADERS:
+            if lower in _HOP_BY_HOP_HEADERS and lower != "accept-encoding":
                 continue
             if lower == "authorization":
                 has_auth = True
+            elif lower == "accept-encoding":
+                has_accept_encoding = True
             forward_headers.append((key.decode("latin-1"), value.decode("latin-1")))
-        forward_headers.append(("Accept-Encoding", "identity"))
+        if not has_accept_encoding:
+            # llama-server 内置 WebUI 以预压缩 index.html.gz 提供，要求请求头声明支持 gzip
+            forward_headers.append(("Accept-Encoding", "gzip"))
 
         upstream_key = cfg.get("upstream_api_key") or ""
         if upstream_key and not has_auth:
@@ -402,7 +407,8 @@ class LlmRelayService:
         response_headers: dict[str, str] = {}
         for key, value in upstream_resp.headers.items():
             lower = key.lower()
-            if lower in _RESPONSE_SKIP_HEADERS or lower == "x-frame-options":
+            # 使用 aiter_raw() 透传原始字节，保留 content-encoding 供浏览器原生解压（如 llama.cpp 的 gzip WebUI）
+            if (lower in _RESPONSE_SKIP_HEADERS and lower != "content-encoding") or lower == "x-frame-options":
                 continue
             if lower == "location" and value.startswith("/"):
                 response_headers[key] = f"/relay-webui{value}"

@@ -1789,3 +1789,7 @@
 - 中转站新增内网 `llama.cpp` 自带 WebUI 代理入口：后端新增 `/relay-webui`（自动跳转至 `/relay-webui/`）与 `/relay-webui/{path:path}`，仅管理员登录态可访问，自动剥离内网地址末尾的 `/v1` 并透传网页资源与 SSE 流式对话，配置了内网 API Key 时自动注入鉴权头。
 - 中转站设置页（`/settings/relay`）新增「llama.cpp WebUI」卡片，支持新标签页打开、页内折叠 iframe 内嵌预览、刷新及一键复制访问链接。
 - 补充 WebUI 代理单元测试（`tests/test_llm_relay.py`），完成前端构建并同步更新 `spec.md`。
+
+### v0.3.62 — 2026-12-05
+- 修复中转站代理 `llama.cpp` WebUI（`/relay-webui/`）时报错 `Error: gzip is not supported by this browser` 的问题：`core/llm_relay.py` 的 `forward_webui` 改为透传浏览器 `Accept-Encoding`（缺省补 `gzip`）并在原始流转发时保留 `Content-Encoding` 响应头，以兼容 `llama-server` 预压缩的 `index.html.gz` WebUI。
+- 更新 `tests/test_llm_relay.py` 模拟 `llama-server` 强制校验 `Accept-Encoding: gzip` 并返回 gzip 压缩页面。
