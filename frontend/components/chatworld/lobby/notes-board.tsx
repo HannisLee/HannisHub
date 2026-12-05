@@ -86,7 +86,7 @@ export function NotesBoard() {
   }
 
   return <>
-    <PageHeader kicker="聊天大厅 / 留言板" title="留言板" description="贴一张便签，大厅里的每个人都能看到。最新的贴在最前面。" />
+    <PageHeader kicker="聊天大厅" title="留言板" description="贴一张便签，大厅里的每个人都能看到。最新的贴在最前面。" />
     {error ? <ErrorState message={error} /> : null}
 
     <form className="notes-compose" onSubmit={event => void post(event)}>

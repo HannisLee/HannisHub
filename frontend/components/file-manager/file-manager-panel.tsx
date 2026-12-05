@@ -683,7 +683,7 @@ export function FileManagerPanel({ mode }: { mode: "browser" | "point-cloud" }) 
     <>
       {!pointCloudMode ? (
         <PageHeader
-          kicker="文件管理 / Files"
+          kicker="文件管理"
           title="文件游览"
           description="浏览本机或集群内网服务器的用户目录，支持文件夹拖入、大文件分片并发上传与跳板下载。"
         />

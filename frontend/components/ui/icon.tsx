@@ -1,6 +1,6 @@
 import type { ReactNode, SVGProps } from "react";
 
-export type IconName = "overview" | "models" | "processes" | "gpu" | "downloads" | "asr" | "settings" | "connections" | "tasks" | "prompts" | "promptLobby" | "files" | "documents" | "pointcloud" | "panelCollapse" | "panelExpand" | "chat" | "lobby" | "users" | "smile" | "attach" | "download" | "file" | "terminal" | "browser" | "plus" | "close" | "chevronDown" | "grip" | "layout" | "maximize" | "restore";
+export type IconName = "overview" | "models" | "processes" | "gpu" | "downloads" | "asr" | "settings" | "connections" | "tasks" | "prompts" | "promptLobby" | "files" | "documents" | "pointcloud" | "panelCollapse" | "panelExpand" | "chat" | "lobby" | "users" | "smile" | "attach" | "download" | "file" | "terminal" | "browser" | "plus" | "close" | "chevronDown" | "grip" | "layout" | "maximize" | "restore" | "menu" | "folder" | "star" | "check";
 
 const paths: Record<IconName, ReactNode> = {
   overview: <><path d="M3 11.5 12 4l9 7.5v8.25a.75.75 0 0 1-.75.75H15v-5.25H9v5.25H3.75a.75.75 0 0 1-.75-.75Z" /></>,
@@ -34,6 +34,10 @@ const paths: Record<IconName, ReactNode> = {
   layout: <><rect x="3.5" y="4.5" width="17" height="15" rx="2" /><path d="M12 4.5v15M3.5 12h17" /></>,
   maximize: <><path d="M4.5 9.5v-5h5M19.5 9.5v-5h-5M4.5 14.5v5h5M19.5 14.5v5h-5" /></>,
   restore: <><path d="M9.5 4.5v5h-5M14.5 4.5v5h5M9.5 19.5v-5h-5M14.5 19.5v-5h5" /></>,
+  menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
+  folder: <><path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h3.2l1.8 2h8A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-11Z" /></>,
+  star: <><path d="m12 4 2.47 5.01 5.53.8-4 3.9.94 5.5L12 16.6l-4.94 2.6.94-5.5-4-3.9 5.53-.8Z" /></>,
+  check: <><path d="m5 12.5 4.5 4.5L19 7.5" /></>,
   panelExpand: <><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="M9.5 4.5v15" /><path d="m14 9.5 2.75 2.5L14 14.5" /></>,
 };
 

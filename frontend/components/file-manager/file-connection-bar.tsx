@@ -257,7 +257,7 @@ export function FileConnectionBar({
                             onSelectCommonDirectory?.(dir);
                           }}
                         >
-                          <span className="file-conn-item-icon">📁</span>
+                          <span className="file-conn-item-icon"><Icon name="folder" /></span>
                           <span className="file-conn-item-text">{display}</span>
                         </button>
                       );

@@ -54,7 +54,7 @@ export function SettingsPanel() {
   }
 
   return <>
-    <PageHeader kicker="模型管理 / Settings" title="模型设置" description="配置模型目录、GPU 历史保留时长和本机 llama.cpp 环境。AI 接口已迁移到统一设置模块。" actions={<Button onClick={() => void save()}>保存设置</Button>} />
+    <PageHeader kicker="模型管理" title="模型设置" description="配置模型目录、GPU 历史保留时长和本机 llama.cpp 环境。AI 接口已迁移到统一设置模块。" actions={<Button onClick={() => void save()}>保存设置</Button>} />
     {error ? <ErrorState message={error} /> : null}
     {status ? <div className="inline-message"><Badge tone="success">完成</Badge>{status}</div> : null}
     {loading ? <LoadingState /> : (

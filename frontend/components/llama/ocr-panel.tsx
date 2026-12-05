@@ -304,7 +304,7 @@ export function OcrPanel() {
   </div>;
 
   return <>
-    <PageHeader kicker="模型管理 / OCR" title="OCR识别" description="解析文档、提取字段并对图片提问，支持图片与 PDF；识别记录按账号独立保存。" actions={serviceBadge} />
+    <PageHeader kicker="模型管理" title="OCR识别" description="解析文档、提取字段并对图片提问，支持图片与 PDF；识别记录按账号独立保存。" actions={serviceBadge} />
     {error ? <ErrorState message={error} /> : null}
     {notice ? <div className="inline-message"><Badge tone="info">提示</Badge>{notice}</div> : null}
     <input ref={inputRef} className="visually-hidden" type="file" accept={ACCEPT} onChange={event => { chooseFile(event.target.files); event.target.value = ""; }} />
@@ -372,7 +372,7 @@ export function OcrPanel() {
               <span>Markdown · LaTeX · 表格</span>
             </div>
             <div className="ocr-result-body">
-              {!selected ? <div className="ocr-result-empty"><h2>信息，跃然纸上</h2><p>选择、拖入或粘贴文档后自动解析，在这里查看可复制、可下载的结果。</p><div className="ocr-format-tags"><span>文字</span><span>表格</span><span>公式</span></div></div>
+              {!selected ? <div className="ocr-result-empty"><h2>识别结果</h2><p>选择、拖入或粘贴文档后自动解析，在这里查看可复制、可下载的结果。</p><div className="ocr-format-tags"><span>文字</span><span>表格</span><span>公式</span></div></div>
                 : selected.status === "error" ? <div className="ocr-result-empty"><Badge tone="error">识别失败</Badge><p>{selected.error || "未知错误"}</p></div>
                 : selected.status !== "completed" ? <div className="ocr-result-empty"><p>{selected.progress_detail || "正在识别…"}</p><ProgressBar value={selected.progress || 0} /></div>
                 : !currentText ? <div className="ocr-result-empty"><p>正在读取结果…</p></div>

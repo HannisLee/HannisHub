@@ -174,7 +174,7 @@ export function GpuPanel() {
   return (
     <>
       <PageHeader
-        kicker="模型管理 / GPU"
+        kicker="模型管理"
         title="GPU 监控"
         description="全宽显存趋势图、设备当前利用率、显存占用和本机 GPU 进程；页面每 5 秒自动刷新。"
         actions={<Button variant="secondary" size="sm" onClick={() => void load()}>立即刷新</Button>}

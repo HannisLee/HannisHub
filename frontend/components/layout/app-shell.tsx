@@ -204,8 +204,8 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
         </aside>
         <div className="shell-content">
           <header className="topbar">
-            <button className="menu-toggle" type="button" onClick={toggleNavigation} aria-expanded={navigationOpen} aria-controls="main-sidebar" aria-label={navigationOpen ? "收起导航" : "展开导航"}>☰</button>
-            <div className="topbar-context"><span>HANNISHUB</span><b>/</b><strong>{current?.label ?? pageTitle}</strong></div>
+            <button className="menu-toggle" type="button" onClick={toggleNavigation} aria-expanded={navigationOpen} aria-controls="main-sidebar" aria-label={navigationOpen ? "收起导航" : "展开导航"}><Icon name="menu" /></button>
+            <div className="topbar-context"><span>HannisHub</span><b>/</b><strong>{current?.label ?? pageTitle}</strong></div>
             <div className="topbar-user">
               {admin ? <AdminMessageControls /> : null}
               <span className="user-name">{auth.username || "管理员"}</span>

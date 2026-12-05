@@ -70,11 +70,10 @@ export default function LoginPage() {
       <DocumentTitle title="登录" />
       <section className="login-panel" aria-labelledby="login-title">
         <div className="brand-lockup login-brand">
-          <span className="brand-mark" aria-hidden="true">HH</span>
+          <span className="brand-mark" aria-hidden="true"><img src="/icon-192.png" alt="" width={38} height={38} /></span>
           <div><strong>HannisHub</strong><span>本地管理工作台</span></div>
         </div>
-        <p className="eyebrow">Private workspace</p>
-        <h1 id="login-title">{status?.configured ? "欢迎回来" : "初始化管理员账号"}</h1>
+        <h1 id="login-title">{status?.configured ? "登录" : "初始化管理员账号"}</h1>
         <p className="login-description">{status?.configured ? "登录后管理本机模型、GPU、远程服务器与提示词。" : "第一次使用时创建一个本地管理员账号。"}</p>
         {error ? <div className="error-state" role="alert"><strong>无法继续</strong><span>{error}</span></div> : null}
         {!status && !error ? <div className="login-loading"><span className="loading-line" />正在检查工作区…</div> : null}

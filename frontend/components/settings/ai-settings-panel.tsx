@@ -501,7 +501,7 @@ export function AiSettingsPanel() {
 
   return <>
     <PageHeader
-      kicker="设置 / AI"
+      kicker="设置"
       title="AI 能力设置"
       description="维护任意多个 OpenAI 兼容 API 配置，并随时切换当前使用的配置。每个配置都有独立的模型、密钥和可持久保存的可选模型列表。"
     />

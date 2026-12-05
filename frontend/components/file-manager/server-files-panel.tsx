@@ -188,7 +188,7 @@ export function ServerFilesPanel() {
   return (
     <>
       <PageHeader
-        kicker="文件管理 / Server Files"
+        kicker="文件管理"
         title="服务器文件下载"
         description="先通过内网 SSH 把远程服务器文件拉取到 HannisHub 所在服务器，再从浏览器下载。"
         actions={<Button variant="secondary" size="sm" onClick={() => void loadJobs()}>刷新任务</Button>}

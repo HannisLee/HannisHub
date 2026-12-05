@@ -202,7 +202,7 @@ const shot=async(page,name)=>{if(shotDir)await page.screenshot({path:`${shotDir}
     await page.keyboard.press(label.match(/键盘 ([A-Z])/)[1].toLowerCase());
     assert.equal(await lesson.getAttribute('data-lesson-index'),String(i+1));
   }
-  await page.getByText('整首完成！',{exact:true}).waitFor();
+  await page.getByText('整首完成',{exact:true}).waitFor();
   assert.equal(await next.count(),0);
   await twinkle.click(); assert.equal(await lesson.getAttribute('data-lesson-index'),'0','重新练习');
   await ode.click(); assert.equal(await next.getAttribute('data-piano-note'),'64','教学切曲');

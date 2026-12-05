@@ -224,7 +224,7 @@ export function AsrPanel() {
   }
 
   return <>
-    <PageHeader kicker="模型管理 / ASR" title="音频转写" description="上传音频到受管 ASR 服务，后台切片、转写并保存历史文本。" actions={<Button onClick={() => inputRef.current?.click()}>上传音频</Button>} />
+    <PageHeader kicker="模型管理" title="音频转写" description="上传音频到受管 ASR 服务，后台切片、转写并保存历史文本。" actions={<Button onClick={() => inputRef.current?.click()}>上传音频</Button>} />
     <input ref={inputRef} className="visually-hidden" type="file" accept="audio/*,video/*,.m4s,.mkv,.ts" multiple onChange={event => { void upload(event.target.files); event.target.value = ""; }} />
     {error ? <ErrorState message={error} /> : null}
     {status ? <div className="inline-message"><Badge tone="success">完成</Badge>{status}</div> : null}

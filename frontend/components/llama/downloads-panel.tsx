@@ -124,13 +124,13 @@ export function DownloadsPanel() {
 
   if (loading && !status) {
     return <>
-      <PageHeader kicker="模型管理 / Downloads" title="模型下载" description="从 Hugging Face 下载单个 GGUF 文件或全量仓库，并集中查看本地模型资产。" />
+      <PageHeader kicker="模型管理" title="模型下载" description="从 Hugging Face 下载单个 GGUF 文件或全量仓库，并集中查看本地模型资产。" />
       <LoadingState label="正在读取下载任务…" />
     </>;
   }
 
   return <>
-    <PageHeader kicker="模型管理 / Downloads" title="模型下载" description="从 Hugging Face 下载单个 GGUF 文件或全量仓库，并集中查看本地模型资产。" />
+    <PageHeader kicker="模型管理" title="模型下载" description="从 Hugging Face 下载单个 GGUF 文件或全量仓库，并集中查看本地模型资产。" />
     {error ? <ErrorState message={error} /> : null}
     <div className="stack-grid">
       <Card>

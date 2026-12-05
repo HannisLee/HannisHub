@@ -209,7 +209,7 @@ export function PianoPanel() {
       <span role="status">{song ? `${song.index} / ${song.total} 音` : mode === "learn" ? "选择一首曲子，按提示逐音跟弹" : "点击自动演奏，琴键同步亮起"}</span>
     </div>
     {mode === "learn" ? <div className={styles.lesson} role="status" aria-live="polite" data-lesson-index={lesson?.index}>
-      {lesson ? target === null ? <><strong>整首完成！</strong><span>已弹完 {lesson.total} 个音，点击曲名可重新练习。</span></> : <>
+      {lesson ? target === null ? <><strong>整首完成</strong><span>已弹完 {lesson.total} 个音，点击曲名可重新练习。</span></> : <>
         <strong>下一键 <kbd>{keyFor(target)}</kbd> · {noteName(target)}</strong>
         <span>{learningSong?.name} · 已完成 {lesson.index} / {lesson.total} 音</span>
         <span>{lesson.wrong ? "刚才的音不对，再试试标出的键。" : "按对后显示下一个键；相同音需要松开再按。"}</span>

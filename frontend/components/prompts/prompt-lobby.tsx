@@ -10,6 +10,7 @@ import type {
   PromptLobbyLabel,
   PromptLobbyResponse,
 } from "../../lib/types";
+import { Icon } from "../ui/icon";
 import { Button, ErrorState, LoadingState } from "../ui/primitives";
 import styles from "./prompt-lobby.module.css";
 
@@ -554,7 +555,7 @@ export function PromptLobby() {
           </div>
 
           <button type="button" className={styles.addBtn} onClick={openCreateModal}>
-            <span>＋</span>
+            <Icon name="plus" />
             <span>新增</span>
           </button>
         </div>
@@ -576,7 +577,6 @@ export function PromptLobby() {
           <LoadingState label="正在加载提示词大厅…" />
         ) : !filteredItems.length ? (
           <div className={styles.emptyStage}>
-            <div className={styles.emptyOrb} aria-hidden="true">✦</div>
             <h2 className={styles.emptyTitle}>
               {items.length ? "没有匹配的提示词" : "提示词大厅还没有收藏"}
             </h2>
@@ -587,7 +587,7 @@ export function PromptLobby() {
             </p>
             {!items.length ? (
               <button type="button" className={styles.addBtn} onClick={openCreateModal}>
-                <span>＋</span>
+                <Icon name="plus" />
                 <span>收藏第一条提示词</span>
               </button>
             ) : null}
@@ -606,12 +606,13 @@ export function PromptLobby() {
                     type="button"
                     className={`${styles.cardPinBtn} ${item.pinned ? styles.cardPinActive : ""}`}
                     title={item.pinned ? "取消置顶" : "置顶"}
+                    aria-label={item.pinned ? "取消置顶" : "置顶"}
                     onClick={event => {
                       event.stopPropagation();
                       void togglePin(item);
                     }}
                   >
-                    {item.pinned ? "★ 置顶" : "☆"}
+                    <Icon name="star" />{item.pinned ? <span>置顶</span> : null}
                   </button>
                 </div>
 
@@ -673,7 +674,7 @@ export function PromptLobby() {
                     onClick={() => setSelectedId(item.id)}
                   >
                     <span className={styles.splitItemTitle}>
-                      {item.pinned ? "★ " : ""}{displayTitle(item)}
+                      {item.pinned ? "置顶 · " : ""}{displayTitle(item)}
                     </span>
                     <span className={styles.splitItemSnippet}>{item.content}</span>
                     {item.labels.length ? (
@@ -781,7 +782,7 @@ export function PromptLobby() {
             <div className={styles.modalFoot}>
               <div className={styles.readerActions}>
                 <Button size="sm" variant="secondary" type="button" onClick={() => void togglePin(inspectItem)}>
-                  {inspectItem.pinned ? "★ 取消置顶" : "☆ 置顶"}
+                  {inspectItem.pinned ? "取消置顶" : "置顶"}
                 </Button>
                 <Button size="sm" variant="secondary" type="button" onClick={() => openEditModal(inspectItem)}>
                   编辑

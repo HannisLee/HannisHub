@@ -45,8 +45,8 @@ export function OverviewDashboard() {
     return () => { active = false; };
   }, []);
 
-  if (error) return <><PageHeader kicker="HannisHub / Overview" title="总览" description="读取工作台状态时遇到问题。" /><ErrorState message={error} /></>;
-  if (!data) return <><PageHeader kicker="HannisHub / Overview" title="总览" description="本机模型、远程服务器和提示词的共同入口。" /><LoadingState /></>;
+  if (error) return <><PageHeader kicker="HannisHub" title="总览" description="读取工作台状态时遇到问题。" /><ErrorState message={error} /></>;
+  if (!data) return <><PageHeader kicker="HannisHub" title="总览" description="本机模型、远程服务器和提示词的共同入口。" /><LoadingState /></>;
 
   const runningProcesses = data.processes.filter(item => item.running !== false);
   const onlineGpus = data.gpus.gpus?.length || 0;
@@ -54,7 +54,7 @@ export function OverviewDashboard() {
 
   return (
     <>
-      <PageHeader kicker="HannisHub / Overview" title="把运行中的世界放在一张桌面上" description="查看本机 GPU、受管服务、远程任务与提示词资产的当前状态。" />
+      <PageHeader kicker="HannisHub" title="总览" description="查看本机 GPU、受管服务、远程任务与提示词资产的当前状态。" />
       <div className="metric-grid">
         <MetricCard label="推理服务" value={runningProcesses.length} detail="当前运行中的服务" href="/llama/models" />
         <MetricCard label="GPU" value={onlineGpus} detail={data.gpus.error || "已发现的设备"} href="/llama/gpu" />

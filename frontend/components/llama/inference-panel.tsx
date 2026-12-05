@@ -161,7 +161,7 @@ export function InferencePanel() {
   return (
     <>
       <PageHeader
-        kicker="模型管理 / Inference"
+        kicker="模型管理"
         title="推理服务"
         description="GPU 状态、已注册服务和运行进程统一在一个页面管理。"
         actions={<><a className="button button-secondary button-sm" href="/llama/downloads">下载模型</a><Button variant="secondary" size="sm" onClick={() => void load()}>刷新状态</Button></>}
