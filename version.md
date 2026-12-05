@@ -1777,3 +1777,10 @@
 - 插件依赖扩展宿主的功能改为网页实现：点云 / 网格 / COLMAP 叠加层改用浏览器本地选择文件，编辑后保存 / 导出改为浏览器下载。
 - 新增 `frontend/components/file-manager/gaussian-splat-preview.tsx`：操作栏提供「复制视角」「应用视角」（对应插件命令面板）、新标签页打开与全屏，父页面与 iframe 的消息校验来源与同源 origin。
 - 新增 `tests/test_gaussian_viewer.py`（鉴权、宿主页内容、静态资源路径限制）；同步更新 `spec.md`。
+
+### v0.3.60 — 2026-12-05
+- 新增设置页「中转站」（`/settings/relay`，仅管理员可见）：用于将外网 LLM API 请求安全转发至内网 LLM API 服务并原样返回响应。
+- 新增 `core/llm_relay.py` 与对外转发接口 `/relay/{path:path}`：支持 `Authorization: Bearer`、`x-api-key`、`x-goog-api-key` 中转密钥校验（恒定时间比对）、自动去重 `/v1/v1` 路径、内网 API Key 替换/脱敏、CORS 预检以及 SSE 实时流式转发。
+- 新增管理与测试接口：`GET / PUT /api/llm-relay`、`POST /api/llm-relay/rotate-key` 与 `POST /api/llm-relay/test`（支持连通性测试 / 拉取模型列表以及对话补全测试，返回状态码、耗时、模型列表与回复正文）。
+- 前端新增 `frontend/app/settings/relay/page.tsx` 与 `frontend/components/settings/relay-settings-panel.tsx`，侧栏设置分组加入「中转站」入口，提供外网 Base URL、中转密钥与 `curl` 测试命令一键复制。
+- 新增 `tests/test_llm_relay.py` 单元测试，完成前端构建并同步更新 `spec.md`。

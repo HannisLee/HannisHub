@@ -7,6 +7,7 @@ export const API_PATHS = {
   aiSettings: "/api/ai-settings",
   networkRecovery: "/api/network-recovery",
   httpProxy: "/api/http-proxy",
+  llmRelay: "/api/llm-relay",
   chatRoom: "/api/chat-room",
   chatLobby: "/api/chat-lobby",
   users: "/api/users",

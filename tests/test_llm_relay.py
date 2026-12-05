@@ -1,0 +1,262 @@
+"""LLM API 中转站单元测试（使用临时配置文件与本机临时模拟上游，不触碰线上配置与外网）。"""
+
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+import app as hub_app
+from core import auth, llm_relay
+
+
+class _MockUpstreamHandler(BaseHTTPRequestHandler):
+    """模拟内网 LLM API 服务（支持 /v1/models、普通与流式 /v1/chat/completions）。"""
+
+    last_headers: dict[str, str] = {}
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+    def do_GET(self) -> None:
+        _MockUpstreamHandler.last_headers = {k.lower(): v for k, v in self.headers.items()}
+        if self.path == "/v1/models":
+            body = json.dumps({"data": [{"id": "qwen3-32b"}, {"id": "deepseek-r1"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        _MockUpstreamHandler.last_headers = {k.lower(): v for k, v in self.headers.items()}
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        data = json.loads(raw.decode("utf-8") or "{}")
+        if self.path == "/v1/chat/completions":
+            if data.get("stream"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunks = [
+                    b'data: {"choices":[{"delta":{"content":"OK"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+                for chunk in chunks:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                return
+            body = json.dumps({
+                "id": "chatcmpl-test",
+                "model": data.get("model", "qwen3-32b"),
+                "choices": [{"message": {"role": "assistant", "content": "OK from mock"}}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+class LlmRelayUnitTest(unittest.TestCase):
+    def test_normalize_config_validation(self):
+        cfg = llm_relay.normalize_config({
+            "enabled": True,
+            "upstream_base_url": "http://192.168.1.10:8000/v1/",
+            "upstream_api_key": "inner-key",
+            "relay_api_key": "sk-hub-12345678",
+            "public_base_url": "https://hub.example.com/",
+            "timeout_seconds": 120,
+        })
+        self.assertTrue(cfg["enabled"])
+        self.assertEqual(cfg["upstream_base_url"], "http://192.168.1.10:8000/v1")
+        self.assertEqual(cfg["public_base_url"], "https://hub.example.com")
+        self.assertEqual(cfg["timeout_seconds"], 120)
+
+        with self.assertRaises(ValueError):
+            llm_relay.normalize_config({"enabled": True, "upstream_base_url": "", "relay_api_key": "sk-hub-12345678"})
+        with self.assertRaises(ValueError):
+            llm_relay.normalize_config({"upstream_base_url": "ftp://192.168.1.10/v1", "relay_api_key": "sk-hub-12345678"})
+        with self.assertRaises(ValueError):
+            llm_relay.normalize_config({"relay_api_key": "short"})
+        with self.assertRaises(ValueError):
+            llm_relay.normalize_config({"timeout_seconds": 5, "relay_api_key": "sk-hub-12345678"})
+
+    def test_build_upstream_url(self):
+        self.assertEqual(
+            llm_relay.build_upstream_url("http://127.0.0.1:8000", "v1/chat/completions"),
+            "http://127.0.0.1:8000/v1/chat/completions",
+        )
+        self.assertEqual(
+            llm_relay.build_upstream_url("http://127.0.0.1:8000/v1", "v1/chat/completions"),
+            "http://127.0.0.1:8000/v1/chat/completions",
+        )
+        self.assertEqual(
+            llm_relay.build_upstream_url("http://127.0.0.1:8000/v1/", "chat/completions", "a=1"),
+            "http://127.0.0.1:8000/v1/chat/completions?a=1",
+        )
+
+    def test_extract_client_api_key(self):
+        self.assertEqual(
+            llm_relay.extract_client_api_key({"authorization": "Bearer sk-abc"}),
+            ("sk-abc", "authorization"),
+        )
+        self.assertEqual(
+            llm_relay.extract_client_api_key({"x-api-key": "sk-ant"}),
+            ("sk-ant", "x-api-key"),
+        )
+        self.assertEqual(
+            llm_relay.extract_client_api_key({"x-goog-api-key": "sk-gem"}),
+            ("sk-gem", "x-goog-api-key"),
+        )
+
+
+class LlmRelayIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._orig_settings = auth.SETTINGS_PATH
+        self._orig_users_cache = auth._users_cache
+        auth.SETTINGS_PATH = Path(self._tmpdir.name) / "settings.json"
+        auth._users_cache = None
+
+        # 重置中转服务状态
+        llm_relay.relay_service.active_requests = 0
+        llm_relay.relay_service.total_requests = 0
+        llm_relay.relay_service.failed_requests = 0
+        llm_relay.relay_service.auth_failures = 0
+        llm_relay.relay_service.last_request_at = None
+        llm_relay.relay_service.last_error = None
+
+        # 启动临时模拟内网 LLM 服务
+        self._upstream = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
+        self._upstream_port = self._upstream.server_address[1]
+        self._upstream_url = f"http://127.0.0.1:{self._upstream_port}/v1"
+        self._thread = threading.Thread(target=self._upstream.serve_forever, daemon=True)
+        self._thread.start()
+
+    def tearDown(self):
+        self._upstream.shutdown()
+        self._upstream.server_close()
+        auth.SETTINGS_PATH = self._orig_settings
+        auth._users_cache = self._orig_users_cache
+        self._tmpdir.cleanup()
+
+    def test_relay_forwarding_and_auth(self):
+        client = TestClient(hub_app.app, base_url="http://testserver")
+
+        # 1. 未启用时返回 503
+        resp = client.get("/relay/v1/models")
+        self.assertEqual(resp.status_code, 503)
+
+        # 2. CORS 预检放行
+        opt = client.options("/relay/v1/chat/completions")
+        self.assertEqual(opt.status_code, 204)
+        self.assertEqual(opt.headers.get("access-control-allow-origin"), "*")
+
+        # 3. 启用中转并配置内网地址与密钥
+        snap = llm_relay.relay_service.apply_config({
+            "enabled": True,
+            "upstream_base_url": self._upstream_url,
+            "upstream_api_key": "internal-secret-key",
+            "relay_api_key": "sk-hub-external-token",
+        })
+        self.assertTrue(snap["config"]["enabled"])
+
+        # 4. 缺少或错误中转密钥 -> 401
+        r_no_key = client.get("/relay/v1/models")
+        self.assertEqual(r_no_key.status_code, 401)
+        r_bad_key = client.get("/relay/v1/models", headers={"Authorization": "Bearer wrong-key"})
+        self.assertEqual(r_bad_key.status_code, 401)
+        self.assertEqual(llm_relay.relay_service.auth_failures, 2)
+
+        # 5. 正确密钥转发 GET /relay/v1/models，并注入内网密钥
+        r_models = client.get(
+            "/relay/v1/models",
+            headers={"Authorization": "Bearer sk-hub-external-token"},
+        )
+        self.assertEqual(r_models.status_code, 200)
+        self.assertEqual(r_models.json()["data"][0]["id"], "qwen3-32b")
+        self.assertEqual(_MockUpstreamHandler.last_headers.get("authorization"), "Bearer internal-secret-key")
+
+        # 6. 正确密钥转发普通对话 POST /relay/v1/chat/completions（无需 Origin/Cookie）
+        r_chat = client.post(
+            "/relay/v1/chat/completions",
+            headers={"Authorization": "Bearer sk-hub-external-token"},
+            json={"model": "qwen3-32b", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(r_chat.status_code, 200)
+        self.assertEqual(r_chat.json()["choices"][0]["message"]["content"], "OK from mock")
+
+        # 7. 流式 SSE 转发
+        r_stream = client.post(
+            "/relay/v1/chat/completions",
+            headers={"Authorization": "Bearer sk-hub-external-token"},
+            json={"model": "qwen3-32b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(r_stream.status_code, 200)
+        self.assertIn("text/event-stream", r_stream.headers.get("content-type", ""))
+        self.assertIn("data: [DONE]", r_stream.text)
+
+        # 8. 清空内网密钥后，不把中转密钥泄露给内网
+        llm_relay.relay_service.apply_config({"upstream_api_key": ""})
+        r_models_nokey = client.get(
+            "/relay/v1/models",
+            headers={"Authorization": "Bearer sk-hub-external-token"},
+        )
+        self.assertEqual(r_models_nokey.status_code, 200)
+        self.assertNotIn("authorization", _MockUpstreamHandler.last_headers)
+
+    def test_admin_test_api_endpoint(self):
+        auth.configure_admin("lihan", "password12345")
+        client = TestClient(hub_app.app, base_url="http://testserver")
+        headers = {"Origin": "http://testserver"}
+
+        # 未登录禁止访问测试接口
+        self.assertEqual(
+            client.post("/api/llm-relay/test", json={"mode": "models"}, headers=headers).status_code,
+            401,
+        )
+
+        # 管理员登录
+        login = client.post(
+            "/api/auth/login",
+            json={"username": "lihan", "password": "password12345"},
+            headers=headers,
+        )
+        self.assertEqual(login.status_code, 200)
+
+        # 测试模型列表接口
+        res_models = client.post(
+            "/api/llm-relay/test",
+            json={"mode": "models", "upstream_base_url": self._upstream_url},
+            headers=headers,
+        )
+        self.assertEqual(res_models.status_code, 200)
+        payload = res_models.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["models"], ["qwen3-32b", "deepseek-r1"])
+
+        # 测试对话接口（未传模型时自动探测首个模型）
+        res_chat = client.post(
+            "/api/llm-relay/test",
+            json={"mode": "chat", "upstream_base_url": self._upstream_url, "message": "ping"},
+            headers=headers,
+        )
+        self.assertEqual(res_chat.status_code, 200)
+        chat_payload = res_chat.json()
+        self.assertTrue(chat_payload["ok"])
+        self.assertEqual(chat_payload["model"], "qwen3-32b")
+        self.assertEqual(chat_payload["reply"], "OK from mock")
+
+
+if __name__ == "__main__":
+    unittest.main()

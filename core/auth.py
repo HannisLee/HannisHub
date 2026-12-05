@@ -485,6 +485,10 @@ class AuthMiddleware:
             else:
                 await JSONResponse({"detail": "终端通知内部认证失败"}, status_code=403)(scope, receive, send)
             return
+        # LLM 中转站对外转发接口：不走浏览器会话与同源校验，由中转站自行校验中转 API Key。
+        if path == "/relay" or path.startswith("/relay/"):
+            await self.app(scope, receive, send)
+            return
         if scope.get("method") not in {"GET", "HEAD", "OPTIONS"} and not _same_origin(scope):
             await JSONResponse({"detail": "请求来源不受信任"}, status_code=403)(scope, receive, send)
             return

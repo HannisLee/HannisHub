@@ -39,7 +39,7 @@ from core.auth import (
     validate_password,
     validate_username,
 )
-from core import http_proxy, network_recovery
+from core import http_proxy, llm_relay, network_recovery
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
@@ -145,6 +145,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         await http_proxy.proxy_service.stop()
+        await llm_relay.relay_service.close()
         remote_files.close_all()
         auto_start_task.cancel()
         browser_reaper.cancel()
@@ -285,6 +286,12 @@ async def global_settings_page():
 @app.get("/settings/proxy/", include_in_schema=False)
 async def proxy_settings_page():
     return await _new_frontend_route("settings/proxy")
+
+
+@app.get("/settings/relay", include_in_schema=False)
+@app.get("/settings/relay/", include_in_schema=False)
+async def relay_settings_page():
+    return await _new_frontend_route("settings/relay")
 
 
 @app.get("/files", include_in_schema=False)
@@ -1424,6 +1431,75 @@ async def download_http_proxy_ca_cert(request: Request):
             "Cache-Control": "no-store",
         },
     )
+
+
+# ---------- LLM API 中转站 ----------
+
+
+class LlmRelaySettingsPayload(BaseModel):
+    enabled: Optional[StrictBool] = None
+    upstream_base_url: Optional[str] = None
+    upstream_api_key: Optional[str] = None
+    relay_api_key: Optional[str] = None
+    public_base_url: Optional[str] = None
+    timeout_seconds: Optional[int] = None
+
+
+class LlmRelayTestPayload(BaseModel):
+    mode: str = "models"
+    upstream_base_url: Optional[str] = None
+    upstream_api_key: Optional[str] = None
+    model: Optional[str] = None
+    message: Optional[str] = None
+
+
+@app.get("/api/llm-relay")
+def read_llm_relay(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站仅对管理员开放")
+    return JSONResponse(llm_relay.relay_service.status_snapshot(), headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/llm-relay")
+def update_llm_relay(request: Request, payload: LlmRelaySettingsPayload):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站仅对管理员开放")
+    try:
+        snapshot = llm_relay.relay_service.apply_config(payload.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/llm-relay/rotate-key")
+def rotate_llm_relay_key(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站仅对管理员开放")
+    snapshot = llm_relay.relay_service.rotate_api_key()
+    return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/llm-relay/test")
+async def test_llm_relay(request: Request, payload: LlmRelayTestPayload):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站仅对管理员开放")
+    try:
+        result = await llm_relay.relay_service.test_upstream(
+            mode=payload.mode,
+            upstream_base_url=payload.upstream_base_url,
+            upstream_api_key=payload.upstream_api_key,
+            model=payload.model,
+            message=payload.message,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.api_route("/relay", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+@app.api_route("/relay/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
+async def relay_llm_request(request: Request, path: str = ""):
+    return await llm_relay.relay_service.forward(request, path)
 
 
 # ---------- 在线广播通知 ----------

@@ -1131,3 +1131,16 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/terminal/notify/test`：仅管理员可用，按渠道（`in_app` / `email` / `all`）发送测试提醒（绕过冷却与延迟）。
   - `POST /api/terminal/notify/ack`：仅管理员可用，标记指定 `session_id` 已被用户查看，自动取消其尚未发出的延迟提醒邮件。
   - `POST /api/terminal/notify/hook`：仅允许本机回环来源且携带专用派生 Bearer 密钥（`hannishub-terminal-notify-v1`）调用，用于本机 CLI Hook 上报事件。
+
+
+## LLM API 中转站
+
+- 后端模块为 `core/llm_relay.py`，配置持久化在根 `settings.json` 的 `llm_relay` 区段，默认关闭（`enabled: false`），首次读取时自动生成 `sk-hub-` 前缀的高熵随机中转密钥（`relay_api_key`）。
+- 外部接入入口为 `/relay` 与 `/relay/{path:path}`（支持 `GET` / `POST` / `PUT` / `PATCH` / `DELETE` / `OPTIONS` / `HEAD`）：在 `AuthMiddleware` 中绕过浏览器会话与同源校验，由中转站自行校验请求头中的 `Authorization: Bearer <key>`、`x-api-key` 或 `x-goog-api-key`（恒定时间比对，失败返回 OpenAI 风格 `401` JSON）；启用校验通过后使用 `httpx.AsyncClient` 透明流式转发至内网 `upstream_base_url`（智能去重 `/v1/v1`，按需替换或清除内网鉴权头，SSE 响应附带 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache` 并允许 CORS）。
+- 前端入口位于设置分组「中转站」（`/settings/relay`，仅管理员可见，`RelaySettingsPanel`），提供启停开关、实时转发统计、外网地址与中转密钥一键复制、内网目标地址/密钥/超时配置、测试连通（拉取模型列表）与测试对话接口以及外网 `curl` 示例。
+- 管理接口（均仅管理员可用）：
+  - `GET /api/llm-relay`：返回当前配置与运行统计（`active_requests`、`total_requests`、`failed_requests`、`auth_failures`、`last_request_at`、`last_error`）。
+  - `PUT /api/llm-relay`：校验并持久化配置（`enabled`、`upstream_base_url`、`upstream_api_key`、`relay_api_key`、`public_base_url`、`timeout_seconds`），立即生效。
+  - `POST /api/llm-relay/rotate-key`：重新生成中转 API Key 并立即生效。
+  - `POST /api/llm-relay/test`：测试内网 LLM API 接口，支持 `mode: "models"`（拉取 `/v1/models` 并返回耗时与模型列表）与 `mode: "chat"`（发送简短测试消息验证 `/v1/chat/completions` 并返回回复正文与耗时）。
+
