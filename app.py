@@ -1502,6 +1502,20 @@ async def relay_llm_request(request: Request, path: str = ""):
     return await llm_relay.relay_service.forward(request, path)
 
 
+@app.get("/relay-webui", include_in_schema=False)
+async def relay_webui_root(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站 WebUI 仅对管理员开放")
+    return RedirectResponse(url="/relay-webui/", status_code=307)
+
+
+@app.api_route("/relay-webui/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"], include_in_schema=False)
+async def relay_webui_proxy(request: Request, path: str = ""):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站 WebUI 仅对管理员开放")
+    return await llm_relay.relay_service.forward_webui(request, path)
+
+
 # ---------- 在线广播通知 ----------
 
 _notification_connections: set[WebSocket] = set()

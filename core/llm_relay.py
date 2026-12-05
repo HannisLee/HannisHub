@@ -145,6 +145,14 @@ def build_upstream_url(upstream_base_url: str, path: str, query: str = "") -> st
     return target
 
 
+def webui_upstream_root(upstream_base_url: str) -> str:
+    """从内网 LLM API 地址推导服务根地址（去掉末尾 /v1，供代理 llama.cpp WebUI）。"""
+    base = upstream_base_url.strip().rstrip("/")
+    if base.endswith("/v1"):
+        return base[:-3].rstrip("/")
+    return base
+
+
 def extract_client_api_key(headers: Any) -> tuple[str, str]:
     """从请求头中提取客户端传入的 API Key 及其来源头名称。"""
     auth_header = headers.get("authorization") or ""
@@ -338,6 +346,81 @@ class LlmRelayService:
             finally:
                 await upstream_resp.aclose()
                 self.active_requests = max(0, self.active_requests - 1)
+
+        return StreamingResponse(
+            _stream_body(),
+            status_code=upstream_resp.status_code,
+            headers=response_headers,
+            media_type=content_type or None,
+        )
+
+    async def forward_webui(self, request: Request, path: str) -> Response:
+        """代理管理员访问内网 llama.cpp 自带的 WebUI（含其静态资源与流式对话接口）。"""
+        cfg = self.load_config()
+        if not cfg["upstream_base_url"]:
+            return JSONResponse({"detail": "请先在中转站配置内网 LLM API 地址"}, status_code=503)
+
+        root = webui_upstream_root(cfg["upstream_base_url"])
+        clean_path = path.lstrip("/")
+        target_url = f"{root}/{clean_path}" if clean_path else f"{root}/"
+        if request.url.query:
+            target_url = f"{target_url}?{request.url.query}"
+
+        forward_headers: list[tuple[str, str]] = []
+        has_auth = False
+        for key, value in request.headers.raw:
+            lower = key.decode("latin-1").lower()
+            if lower in _HOP_BY_HOP_HEADERS:
+                continue
+            if lower == "authorization":
+                has_auth = True
+            forward_headers.append((key.decode("latin-1"), value.decode("latin-1")))
+        forward_headers.append(("Accept-Encoding", "identity"))
+
+        upstream_key = cfg.get("upstream_api_key") or ""
+        if upstream_key and not has_auth:
+            forward_headers.append(("Authorization", f"Bearer {upstream_key}"))
+
+        body = await request.body()
+        client = self._get_client()
+        timeout = httpx.Timeout(float(cfg["timeout_seconds"]), connect=10.0)
+        upstream_req = client.build_request(
+            method=request.method,
+            url=target_url,
+            headers=forward_headers,
+            content=body if body else None,
+            timeout=timeout,
+        )
+
+        try:
+            upstream_resp = await client.send(upstream_req, stream=True)
+        except httpx.TimeoutException as exc:
+            return JSONResponse({"detail": f"内网 WebUI 响应超时：{exc}"}, status_code=504)
+        except httpx.RequestError as exc:
+            return JSONResponse({"detail": f"无法连接内网 llama.cpp WebUI：{exc}"}, status_code=502)
+
+        response_headers: dict[str, str] = {}
+        for key, value in upstream_resp.headers.items():
+            lower = key.lower()
+            if lower in _RESPONSE_SKIP_HEADERS or lower == "x-frame-options":
+                continue
+            if lower == "location" and value.startswith("/"):
+                response_headers[key] = f"/relay-webui{value}"
+                continue
+            response_headers[key] = value
+
+        content_type = upstream_resp.headers.get("content-type", "")
+        if "text/event-stream" in content_type.lower():
+            response_headers["Cache-Control"] = "no-cache"
+            response_headers["X-Accel-Buffering"] = "no"
+
+        async def _stream_body() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in upstream_resp.aiter_raw():
+                    if chunk:
+                        yield chunk
+            finally:
+                await upstream_resp.aclose()
 
         return StreamingResponse(
             _stream_body(),

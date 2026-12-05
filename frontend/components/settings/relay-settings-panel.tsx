@@ -64,6 +64,8 @@ export function RelaySettingsPanel() {
   const [testModel, setTestModel] = useState("");
   const [testMessage, setTestMessage] = useState("请简短回复 OK");
   const [browserOrigin, setBrowserOrigin] = useState("");
+  const [showEmbeddedWebui, setShowEmbeddedWebui] = useState(false);
+  const [webuiFrameKey, setWebuiFrameKey] = useState(0);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -213,6 +215,9 @@ export function RelaySettingsPanel() {
   const cfg = status?.config;
   const effectiveOrigin = (cfg?.public_base_url || browserOrigin || "https://<你的域名>").replace(/\/+$/, "");
   const externalBaseUrl = `${effectiveOrigin}/relay/v1`;
+  const webuiExternalUrl = `${effectiveOrigin}/relay-webui/`;
+  const webuiUpstreamTarget = (cfg?.upstream_base_url || "").replace(/\/+$/, "").replace(/\/v1$/, "");
+  const hasSavedUpstream = Boolean(cfg?.upstream_base_url);
   const curlModelsCmd = cfg
     ? `curl "${externalBaseUrl}/models" \\\n  -H "Authorization: Bearer ${cfg.relay_api_key}"`
     : "";
@@ -332,6 +337,94 @@ export function RelaySettingsPanel() {
                 </div>
               </div>
             </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="llama.cpp WebUI"
+              description={hasSavedUpstream
+                ? `通过本站反向代理直接访问内网 llama.cpp 自带的网页对话界面（目标：${webuiUpstreamTarget}），受管理员登录态保护。`
+                : "请先在下方填写并保存内网 LLM API 地址，即可直接通过本站打开 llama.cpp WebUI。"}
+              actions={
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {hasSavedUpstream ? (
+                    <a
+                      href="/relay-webui/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="button button-primary button-sm"
+                      style={{ textDecoration: "none" }}
+                    >
+                      新标签页打开
+                    </a>
+                  ) : (
+                    <Button type="button" variant="primary" size="sm" disabled>
+                      新标签页打开
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!hasSavedUpstream}
+                    onClick={() => setShowEmbeddedWebui(v => !v)}
+                  >
+                    {showEmbeddedWebui ? "收起内嵌" : "内嵌打开"}
+                  </Button>
+                  {showEmbeddedWebui ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setWebuiFrameKey(k => k + 1)}
+                    >
+                      刷新
+                    </Button>
+                  ) : null}
+                </div>
+              }
+            />
+
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                padding: 12,
+                borderRadius: 8,
+                background: "var(--surface-2, rgba(255,255,255,0.03))",
+                border: "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div className="field-hint">WebUI 访问地址（登录管理员后外网可直接访问）</div>
+                <code style={{ fontSize: 13, wordBreak: "break-all" }}>{webuiExternalUrl}</code>
+              </div>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void copyField("WebUI 地址", webuiExternalUrl)}>
+                复制链接
+              </Button>
+            </div>
+
+            {showEmbeddedWebui && hasSavedUpstream ? (
+              <div
+                style={{
+                  marginTop: 12,
+                  borderRadius: 8,
+                  overflow: "hidden",
+                  border: "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                  background: "var(--surface-1, #141414)",
+                }}
+              >
+                <iframe
+                  key={webuiFrameKey}
+                  src="/relay-webui/"
+                  title="llama.cpp WebUI"
+                  style={{ width: "100%", height: "72vh", minHeight: 520, border: 0, display: "block" }}
+                />
+              </div>
+            ) : null}
           </Card>
 
           <Card>

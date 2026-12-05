@@ -1143,4 +1143,5 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `PUT /api/llm-relay`：校验并持久化配置（`enabled`、`upstream_base_url`、`upstream_api_key`、`relay_api_key`、`public_base_url`、`timeout_seconds`），立即生效。
   - `POST /api/llm-relay/rotate-key`：重新生成中转 API Key 并立即生效。
   - `POST /api/llm-relay/test`：测试内网 LLM API 接口，支持 `mode: "models"`（拉取 `/v1/models` 并返回耗时与模型列表）与 `mode: "chat"`（发送简短测试消息验证 `/v1/chat/completions` 并返回回复正文与耗时）。
+- 内网 llama.cpp WebUI 代理：`/relay-webui`（307 跳转至 `/relay-webui/`）与 `/relay-webui/{path:path}` 仅管理员登录会话可访问，自动剥离 `upstream_base_url` 末尾的 `/v1` 并将静态资源与 SSE 对话请求透传至内网 llama.cpp 根地址（按需自动注入内网 `upstream_api_key`，移除 `X-Frame-Options` 以支持中转站页内嵌 iframe 预览或新标签页打开）。
 

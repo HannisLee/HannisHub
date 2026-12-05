@@ -1784,3 +1784,8 @@
 - 新增管理与测试接口：`GET / PUT /api/llm-relay`、`POST /api/llm-relay/rotate-key` 与 `POST /api/llm-relay/test`（支持连通性测试 / 拉取模型列表以及对话补全测试，返回状态码、耗时、模型列表与回复正文）。
 - 前端新增 `frontend/app/settings/relay/page.tsx` 与 `frontend/components/settings/relay-settings-panel.tsx`，侧栏设置分组加入「中转站」入口，提供外网 Base URL、中转密钥与 `curl` 测试命令一键复制。
 - 新增 `tests/test_llm_relay.py` 单元测试，完成前端构建并同步更新 `spec.md`。
+
+### v0.3.61 — 2026-12-05
+- 中转站新增内网 `llama.cpp` 自带 WebUI 代理入口：后端新增 `/relay-webui`（自动跳转至 `/relay-webui/`）与 `/relay-webui/{path:path}`，仅管理员登录态可访问，自动剥离内网地址末尾的 `/v1` 并透传网页资源与 SSE 流式对话，配置了内网 API Key 时自动注入鉴权头。
+- 中转站设置页（`/settings/relay`）新增「llama.cpp WebUI」卡片，支持新标签页打开、页内折叠 iframe 内嵌预览、刷新及一键复制访问链接。
+- 补充 WebUI 代理单元测试（`tests/test_llm_relay.py`），完成前端构建并同步更新 `spec.md`。

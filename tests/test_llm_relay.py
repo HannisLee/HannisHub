@@ -23,6 +23,15 @@ class _MockUpstreamHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         _MockUpstreamHandler.last_headers = {k.lower(): v for k, v in self.headers.items()}
+        if self.path == "/":
+            body = b"<!doctype html><html><body>llama.cpp webui</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/v1/models":
             body = json.dumps({"data": [{"id": "qwen3-32b"}, {"id": "deepseek-r1"}]}).encode("utf-8")
             self.send_response(200)
@@ -103,6 +112,14 @@ class LlmRelayUnitTest(unittest.TestCase):
         self.assertEqual(
             llm_relay.build_upstream_url("http://127.0.0.1:8000/v1/", "chat/completions", "a=1"),
             "http://127.0.0.1:8000/v1/chat/completions?a=1",
+        )
+        self.assertEqual(
+            llm_relay.webui_upstream_root("http://127.0.0.1:8083/v1/"),
+            "http://127.0.0.1:8083",
+        )
+        self.assertEqual(
+            llm_relay.webui_upstream_root("http://127.0.0.1:8083"),
+            "http://127.0.0.1:8083",
         )
 
     def test_extract_client_api_key(self):
@@ -256,6 +273,46 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         self.assertTrue(chat_payload["ok"])
         self.assertEqual(chat_payload["model"], "qwen3-32b")
         self.assertEqual(chat_payload["reply"], "OK from mock")
+
+    def test_relay_webui_proxy_admin_only(self):
+        auth.configure_admin("lihan", "password12345")
+        llm_relay.relay_service.apply_config({
+            "enabled": False,
+            "upstream_base_url": self._upstream_url,
+            "upstream_api_key": "llama-secret",
+        })
+        client = TestClient(hub_app.app, base_url="http://testserver")
+        headers = {"Origin": "http://testserver"}
+
+        # 未登录无法访问 /relay-webui/
+        self.assertEqual(client.get("/relay-webui/", follow_redirects=False).status_code, 401)
+
+        # 管理员登录
+        self.assertEqual(
+            client.post("/api/auth/login", json={"username": "lihan", "password": "password12345"}, headers=headers).status_code,
+            200,
+        )
+
+        # /relay-webui 重定向到 /relay-webui/
+        redir = client.get("/relay-webui", follow_redirects=False)
+        self.assertEqual(redir.status_code, 307)
+        self.assertEqual(redir.headers.get("location"), "/relay-webui/")
+
+        # /relay-webui/ 正确转发到上游根路径（自动剥离 /v1），移除 X-Frame-Options 并注入内网密钥
+        page = client.get("/relay-webui/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("llama.cpp webui", page.text)
+        self.assertNotIn("x-frame-options", {k.lower() for k in page.headers.keys()})
+        self.assertEqual(_MockUpstreamHandler.last_headers.get("authorization"), "Bearer llama-secret")
+
+        # WebUI 内发起流式对话也能正常透传
+        stream = client.post(
+            "/relay-webui/v1/chat/completions",
+            headers=headers,
+            json={"model": "qwen3-32b", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(stream.status_code, 200)
+        self.assertIn("data: [DONE]", stream.text)
 
 
 if __name__ == "__main__":
