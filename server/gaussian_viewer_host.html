@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>GaussianViewer</title>
+  <!-- 与插件 getHtmlForWebview 一致：base 指向 SuperSplat 目录，样式先于脚本加载 -->
+  <base href="/gaussian-viewer/media/supersplat/">
+  <link href="./index.css" rel="stylesheet">
+  <style>
+    #hannishub-gv-status {
+      position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+      z-index: 2147483647; max-width: min(560px, calc(100vw - 32px));
+      padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,.16);
+      background: rgba(30,30,30,.92); color: #e8e6e3;
+      font: 13px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      display: none;
+    }
+    #hannishub-gv-status.is-error { border-color: #b4534a; color: #f3c9c4; }
+  </style>
+  <script>
+  /*
+   * HannisHub 宿主垫片：模拟 VS Code webview 的 acquireVsCodeApi，
+   * 把插件发往扩展宿主的消息在浏览器内处理，或转发给 HannisHub 父页面。
+   * 查询参数：src（同源受限资源接口地址）、name（文件名，用于识别格式）、size（字节数）。
+   */
+  (function () {
+    'use strict';
+    var params = new URLSearchParams(location.search);
+    var rawSrc = params.get('src') || '';
+    var fileName = params.get('name') || 'scene.ply';
+    var fileSize = Number(params.get('size')) || 0;
+    var src = '';
+    try {
+      var url = new URL(rawSrc, location.origin);
+      // 只允许加载本站文件管理接口的资源，防止被拼接成任意地址。
+      if (url.origin === location.origin && url.pathname.indexOf('/api/file-manager/') === 0) src = url.href;
+    } catch (error) { src = ''; }
+
+    // 插件按 meta 读取初始设置，绝对 http 地址走 SuperSplat 原生的 URL 导入（direct-url）。
+    var settings = {
+      fileToLoad: src,
+      fileName: fileName,
+      backgroundColor: '#121212',
+      enableEditing: true,
+      showGrid: true,
+      showAxes: true,
+      optimizedLoading: true,
+      fileSizeMB: fileSize / (1024 * 1024),
+      useStreaming: false,
+      directImport: true,
+      directImportFallback: true
+    };
+    var meta = document.createElement('meta');
+    meta.id = 'vscode-supersplat-data';
+    meta.setAttribute('data-settings', JSON.stringify(settings));
+    document.head.appendChild(meta);
+    window.originalFileName = fileName;
+
+    // 插件会拦截 document.createElement('a') 的下载点击，这里提前保留一个未被拦截的链接。
+    var downloadLink = document.createElement('a');
+    downloadLink.style.display = 'none';
+
+    function statusBox() {
+      var box = document.getElementById('hannishub-gv-status');
+      if (!box && document.body) {
+        box = document.createElement('div');
+        box.id = 'hannishub-gv-status';
+        document.body.appendChild(box);
+      }
+      return box;
+    }
+    var statusTimer = 0;
+    function showStatus(text, isError) {
+      var box = statusBox();
+      if (!box) return;
+      box.textContent = text;
+      box.className = isError ? 'is-error' : '';
+      box.style.display = 'block';
+      clearTimeout(statusTimer);
+      if (!isError) statusTimer = setTimeout(function () { box.style.display = 'none'; }, 3000);
+    }
+
+    function toParent(message) {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ source: 'hannishub-gaussian-viewer', message: message }, location.origin);
+      }
+    }
+    function toViewer(message) {
+      window.postMessage(message, location.origin);
+    }
+
+    function downloadBlob(blob, name) {
+      var href = URL.createObjectURL(blob);
+      downloadLink.href = href;
+      downloadLink.download = name || 'scene.ply';
+      if (!downloadLink.parentNode && document.body) document.body.appendChild(downloadLink);
+      HTMLAnchorElement.prototype.click.call(downloadLink);
+      setTimeout(function () { URL.revokeObjectURL(href); }, 60000);
+    }
+
+    // 叠加层（点云 / 网格 / COLMAP）：VS Code 用系统对话框选文件，这里改为浏览器本地选择。
+    var MAX_OVERLAY_BYTES = 300 * 1024 * 1024;
+    function pickFiles(options) {
+      return new Promise(function (resolve) {
+        var input = document.createElement('input');
+        input.type = 'file';
+        if (options.accept) input.accept = options.accept;
+        if (options.directory) { input.webkitdirectory = true; input.multiple = true; }
+        var settled = false;
+        input.addEventListener('change', function () { settled = true; resolve(Array.prototype.slice.call(input.files || [])); });
+        input.addEventListener('cancel', function () { if (!settled) resolve([]); });
+        input.click();
+      });
+    }
+    function readBytes(file) {
+      if (file.size > MAX_OVERLAY_BYTES) throw new Error(file.name + ' 超过 300MB 叠加层上限');
+      return file.arrayBuffer().then(function (buffer) { return new Uint8Array(buffer); });
+    }
+    function relPath(file) { return file.webkitRelativePath || file.name; }
+    function pickColmapModel(files) {
+      // 按目录分组，找同时含 cameras / images / points3D（同一格式）的目录，优先 sparse/0。
+      var groups = {};
+      files.forEach(function (file) {
+        var path = relPath(file);
+        var dir = path.slice(0, path.lastIndexOf('/') + 1);
+        var match = file.name.match(/^(cameras|images|points3D)\.(bin|txt)$/);
+        if (!match) return;
+        var key = dir + '|' + match[2];
+        (groups[key] = groups[key] || { dir: dir, format: match[2], parts: {} }).parts[match[1]] = file;
+      });
+      var models = Object.keys(groups).map(function (key) { return groups[key]; })
+        .filter(function (group) { return group.parts.cameras && group.parts.images && group.parts.points3D; });
+      models.sort(function (a, b) {
+        var score = function (g) { return (/sparse\/0\/$/.test(g.dir) ? 0 : /sparse\/$/.test(g.dir) ? 1 : 2) * 10 + (g.format === 'bin' ? 0 : 1); };
+        return score(a) - score(b) || a.dir.length - b.dir.length;
+      });
+      return models[0] || null;
+    }
+    function handleOverlayOpen(message) {
+      var kind = message.kind === 'mesh' ? 'mesh' : (message.kind === 'colmap' ? 'colmap' : 'points');
+      var reply = function (payload) {
+        var base = { type: 'overlay/file', requestId: message.requestId };
+        for (var key in payload) base[key] = payload[key];
+        toViewer(base);
+      };
+      var picking = kind === 'colmap'
+        ? pickFiles({ directory: true })
+        : pickFiles({ accept: kind === 'mesh' ? '.obj' : '.ply,.bin,.xyz,.txt,.csv' });
+      picking.then(function (files) {
+        if (!files.length) { reply({ success: false, cancelled: true }); return null; }
+        if (kind !== 'colmap') {
+          var file = files[0];
+          return readBytes(file).then(function (bytes) {
+            reply({ success: true, kind: kind, filename: file.name, byteLength: file.size, bytes: bytes });
+          });
+        }
+        var model = pickColmapModel(files);
+        if (!model) throw new Error('未找到 COLMAP 稀疏模型，需要 cameras / images / points3D 的 .bin 或 .txt');
+        var stems = ['cameras', 'images', 'points3D'];
+        return Promise.all(stems.map(function (stem) { return readBytes(model.parts[stem]); })).then(function (list) {
+          var out = {};
+          stems.forEach(function (stem, index) {
+            out[stem] = { name: stem + '.' + model.format, byteLength: model.parts[stem].size, bytes: list[index] };
+          });
+          var dirName = model.dir.replace(/\/$/, '').split('/').pop() || 'sparse';
+          reply({ success: true, kind: 'colmap', filename: dirName, format: model.format, files: out });
+        });
+      }).catch(function (error) {
+        reply({ success: false, error: error.message || String(error) });
+        showStatus('叠加层加载失败：' + (error.message || error), true);
+      });
+    }
+
+    // 编辑后保存 / 导出：插件分块发送，这里拼成 Blob 交给浏览器下载。
+    var saves = {};
+    function handleSave(message) {
+      if (message.type === 'save/start') {
+        saves[message.requestId] = { filename: message.filename, mimeType: message.mimeType, chunks: [] };
+      } else if (message.type === 'save/chunk') {
+        var job = saves[message.requestId];
+        if (job) job.chunks[message.index] = new Uint8Array(message.bytes);
+      } else if (message.type === 'save/commit') {
+        var done = saves[message.requestId];
+        delete saves[message.requestId];
+        if (!done) return;
+        var blob = new Blob(done.chunks, { type: done.mimeType || 'application/octet-stream' });
+        if (blob.size !== message.byteLength) { showStatus('保存失败：数据长度不一致', true); return; }
+        downloadBlob(blob, done.filename);
+        showStatus('已下载 ' + done.filename, false);
+      }
+    }
+
+    var api = {
+      postMessage: function (message) {
+        if (!message || !message.type) return;
+        switch (message.type) {
+          case 'ready':
+            toViewer({ type: 'fileInfo', fileName: fileName, fileSize: fileSize, fileSizeMB: fileSize / (1024 * 1024) });
+            break;
+          case 'requestStreamingFallback':
+          case 'requestDirectFile':
+          case 'importRemote':
+            // 直接 URL 导入失败时插件才会请求流式回退；网页端没有扩展宿主可以分块读取文件。
+            showStatus('文件载入失败：SuperSplat 无法解析该文件，或文件过大超出浏览器内存', true);
+            toParent({ type: 'error', message: 'load-failed' });
+            break;
+          case 'overlay/open':
+            handleOverlayOpen(message);
+            break;
+          case 'save/start':
+          case 'save/chunk':
+          case 'save/commit':
+            handleSave(message);
+            break;
+          case 'viewpoint/get/response':
+          case 'viewpoint/apply/response':
+            toParent(message);
+            break;
+          case 'error':
+            showStatus(message.message || '查看器出错', true);
+            toParent(message);
+            break;
+          default:
+            // perfLog、save、export、overlay/cancel 等无需宿主处理。
+            break;
+        }
+      },
+      getState: function () {
+        try { return JSON.parse(sessionStorage.getItem('hannishub_gv_state') || 'null'); } catch (error) { return null; }
+      },
+      setState: function (state) {
+        try { sessionStorage.setItem('hannishub_gv_state', JSON.stringify(state)); } catch (error) { /* 忽略 */ }
+        return state;
+      }
+    };
+    var acquired = false;
+    window.acquireVsCodeApi = function () {
+      if (acquired) return api;
+      acquired = true;
+      return api;
+    };
+
+    // 父页面只能发送视角与环绕相关指令，其余消息忽略。
+    window.addEventListener('message', function (event) {
+      if (event.source !== window.parent || event.origin !== location.origin) return;
+      var data = event.data;
+      if (!data || data.target !== 'hannishub-gaussian-viewer' || !data.message) return;
+      var allowed = { 'viewpoint/get': 1, 'viewpoint/apply': 1, 'camera/orbit/start': 1, 'camera/orbit/stop': 1 };
+      if (allowed[data.message.type]) toViewer(data.message);
+    });
+
+    if (!src) {
+      document.addEventListener('DOMContentLoaded', function () { showStatus('缺少可加载的文件地址', true); });
+    }
+  })();
+  </script>
+</head>
+<body>
+  <script src="../gpu-buffer-optimizer.js"></script>
+  <script src="../optimized-vscode-supersplat.js"></script>
+</body>
+</html>

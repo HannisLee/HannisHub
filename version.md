@@ -1770,3 +1770,10 @@
 - 中文排版：字体栈为标题与界面分别显式回退到汉字字体（思源 / 苹方 / 微软雅黑），正文行高 1.6 并启用 `line-break: strict`；去掉小字号负字距与大写宽字距标签；徽标字重最高 600。
 - 侧边栏导航行高 40 → 36px、字号 15 → 14px、条目间距 2px，分组间距 20px；汉堡菜单 ☰ 改为线性图标；图标集新增 `menu`、`folder`、`star`、`check`。
 - 文案：OCR 空状态标语「信息，跃然纸上」改为「识别结果」；钢琴「整首完成！」去掉感叹号（同步更新 `scripts/e2e/piano.test.cjs`）。
+
+### v0.3.59 — 2026-12-05
+- 文档查看支持 3D 高斯泼溅 PLY（含 `.splat` / `.gsplat`）：新增 git 子模块 `vendor/gaussian-viewer`（VS Code 插件 GaussianViewer.gaussian-viewer 的 MIT 源码仓库，内含 PlayCanvas SuperSplat），在阅读区内嵌原版插件前端，显示与交互与 VS Code 中一致。
+- 新增 `server/gaussian_viewer.py` 与宿主页 `server/gaussian_viewer_host.html`：`/gaussian-viewer/` 返回宿主页，`/gaussian-viewer/media/` 托管子仓库静态资源；宿主页模拟 `acquireVsCodeApi`，文件经本机 / 远端受限资源接口以 SuperSplat 原生 URL 导入，`src` 仅允许本站文件管理接口。
+- 插件依赖扩展宿主的功能改为网页实现：点云 / 网格 / COLMAP 叠加层改用浏览器本地选择文件，编辑后保存 / 导出改为浏览器下载。
+- 新增 `frontend/components/file-manager/gaussian-splat-preview.tsx`：操作栏提供「复制视角」「应用视角」（对应插件命令面板）、新标签页打开与全屏，父页面与 iframe 的消息校验来源与同源 origin。
+- 新增 `tests/test_gaussian_viewer.py`（鉴权、宿主页内容、静态资源路径限制）；同步更新 `spec.md`。

@@ -1,0 +1,3 @@
+[submodule "vendor/gaussian-viewer"]
+	path = vendor/gaussian-viewer
+	url = https://github.com/reagan99/GaussianViewer.git

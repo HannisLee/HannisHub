@@ -12,6 +12,7 @@ import type {
 } from "../../lib/types";
 import { Button, EmptyState, ErrorState, LoadingState } from "../ui/primitives";
 import { FileConnectionBar } from "./file-connection-bar";
+import { GaussianSplatPreview, SPLAT_EXTENSIONS } from "./gaussian-splat-preview";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
@@ -108,13 +109,14 @@ function readRemoteLocation(connectionId: string): RemoteDocumentLocation {
   return value;
 }
 
-function fileKind(path: string): "markdown" | "image" | "pdf" | "html" | "other" {
+function fileKind(path: string): "markdown" | "image" | "pdf" | "html" | "splat" | "other" {
   const name = path.split("/").pop() || "";
   const extension = name.includes(".") ? name.split(".").pop()?.toLowerCase() || "" : "";
   if (MARKDOWN_EXTENSIONS.has(extension)) return "markdown";
   if (IMAGE_EXTENSIONS.has(extension)) return "image";
   if (extension === "pdf") return "pdf";
   if (extension === "html" || extension === "htm") return "html";
+  if (SPLAT_EXTENSIONS.has(extension)) return "splat";
   return "other";
 }
 
@@ -595,7 +597,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
   useEffect(() => {
     onTitleChange?.(activeDocTitle);
   }, [activeDocTitle, onTitleChange]);
-  const framedPreview = selectedKind === "pdf" || selectedKind === "html";
+  const framedPreview = selectedKind === "pdf" || selectedKind === "html" || selectedKind === "splat";
   const currentTabRoot = isRemote ? 0 : rootIndex;
   const activeTabKey = selectedPath ? documentTabKey({ connectionId: activeConnectionId, rootIndex: currentTabRoot, path: selectedPath }) : "";
   const htmlPreviewKey = `${activeConnectionId}:${rootIndex}:${selectedPath}`;
@@ -1166,6 +1168,8 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
                   <img className="document-image-preview" src={resourceUrl(rootIndex, selectedPath, activeConnectionId)} alt={selectedEntry.name} onError={() => setPreviewError(true)} />
                   <Button variant="secondary" size="sm" type="button" onClick={() => setImageExpanded(true)}>全屏查看</Button>
                 </div>
+              ) : selectedKind === "splat" ? (
+                <GaussianSplatPreview resourceUrl={previewUrl} name={selectedEntry.name} size={selectedEntry.size} expanded={pdfExpanded} onToggleExpanded={() => setPdfExpanded(value => !value)} />
               ) : selectedKind === "html" && !previewUrl ? (
                 currentHtmlPreview?.error ? <ErrorState message={currentHtmlPreview.error} /> : <LoadingState label="正在打开 HTML 文档…" />
               ) : framedPreview ? (
@@ -1180,7 +1184,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
                     <iframe ref={htmlFrameRef} key={previewUrl} className="document-pdf-preview document-html-preview" title={`${selectedEntry.name} 预览`} src={previewUrl} sandbox="allow-scripts" allow="fullscreen" allowFullScreen referrerPolicy="no-referrer" onLoad={() => htmlFrameRef.current?.contentWindow?.focus()} />
                   ) : <iframe className="document-pdf-preview" title={`${selectedEntry.name} 预览`} src={`${previewUrl}#view=FitH&navpanes=0`} />}
                 </div>
-              ) : <EmptyState title="暂不支持预览此文件" detail="目前支持 Markdown、HTML、图片、SVG 和 PDF。" />}
+              ) : <EmptyState title="暂不支持预览此文件" detail="目前支持 Markdown、HTML、图片、SVG、PDF 和 3D 高斯 PLY。" />}
             </>
           ) : markdownDocument && markdownDocument.path === selectedPath ? (
             <>
@@ -1201,7 +1205,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
           ) : (
             <EmptyState
               title="选择文件开始查看"
-              detail="支持查看 Markdown、HTML、图片、SVG 和 PDF。"
+              detail="支持查看 Markdown、HTML、图片、SVG、PDF 和 3D 高斯 PLY。"
             />
           )}
         </main>

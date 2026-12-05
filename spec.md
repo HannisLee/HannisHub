@@ -60,6 +60,8 @@ HannisHub/
 │   ├── terminal_manager.py   # 网页终端组件：独立后台的常驻 PTY shell 会话、输出回放、多端镜像、命令组一键执行与空闲回收（读取根目录 settings.json）
 │   ├── terminal_commands.py  # 终端命令组：名称与命令序列按账号存 SQLite terminal_command_groups 表
 │   ├── point_cloud.py        # 旧版点云文件读取接口兼容层
+│   ├── gaussian_viewer.py    # 3DGS PLY 查看器：托管 vendor/gaussian-viewer 子仓库与宿主页面
+│   ├── gaussian_viewer_host.html # 查看器宿主页：模拟 acquireVsCodeApi，原样加载 GaussianViewer 插件
 │   ├── index.html            # Server 旧版 WebUI，迁移验证期保留
 │   ├── settings.json         # Server 子服务配置
 │   └── data/ssh/             # 项目生成的 SSH 私钥
@@ -69,6 +71,8 @@ HannisHub/
 │   ├── index.html            # 提示词旧版 WebUI，迁移验证期保留
 │   ├── settings.json         # 提示词归档数据（不入库 git）
 │   └── run.sh                # 独立启动脚本（默认 8084）
+├── vendor/
+│   └── gaussian-viewer/      # git 子模块：VS Code 插件 GaussianViewer.gaussian-viewer（MIT，github.com/reagan99/GaussianViewer），内含 PlayCanvas SuperSplat 构建产物
 ├── legacy/                   # Hub 旧版页面，迁移验证期保留
 │   ├── index.html            # Hub 旧版服务列表页
 │   └── login.html            # Hub 旧版登录页
@@ -336,6 +340,8 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 | DELETE | `/api/ocr/records/{record_id}` | 删除已结束的记录及其原始文件与结果；进行中返回 409 |
 | GET | `/api/file-manager/download?root=<index>&path=<relative_path>` | 下载受限目录内的普通文件或文件夹（以文件夹名.zip 打包，保留空目录，跳过内部软链接）；拒绝越界路径 |
 | GET | `/api/file-manager/resource?root=<index>&path=<relative_path>` | 内联返回受限目录内的原始资源及文件名，供文档、图片和附件预览 |
+| GET | `/gaussian-viewer/?src=<同源文件管理资源地址>&name=<文件名>&size=<字节数>` | 3DGS 查看器宿主页面（HTML），需登录，`X-Frame-Options: SAMEORIGIN`；`src` 在浏览器端校验，只接受本站 `/api/file-manager/` 下的地址；子仓库未检出时返回 503 |
+| GET | `/gaussian-viewer/media/<path>` | GaussianViewer 子仓库 `media/` 目录的静态资源（插件脚本与 SuperSplat 构建产物），StaticFiles 提供 ETag，限制在该目录内 |
 | GET | `/api/file-manager/preview/{root}/{path}` | 保留目录层级地内联返回本机受限目录中的 HTML 及相对资源；沿用登录鉴权，沙箱静态预览，禁用脚本、表单提交和嵌入对象 |
 | POST | `/api/file-manager/html-preview-ticket` | 管理员提交 `root`、`path`、`connection_id`（本机为 `local`），校验 HTML 存在后返回 `url` 和 `expires_at`；随机票据只读授权当前文档目录，4 小时过期，最多保留 512 个，账号删除或密码重置后失效 |
 | GET | `/api/file-manager/html-preview/{token}/{path}` | 凭有效目录票据读取 HTML 和配套静态资源；仅允许 GET、拒绝越界/隐藏路径和非静态文件。独立沙箱允许脚本但不给同源权限，不携带主站登录能力；响应包含 CORS 与禁止传递来源的策略，HTML 附加 Esc 消息桥和加载后的尺寸刷新 |
@@ -403,6 +409,7 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 - “文档查看”页复用相同的受限目录边界，支持本机开放目录及各服务器的目录浏览。宽屏下目录与阅读区左右排列，文件逐行显示；左侧列表支持拖动或键盘调整宽度、折叠和展开，宽度与折叠状态保存在浏览器本地。目录展示所有文件与文件夹，路径导航独立位于文件列表与阅读区上方，单行展示列表折叠按钮、路径和右侧复制按钮；可逐层导航并复制路径，用户主目录下的路径以 `~` 开头。阅读区使用单行标题及右对齐的大小、修改时间，支持 Markdown、HTML/HTM、图片（含 SVG）和 PDF，图片可全屏查看，通过按钮或鼠标滚轮缩放，并可按住鼠标左键拖移放大的图片，其他文件显示暂不支持预览的提示。PDF 预览适配可用宽高，默认按宽度显示并收起缩略图栏，提供全屏及新标签页打开；具体显示效果取决于浏览器，资源通过本机或远端受限资源接口读取。
 - HTML/HTM 在文档查看阅读区内交互预览，支持演示文稿自身的方向键、PageUp/PageDown、空格和点击翻页，以及脚本缩放、相对图片/样式/脚本加载、全屏与新标签页打开；刷新恢复上次所选文件。iframe 与响应 CSP 仅开启 `allow-scripts`，不授予 `allow-same-origin`；沙箱不能读取主站 DOM、存储或借用登录会话访问管理 API，配套资源通过短期目录票据读取，仅开放常见页面、脚本、样式、图片、字体和影音格式。全屏切换保留 iframe 和当前页并恢复键盘焦点，子页面按 Esc 经校验来源窗口的消息桥退出全屏。Hub 重启后旧票据失效，在文档查看中刷新或重新打开会自动获取新票据；旧的本机和远端 `/preview/` 静态接口继续兼容。
 - 文档查看页在浏览器本地存储中分别保存本机和每台服务器最后浏览的目录与所选文件，并记住当前服务器；切换服务器、刷新或重新打开页面时恢复对应位置。本机旧的位置记录继续兼容，浏览器禁用本地存储时仍可浏览。
+- 文档查看页支持 3D 高斯泼溅文件（`.ply` / `.splat` / `.gsplat`，与 VS Code 插件 GaussianViewer.gaussian-viewer 注册的格式一致）：阅读区内嵌同源 iframe 打开 `/gaussian-viewer/`，运行插件原版 `optimized-vscode-supersplat.js` 与 SuperSplat 编辑器，显示与交互（SuperSplat 菜单、场景管理器中的 GaussianViewer 面板、取色选择、电影环绕、点云 / 网格 / COLMAP 叠加层等）与插件一致。插件代码以 git 子模块固定在 `vendor/gaussian-viewer`（部署新机器需 `git submodule update --init`，升级时在子模块内拉取后提交新指针）。宿主页 `server/gaussian_viewer_host.html` 模拟 `acquireVsCodeApi`：文件通过本机或远端受限资源接口以 SuperSplat 原生 URL 导入（插件的 direct-url 模式，大文件受浏览器内存限制）；叠加层由 VS Code 对话框改为浏览器本地选择文件（COLMAP 选择目录，自动找含 cameras / images / points3D 的模型目录，优先 `sparse/0`，单文件 300MB 上限）；编辑后的保存 / 导出改为浏览器下载。阅读区操作栏提供插件命令面板中的「复制视角」（JSON 写入剪贴板，格式同插件）与「应用视角」（读剪贴板，失败时弹窗粘贴），以及新标签页打开与全屏。父页面与 iframe 通过 `postMessage` 通信并校验来源窗口与同源 origin，父页面只能下发视角读取 / 应用与环绕指令。
 - 文档查看页的 Markdown 通过本地打包的 KaTeX 渲染 LaTeX 公式：行内支持 `$…$` 与 `\(...\)`，独立公式支持 `$$…$$` 与 `\[…\]`，兼容多行、上下标、矩阵、对齐环境及标题、列表、引用、表格内公式。代码块和行内代码保留原文，`\$` 显示普通美元符号；无法解析的公式降级为原文。公式禁用可信 HTML 与危险链接扩展，长公式在阅读区内横向滚动，字体随前端构建托管，不依赖外部 CDN。
 - Markdown 文档也支持 HTML `<img>` 图片标签，仅提取 `src`、`alt`、`title`、`width` 和 `height`，支持大小写、多行属性、HTML 实体及百分比并排尺寸；通过本机或当前服务器的受限资源接口按文档所在目录解析相对路径。事件属性和任意 HTML 样式不执行，代码中的标签仍显示为原文。
 - 收藏路径按项目目录使用：点击收藏项会先调用 Git 拉取接口更新项目，再直接打开 `<项目目录>/LIHAN/DOC` 展示文档；页面打开时如果当前浏览位置属于某个收藏项目，也会自动拉取一次并刷新目录。收藏卡片提供“拉取最新修改”按钮与拉取状态，非 Git 目录会跳过拉取但仍返回 `LIHAN/DOC` 检查结果；在 `LIHAN/DOC` 内点击“收藏当前路径”时会自动收藏上级项目目录。后端只执行固定参数命令并设置 120 秒超时，不拼接用户输入，路径仍先经过受限目录校验。
