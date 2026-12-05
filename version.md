@@ -1808,3 +1808,4 @@
 - 活动计时覆盖 `/relay/*` 流式请求开始与结束、`/relay-webui/*` 访问及手动启动，且存在进行中请求时绝不误停；`settings.json` 的 `llm_relay.idle_stop_minutes` 支持在中转站页面自定义（0–1440 分钟，设为 0 关闭）。
 - 中转站「远端模型服务」卡片实时显示已空闲时长、预计自动释放倒计时及最近一次自动停机记录；补充单元测试（`tests/test_relay_remote.py`），完成前端构建并同步更新 `spec.md`。
 - 中转站新增「供应商模型路由」（复用「AI 能力」已配置供应商，如 DeepSeek、Mimo、GLM）：`GET /relay/v1/models` 自动聚合内网服务与已启用云端供应商的全部模型；`POST /relay/v1/*` 按请求体 `model`（或 `供应商名/模型名` 前缀）自动路由至对应供应商并注入其密钥，兼容 `/v1` 与 `/v4`（如智谱 GLM）路径去重，且调用云端供应商不刷新内网显卡空闲计时；中转站页面新增「供应商模型」开关卡片（不暴露原始密钥）并在「测试 API 接口」支持按供应商直接测试，补充 `tests/test_llm_relay.py` 单元测试并同步更新 `spec.md`。
+- 中转站新增 `/v1/responses` → `/chat/completions` 协议自动桥接（`core/responses_bridge.py`）：当 Codex 等客户端调用 `/relay/v1/responses` 而上游供应商（如智谱 GLM、DeepSeek、Mimo）不支持 `/responses` 返回 404/405 时，自动记忆并降级转换为 `/chat/completions`，支持流式 SSE / 非流式响应、思考过程（`reasoning_content`）与 `function_call` 工具调用转换，稳定输出 `response.completed`。

@@ -16,6 +16,11 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from core.auth import get_settings_section, update_settings_section
+from core.responses_bridge import (
+    chat_json_to_responses_json,
+    chat_sse_to_responses_sse,
+    responses_to_chat_request,
+)
 from model_manager import ai_settings as ai_settings_module
 
 SETTINGS_SECTION = "llm_relay"
@@ -292,6 +297,8 @@ class LlmRelayService:
         self.last_request_at: str | None = None
         self.last_activity_mono: float = time.monotonic()
         self.last_error: str | None = None
+        # 记录已知不支持 /responses 的上游 base_url，后续请求直接走 /chat/completions 桥接
+        self._no_responses_bases: set[str] = set()
 
     def touch_activity(self) -> None:
         """刷新最近活动时间（用于空闲自动停止远端模型计时）。"""
@@ -457,23 +464,26 @@ class LlmRelayService:
 
         body = await request.body()
         routed_provider: dict[str, Any] | None = None
+        parsed_body: dict[str, Any] | None = None
 
-        # 对 JSON 请求尝试按 body.model 匹配已启用的 AI 能力供应商
-        if body and enabled_providers:
+        # 解析 JSON 请求体，用于按 model 路由供应商及 /responses 协议桥接
+        if body:
             content_type_req = (request.headers.get("content-type") or "").lower()
             if "json" in content_type_req or body.lstrip().startswith(b"{"):
                 try:
-                    parsed_body = json.loads(body.decode("utf-8"))
+                    raw_parsed = json.loads(body.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
-                    parsed_body = None
-                if isinstance(parsed_body, dict) and isinstance(parsed_body.get("model"), str):
-                    requested_model = parsed_body["model"]
-                    matched, rewritten_model = resolve_provider_for_model(requested_model, enabled_providers)
-                    if matched is not None:
-                        routed_provider = matched
-                        if rewritten_model != requested_model:
-                            parsed_body["model"] = rewritten_model
-                            body = json.dumps(parsed_body, ensure_ascii=False).encode("utf-8")
+                    raw_parsed = None
+                if isinstance(raw_parsed, dict):
+                    parsed_body = raw_parsed
+                    if enabled_providers and isinstance(parsed_body.get("model"), str):
+                        requested_model = parsed_body["model"]
+                        matched, rewritten_model = resolve_provider_for_model(requested_model, enabled_providers)
+                        if matched is not None:
+                            routed_provider = matched
+                            if rewritten_model != requested_model:
+                                parsed_body["model"] = rewritten_model
+                                body = json.dumps(parsed_body, ensure_ascii=False).encode("utf-8")
 
         if routed_provider is not None:
             target_base = routed_provider["base_url"]
@@ -507,12 +517,29 @@ class LlmRelayService:
 
         client = self._get_client()
         timeout = httpx.Timeout(float(cfg["timeout_seconds"]), connect=10.0)
+        is_responses_req = (
+            request.method == "POST"
+            and clean_path in {"v1/responses", "responses"}
+            and isinstance(parsed_body, dict)
+        )
 
         self.active_requests += 1
         self.total_requests += 1
         self.last_request_at = datetime.now(timezone.utc).isoformat()
         if is_local_upstream:
             self.touch_activity()
+
+        # 若该上游已知不支持 /responses，直接走 /chat/completions 桥接，免去一次 404 往返
+        if is_responses_req and target_base in self._no_responses_bases:
+            return await self._forward_responses_via_chat(
+                client=client,
+                target_base=target_base,
+                query=request.url.query,
+                forward_headers=forward_headers,
+                resp_body=parsed_body,
+                timeout=timeout,
+                is_local_upstream=is_local_upstream,
+            )
 
         upstream_req = client.build_request(
             method=request.method,
@@ -534,6 +561,20 @@ class LlmRelayService:
             self.failed_requests += 1
             self.last_error = f"连接上游 API 失败：{exc}"
             return _openai_error(502, f"连接上游 LLM API 失败：{exc}", "bad_gateway")
+
+        # 若上游不支持 /responses（返回 404 / 405），自动记录并降级为 /chat/completions 协议转换
+        if is_responses_req and upstream_resp.status_code in {404, 405}:
+            await upstream_resp.aclose()
+            self._no_responses_bases.add(target_base)
+            return await self._forward_responses_via_chat(
+                client=client,
+                target_base=target_base,
+                query=request.url.query,
+                forward_headers=forward_headers,
+                resp_body=parsed_body,
+                timeout=timeout,
+                is_local_upstream=is_local_upstream,
+            )
 
         self.last_error = None
 
@@ -570,6 +611,106 @@ class LlmRelayService:
             headers=response_headers,
             media_type=content_type or None,
         )
+
+    async def _forward_responses_via_chat(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        target_base: str,
+        query: str,
+        forward_headers: list[tuple[str, str]],
+        resp_body: dict[str, Any],
+        timeout: httpx.Timeout,
+        is_local_upstream: bool,
+    ) -> Response:
+        """将 /responses 请求转换为 /chat/completions 发给上游，再把响应转回 Responses API 格式。"""
+        chat_body = responses_to_chat_request(resp_body)
+        chat_bytes = json.dumps(chat_body, ensure_ascii=False).encode("utf-8")
+        chat_url = build_upstream_url(target_base, "v1/chat/completions", query)
+
+        # 确保 Content-Type 为 application/json
+        chat_headers = [(k, v) for k, v in forward_headers if k.lower() != "content-type"]
+        chat_headers.append(("Content-Type", "application/json"))
+
+        upstream_req = client.build_request(
+            method="POST",
+            url=chat_url,
+            headers=chat_headers,
+            content=chat_bytes,
+            timeout=timeout,
+        )
+
+        try:
+            upstream_resp = await client.send(upstream_req, stream=True)
+        except httpx.TimeoutException as exc:
+            self.active_requests = max(0, self.active_requests - 1)
+            self.failed_requests += 1
+            self.last_error = f"上游 API 响应超时：{exc}"
+            return _openai_error(504, "上游 LLM API 响应超时", "gateway_timeout")
+        except httpx.RequestError as exc:
+            self.active_requests = max(0, self.active_requests - 1)
+            self.failed_requests += 1
+            self.last_error = f"连接上游 API 失败：{exc}"
+            return _openai_error(502, f"连接上游 LLM API 失败：{exc}", "bad_gateway")
+
+        # 上游返回错误状态码时原样透传错误体
+        if upstream_resp.status_code >= 400:
+            err_bytes = await upstream_resp.aread()
+            err_ct = upstream_resp.headers.get("content-type", "application/json")
+            status_code = upstream_resp.status_code
+            await upstream_resp.aclose()
+            self.active_requests = max(0, self.active_requests - 1)
+            return Response(
+                content=err_bytes,
+                status_code=status_code,
+                media_type=err_ct,
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+
+        self.last_error = None
+        fallback_model = str(chat_body.get("model") or "")
+        upstream_ct = (upstream_resp.headers.get("content-type") or "").lower()
+
+        if chat_body.get("stream") and "text/event-stream" in upstream_ct:
+            async def _bridge_stream() -> AsyncIterator[bytes]:
+                try:
+                    async for chunk in chat_sse_to_responses_sse(
+                        upstream_resp.aiter_lines(),
+                        fallback_model=fallback_model,
+                    ):
+                        yield chunk
+                except httpx.HTTPError as exc:
+                    self.failed_requests += 1
+                    self.last_error = f"流式桥接上游响应中断：{exc}"
+                finally:
+                    await upstream_resp.aclose()
+                    self.active_requests = max(0, self.active_requests - 1)
+                    if is_local_upstream:
+                        self.touch_activity()
+
+            return StreamingResponse(
+                _bridge_stream(),
+                status_code=200,
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "Access-Control-Allow-Origin": "*",
+                },
+            )
+
+        # 非流式响应转换
+        try:
+            raw = await upstream_resp.aread()
+            data = json.loads(raw.decode("utf-8"))
+            converted = chat_json_to_responses_json(data if isinstance(data, dict) else {}, fallback_model=fallback_model)
+        finally:
+            await upstream_resp.aclose()
+            self.active_requests = max(0, self.active_requests - 1)
+            if is_local_upstream:
+                self.touch_activity()
+
+        return JSONResponse(converted, status_code=200, headers={"Access-Control-Allow-Origin": "*"})
 
     async def forward_webui(self, request: Request, path: str) -> Response:
         """代理管理员访问内网 llama.cpp 自带的 WebUI（含其静态资源与流式对话接口）。"""
@@ -652,6 +793,106 @@ class LlmRelayService:
             headers=response_headers,
             media_type=content_type or None,
         )
+
+    async def _forward_responses_via_chat(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        target_base: str,
+        query: str,
+        forward_headers: list[tuple[str, str]],
+        resp_body: dict[str, Any],
+        timeout: httpx.Timeout,
+        is_local_upstream: bool,
+    ) -> Response:
+        """将 /responses 请求转换为 /chat/completions 发给上游，再把响应转回 Responses API 格式。"""
+        chat_body = responses_to_chat_request(resp_body)
+        chat_bytes = json.dumps(chat_body, ensure_ascii=False).encode("utf-8")
+        chat_url = build_upstream_url(target_base, "v1/chat/completions", query)
+
+        # 确保 Content-Type 为 application/json
+        chat_headers = [(k, v) for k, v in forward_headers if k.lower() != "content-type"]
+        chat_headers.append(("Content-Type", "application/json"))
+
+        upstream_req = client.build_request(
+            method="POST",
+            url=chat_url,
+            headers=chat_headers,
+            content=chat_bytes,
+            timeout=timeout,
+        )
+
+        try:
+            upstream_resp = await client.send(upstream_req, stream=True)
+        except httpx.TimeoutException as exc:
+            self.active_requests = max(0, self.active_requests - 1)
+            self.failed_requests += 1
+            self.last_error = f"上游 API 响应超时：{exc}"
+            return _openai_error(504, "上游 LLM API 响应超时", "gateway_timeout")
+        except httpx.RequestError as exc:
+            self.active_requests = max(0, self.active_requests - 1)
+            self.failed_requests += 1
+            self.last_error = f"连接上游 API 失败：{exc}"
+            return _openai_error(502, f"连接上游 LLM API 失败：{exc}", "bad_gateway")
+
+        # 上游返回错误状态码时原样透传错误体
+        if upstream_resp.status_code >= 400:
+            err_bytes = await upstream_resp.aread()
+            err_ct = upstream_resp.headers.get("content-type", "application/json")
+            status_code = upstream_resp.status_code
+            await upstream_resp.aclose()
+            self.active_requests = max(0, self.active_requests - 1)
+            return Response(
+                content=err_bytes,
+                status_code=status_code,
+                media_type=err_ct,
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
+
+        self.last_error = None
+        fallback_model = str(chat_body.get("model") or "")
+        upstream_ct = (upstream_resp.headers.get("content-type") or "").lower()
+
+        if chat_body.get("stream") and "text/event-stream" in upstream_ct:
+            async def _bridge_stream() -> AsyncIterator[bytes]:
+                try:
+                    async for chunk in chat_sse_to_responses_sse(
+                        upstream_resp.aiter_lines(),
+                        fallback_model=fallback_model,
+                    ):
+                        yield chunk
+                except httpx.HTTPError as exc:
+                    self.failed_requests += 1
+                    self.last_error = f"流式桥接上游响应中断：{exc}"
+                finally:
+                    await upstream_resp.aclose()
+                    self.active_requests = max(0, self.active_requests - 1)
+                    if is_local_upstream:
+                        self.touch_activity()
+
+            return StreamingResponse(
+                _bridge_stream(),
+                status_code=200,
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "Access-Control-Allow-Origin": "*",
+                },
+            )
+
+        # 非流式响应转换
+        try:
+            raw = await upstream_resp.aread()
+            data = json.loads(raw.decode("utf-8"))
+            converted = chat_json_to_responses_json(data if isinstance(data, dict) else {}, fallback_model=fallback_model)
+        finally:
+            await upstream_resp.aclose()
+            self.active_requests = max(0, self.active_requests - 1)
+            if is_local_upstream:
+                self.touch_activity()
+
+        return JSONResponse(converted, status_code=200, headers={"Access-Control-Allow-Origin": "*"})
 
     async def test_upstream(
         self,

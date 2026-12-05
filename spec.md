@@ -1151,4 +1151,5 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `GET /api/llm-relay/remote/logs`：仅管理员可用，读取远端 `/home/han.li/run/llama-server.log` 末尾日志。
   - **空闲自动停机**：`settings.json` 的 `llm_relay.idle_stop_minutes` 默认 `120` 分钟（可设 `0–1440`，`0` 表示关闭）；Hub 生命周期后台协程 `idle_stop_watchdog()` 每分钟检查中转站活动时间（`/relay/*` 转发开始与结束、`/relay-webui/*` 访问及手动启动均刷新活动时间，存在进行中请求时不计空闲），超时无请求且远端模型仍在运行时自动停止该进程释放显卡，并在状态接口返回空闲倒计时与最近一次自动停机记录。
 - **多供应商模型路由（复用「AI 能力」配置）**：中转站自动读取 `model_manager/ai_settings.py` 中已配置的供应商（如 DeepSeek、Mimo、GLM），通过 `llm_relay.enabled_provider_ids` 控制哪些供应商接入中转站（首次默认全部启用）。`GET /relay/v1/models` 自动聚合内网默认服务（若在线）与全部已启用供应商的模型列表；`POST /relay/v1/*` 按请求体 `model` 精确匹配或 `供应商名/模型名` 前缀路由到对应供应商（兼容 `/v1` 与智谱 `/v4` 等版本路径后缀，自动注入供应商密钥且不刷新内网显卡空闲计时），未命中时回落至内网默认 `llama.cpp`。`POST /api/llm-relay/test` 亦支持传 `provider_id` 直接测试指定供应商。
+- **`/v1/responses` → `/chat/completions` 协议自动桥接**（`core/responses_bridge.py`）：当外部客户端（如 Codex CLI）请求 `POST /relay/v1/responses` 且目标上游（如智谱 GLM、DeepSeek、Mimo）返回 `404` / `405` 时，自动缓存该上游地址并降级转换为 `/chat/completions` 请求，流式 SSE 与非流式 JSON 响应实时转回标准 OpenAI Responses API 事件（含 `reasoning` 思考过程、`output_text` 正文、`function_call` 工具调用与 `response.completed` 结束事件）。
 

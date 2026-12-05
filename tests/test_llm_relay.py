@@ -12,7 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import app as hub_app
-from core import auth, llm_relay
+from core import auth, llm_relay, responses_bridge
 from model_manager import ai_settings as ai_settings_module
 
 
@@ -174,6 +174,7 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         llm_relay.relay_service.auth_failures = 0
         llm_relay.relay_service.last_request_at = None
         llm_relay.relay_service.last_error = None
+        llm_relay.relay_service._no_responses_bases.clear()
 
         # 启动临时模拟内网 LLM 服务
         self._upstream = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
@@ -396,6 +397,65 @@ class LlmRelayIntegrationTest(unittest.TestCase):
             self.assertEqual(len(snap["providers"]), 1)
             self.assertTrue(snap["providers"][0]["has_api_key"])
             self.assertNotIn("api_key", snap["providers"][0])
+
+    def test_responses_api_bridge_fallback_stream_and_json(self):
+        # 1. 请求体转换（含 instructions、function_call、function_call_output 与 tools）
+        chat_req = responses_bridge.responses_to_chat_request({
+            "model": "glm-5.4",
+            "instructions": "Be concise.",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "check weather"}]},
+                {"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": '{"city":"Tokyo"}'},
+                {"type": "function_call_output", "call_id": "call_1", "output": "Sunny 20C"},
+            ],
+            "tools": [
+                {"type": "function", "name": "get_weather", "description": "Get weather", "parameters": {"type": "object"}},
+                {"type": "web_search"},
+            ],
+            "stream": True,
+        })
+        self.assertEqual(chat_req["messages"][0], {"role": "system", "content": "Be concise."})
+        self.assertEqual(chat_req["messages"][1], {"role": "user", "content": "check weather"})
+        self.assertEqual(chat_req["messages"][2]["role"], "assistant")
+        self.assertEqual(chat_req["messages"][2]["tool_calls"][0]["id"], "call_1")
+        self.assertEqual(chat_req["messages"][3], {"role": "tool", "tool_call_id": "call_1", "content": "Sunny 20C"})
+        self.assertEqual(len(chat_req["tools"]), 1)
+        self.assertEqual(chat_req["tools"][0]["function"]["name"], "get_weather")
+
+        # 2. 端到端自动降级：mock 上游对 /v1/responses 返回 404，中转站自动转 /v1/chat/completions
+        client = TestClient(hub_app.app, base_url="http://testserver")
+        llm_relay.relay_service.apply_config({
+            "enabled": True,
+            "upstream_base_url": self._upstream_url,
+            "upstream_api_key": "",
+            "relay_api_key": "sk-hub-bridge-key",
+            "enabled_provider_ids": [],
+        })
+
+        # 非流式 /relay/v1/responses
+        r_json = client.post(
+            "/relay/v1/responses",
+            headers={"Authorization": "Bearer sk-hub-bridge-key"},
+            json={"model": "glm-5.4", "input": "hello", "stream": False},
+        )
+        self.assertEqual(r_json.status_code, 200)
+        body = r_json.json()
+        self.assertEqual(body["object"], "response")
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["output"][0]["content"][0]["text"], "OK from mock")
+        self.assertIn(self._upstream_url, llm_relay.relay_service._no_responses_bases)
+
+        # 流式 /relay/v1/responses（直接命中缓存走桥接，返回标准 SSE 事件并含 response.completed）
+        r_sse = client.post(
+            "/relay/v1/responses",
+            headers={"Authorization": "Bearer sk-hub-bridge-key"},
+            json={"model": "glm-5.4", "input": "hello", "stream": True},
+        )
+        self.assertEqual(r_sse.status_code, 200)
+        self.assertIn("text/event-stream", r_sse.headers.get("content-type", ""))
+        self.assertIn("event: response.created", r_sse.text)
+        self.assertIn("event: response.output_text.delta", r_sse.text)
+        self.assertIn("event: response.completed", r_sse.text)
 
 
 if __name__ == "__main__":
