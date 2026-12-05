@@ -1802,3 +1802,8 @@
 
 ### v0.3.64 — 2026-12-05
 - 调整远端 `llama.cpp` 默认启动参数（`core/relay_remote.py`）：将共享 KV Cache 容量由 `-c 409600` 扩大至 `-c 819200`（800K），并启用 `-ctk q8_0 -ctv q8_0` KV Cache 量化，避免 `-np 2` 双槽位并发长上下文时触发 `Context size has been exceeded` 导致流式中断；同步更新 `tests/test_relay_remote.py` 并重启 `ISLAB-32` 实例验证。
+
+### v0.3.65 — 2026-12-05
+- 中转站新增「空闲自动停机」机制：默认中转站连续 **120 分钟（2 小时）**无请求后，由 Hub 后台巡检协程（`core/relay_remote.py: idle_stop_watchdog`）自动停止远端运行中的 `llama-server` 进程以释放显卡。
+- 活动计时覆盖 `/relay/*` 流式请求开始与结束、`/relay-webui/*` 访问及手动启动，且存在进行中请求时绝不误停；`settings.json` 的 `llm_relay.idle_stop_minutes` 支持在中转站页面自定义（0–1440 分钟，设为 0 关闭）。
+- 中转站「远端模型服务」卡片实时显示已空闲时长、预计自动释放倒计时及最近一次自动停机记录；补充单元测试（`tests/test_relay_remote.py`），完成前端构建并同步更新 `spec.md`。

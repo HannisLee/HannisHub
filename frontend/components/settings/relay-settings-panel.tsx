@@ -15,6 +15,7 @@ type RelayConfig = {
   relay_api_key: string;
   public_base_url: string;
   timeout_seconds: number;
+  idle_stop_minutes: number;
 };
 
 type RelayStatus = {
@@ -56,6 +57,7 @@ export function RelaySettingsPanel() {
   const [relayApiKey, setRelayApiKey] = useState("");
   const [publicBaseUrl, setPublicBaseUrl] = useState("");
   const [timeoutSeconds, setTimeoutSeconds] = useState("300");
+  const [idleStopMinutes, setIdleStopMinutes] = useState("120");
 
   // 测试状态
   const [testingMode, setTestingMode] = useState<"models" | "chat" | null>(null);
@@ -80,6 +82,7 @@ export function RelaySettingsPanel() {
     setRelayApiKey(cfg.relay_api_key || "");
     setPublicBaseUrl(cfg.public_base_url || "");
     setTimeoutSeconds(String(cfg.timeout_seconds || 300));
+    setIdleStopMinutes(String(cfg.idle_stop_minutes ?? 120));
   }, []);
 
   const refreshStatus = useCallback(async (syncInputs: boolean) => {
@@ -120,6 +123,7 @@ export function RelaySettingsPanel() {
           relay_api_key: relayApiKey.trim(),
           public_base_url: publicBaseUrl.trim(),
           timeout_seconds: Number(timeoutSeconds) || 300,
+          idle_stop_minutes: Number(idleStopMinutes),
         }),
       });
       setStatus(data);
@@ -138,6 +142,7 @@ export function RelaySettingsPanel() {
     setSaveError("");
     setNotice("");
     const parsedTimeout = Number(timeoutSeconds);
+    const parsedIdleMinutes = Number(idleStopMinutes);
     try {
       const data = await apiFetch<RelayStatus>(API_PATHS.llmRelay, {
         method: "PUT",
@@ -147,6 +152,7 @@ export function RelaySettingsPanel() {
           relay_api_key: relayApiKey.trim(),
           public_base_url: publicBaseUrl.trim(),
           timeout_seconds: Number.isFinite(parsedTimeout) ? parsedTimeout : 0,
+          idle_stop_minutes: Number.isFinite(parsedIdleMinutes) ? parsedIdleMinutes : -1,
         }),
       });
       setStatus(data);
@@ -488,6 +494,18 @@ export function RelaySettingsPanel() {
                     max={1800}
                     value={timeoutSeconds}
                     onChange={event => setTimeoutSeconds(event.target.value)}
+                    disabled={busy}
+                    required
+                  />
+                </Field>
+
+                <Field label="空闲自动停止远端模型（分钟）" hint="默认 120 分钟（2 小时）无请求后自动停机；填 0 表示关闭">
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={idleStopMinutes}
+                    onChange={event => setIdleStopMinutes(event.target.value)}
                     disabled={busy}
                     required
                   />

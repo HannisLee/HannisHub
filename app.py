@@ -140,6 +140,7 @@ async def lifespan(_: FastAPI):
     ocr_records.recover_interrupted()
     auto_start_task = asyncio.create_task(model_manager_app.auto_start_watchdog())
     browser_reaper = asyncio.create_task(desk_browser.browsers.reap())
+    relay_idle_watchdog = asyncio.create_task(relay_remote.idle_stop_watchdog())
     await http_proxy.proxy_service.start_if_enabled()
     try:
         yield
@@ -149,8 +150,11 @@ async def lifespan(_: FastAPI):
         remote_files.close_all()
         auto_start_task.cancel()
         browser_reaper.cancel()
+        relay_idle_watchdog.cancel()
         with suppress(asyncio.CancelledError):
             await browser_reaper
+        with suppress(asyncio.CancelledError):
+            await relay_idle_watchdog
         await prompt_service_app.audio_service.stop()
         await server_manager_app.stop_scheduler()
 
@@ -1443,6 +1447,7 @@ class LlmRelaySettingsPayload(BaseModel):
     relay_api_key: Optional[str] = None
     public_base_url: Optional[str] = None
     timeout_seconds: Optional[int] = None
+    idle_stop_minutes: Optional[int] = None
 
 
 class LlmRelayTestPayload(BaseModel):

@@ -19,6 +19,8 @@ SETTINGS_SECTION = "llm_relay"
 DEFAULT_TIMEOUT_SECONDS = 300
 MIN_TIMEOUT_SECONDS = 10
 MAX_TIMEOUT_SECONDS = 1800
+DEFAULT_IDLE_STOP_MINUTES = 120
+MAX_IDLE_STOP_MINUTES = 1440
 
 _HOP_BY_HOP_HEADERS = frozenset({
     "connection",
@@ -77,6 +79,7 @@ def _default_config() -> dict[str, Any]:
         "relay_api_key": generate_relay_api_key(),
         "public_base_url": "",
         "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
+        "idle_stop_minutes": DEFAULT_IDLE_STOP_MINUTES,
     }
 
 
@@ -120,6 +123,13 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
     if timeout_seconds < MIN_TIMEOUT_SECONDS or timeout_seconds > MAX_TIMEOUT_SECONDS:
         raise ValueError(f"请求超时时间需在 {MIN_TIMEOUT_SECONDS} 到 {MAX_TIMEOUT_SECONDS} 秒之间")
 
+    try:
+        idle_stop_minutes = int(raw.get("idle_stop_minutes", base.get("idle_stop_minutes", DEFAULT_IDLE_STOP_MINUTES)))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("空闲自动停止时间必须为整数") from exc
+    if idle_stop_minutes < 0 or idle_stop_minutes > MAX_IDLE_STOP_MINUTES:
+        raise ValueError(f"空闲自动停止时间需在 0 到 {MAX_IDLE_STOP_MINUTES} 分钟之间（0 表示关闭）")
+
     if enabled and not upstream_base_url:
         raise ValueError("启用中转站前请先填写内网 LLM API 地址")
 
@@ -130,6 +140,7 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
         "relay_api_key": relay_api_key,
         "public_base_url": public_base_url,
         "timeout_seconds": timeout_seconds,
+        "idle_stop_minutes": idle_stop_minutes,
     }
 
 
@@ -188,7 +199,18 @@ class LlmRelayService:
         self.failed_requests = 0
         self.auth_failures = 0
         self.last_request_at: str | None = None
+        self.last_activity_mono: float = time.monotonic()
         self.last_error: str | None = None
+
+    def touch_activity(self) -> None:
+        """刷新最近活动时间（用于空闲自动停止远端模型计时）。"""
+        self.last_activity_mono = time.monotonic()
+
+    def idle_seconds(self) -> float:
+        """返回自最近一次转发/WebUI/启动活动以来的空闲秒数；有活跃请求时恒为 0。"""
+        if self.active_requests > 0:
+            return 0.0
+        return max(0.0, time.monotonic() - self.last_activity_mono)
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -298,6 +320,7 @@ class LlmRelayService:
         self.active_requests += 1
         self.total_requests += 1
         self.last_request_at = datetime.now(timezone.utc).isoformat()
+        self.touch_activity()
 
         upstream_req = client.build_request(
             method=request.method,
@@ -346,6 +369,7 @@ class LlmRelayService:
             finally:
                 await upstream_resp.aclose()
                 self.active_requests = max(0, self.active_requests - 1)
+                self.touch_activity()
 
         return StreamingResponse(
             _stream_body(),
@@ -359,6 +383,7 @@ class LlmRelayService:
         cfg = self.load_config()
         if not cfg["upstream_base_url"]:
             return JSONResponse({"detail": "请先在中转站配置内网 LLM API 地址"}, status_code=503)
+        self.touch_activity()
 
         root = webui_upstream_root(cfg["upstream_base_url"])
         clean_path = path.lstrip("/")

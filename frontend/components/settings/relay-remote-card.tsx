@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
-import { errorMessage } from "../../lib/format";
+import { errorMessage, formatDate } from "../../lib/format";
 import { Badge, Button, Card, CardHeader, ErrorState } from "../ui/primitives";
 
 type RemoteGpu = {
@@ -57,12 +57,23 @@ type RemoteRecommended = {
   enough_vram: boolean;
 };
 
+type LastAutoStop = {
+  at: string;
+  host: string;
+  pids: number[];
+  idle_minutes: number;
+  threshold_minutes: number;
+};
+
 type ClusterSnapshot = {
   model_alias: string;
   min_recommended_free_mib: number;
   hosts: RemoteHost[];
   active: RemoteActive | null;
   recommended: RemoteRecommended | null;
+  idle_stop_minutes: number;
+  idle_seconds: number;
+  last_auto_stop: LastAutoStop | null;
 };
 
 type StartResponse = {
@@ -298,6 +309,27 @@ export function RelayRemoteCard({ onUpstreamChanged }: { onUpstreamChanged: () =
 
       {error ? <ErrorState message={error} /> : null}
       {notice ? <p className="card-footer-note">{notice}</p> : null}
+
+      {cluster ? (
+        <p className="field-hint" style={{ marginTop: 6 }}>
+          {cluster.idle_stop_minutes > 0 ? (
+            active ? (
+              (() => {
+                const idleMin = Math.floor(cluster.idle_seconds / 60);
+                const remainMin = Math.max(0, cluster.idle_stop_minutes - idleMin);
+                return `空闲自动停机：无请求满 ${cluster.idle_stop_minutes} 分钟自动停止（当前已空闲 ${idleMin} 分钟，预计 ${remainMin} 分钟后自动释放显卡）。`;
+              })()
+            ) : (
+              `空闲自动停机已开启：无请求满 ${cluster.idle_stop_minutes} 分钟将自动停止远端进程（可在下方转发配置调整）。`
+            )
+          ) : (
+            "空闲自动停机已关闭（设为 0 分钟）；可在下方转发配置中重新开启。"
+          )}
+          {!active && cluster.last_auto_stop
+            ? ` 上次于 ${formatDate(cluster.last_auto_stop.at)} 因空闲 ${cluster.last_auto_stop.idle_minutes} 分钟自动停止了 ${cluster.last_auto_stop.host}。`
+            : ""}
+        </p>
+      ) : null}
 
       {targetLowVram ? (
         <label className="check-choice" style={{ marginTop: 8 }}>

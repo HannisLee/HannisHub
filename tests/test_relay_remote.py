@@ -141,6 +141,52 @@ class RelayRemoteAsyncTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["errors"], [])
         self.assertEqual(res["stopped"], [{"host": "ISLAB-32", "pids": [3428643]}])
 
+    async def test_check_and_stop_if_idle(self):
+        relay_remote._last_auto_stop = None
+        relay_remote._last_idle_check_mono = 0.0
+        llm_relay.relay_service.active_requests = 0
+        llm_relay.relay_service.apply_config({"idle_stop_minutes": 120})
+
+        # 刚活动过（未满 120 分钟）-> 不触发停止
+        llm_relay.relay_service.touch_activity()
+        with patch.object(relay_remote, "inspect_cluster", new=AsyncMock()) as mock_inspect:
+            res = await relay_remote.check_and_stop_if_idle()
+            self.assertIsNone(res)
+            mock_inspect.assert_not_called()
+
+        # 模拟已空闲 125 分钟，但有活跃请求 -> 不触发停止
+        llm_relay.relay_service.last_activity_mono -= 125 * 60
+        llm_relay.relay_service.active_requests = 1
+        with patch.object(relay_remote, "inspect_cluster", new=AsyncMock()) as mock_inspect:
+            res = await relay_remote.check_and_stop_if_idle()
+            self.assertIsNone(res)
+            mock_inspect.assert_not_called()
+
+        # 活跃请求结束且空闲满 125 分钟 -> 自动停止 ISLAB-32
+        llm_relay.relay_service.active_requests = 0
+        llm_relay.relay_service.last_activity_mono -= 125 * 60
+        fake_cluster = {
+            "active": {"host": "ISLAB-32", "ip": "10.10.2.32", "port": 8080, "pid": 3745661, "gpu_index": 1},
+        }
+        fake_stop = {"stopped": [{"host": "ISLAB-32", "pids": [3745661]}], "errors": [], "cluster": {}}
+        with patch.object(relay_remote, "inspect_cluster", new=AsyncMock(return_value=fake_cluster)), \
+             patch.object(relay_remote, "stop_remote_llama", new=AsyncMock(return_value=fake_stop)) as mock_stop:
+            res = await relay_remote.check_and_stop_if_idle()
+            self.assertIsNotNone(res)
+            assert res is not None
+            self.assertEqual(res["host"], "ISLAB-32")
+            self.assertEqual(res["pids"], [3745661])
+            self.assertEqual(res["threshold_minutes"], 120)
+            mock_stop.assert_awaited_once_with(host_alias="ISLAB-32")
+
+        # 设为 0 表示关闭自动停止
+        llm_relay.relay_service.apply_config({"idle_stop_minutes": 0})
+        llm_relay.relay_service.last_activity_mono -= 200 * 60
+        with patch.object(relay_remote, "inspect_cluster", new=AsyncMock()) as mock_inspect:
+            res = await relay_remote.check_and_stop_if_idle()
+            self.assertIsNone(res)
+            mock_inspect.assert_not_called()
+
     def test_remote_endpoints_require_admin(self):
         auth.configure_admin("lihan", "password12345")
         client = TestClient(hub_app.app, base_url="http://testserver")

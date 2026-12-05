@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import shlex
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 from core import llm_relay
+
+logger = logging.getLogger(__name__)
+
+IDLE_CHECK_INTERVAL_SECONDS = 60
+_last_auto_stop: dict[str, Any] | None = None
+_last_idle_check_mono: float = 0.0
 
 MANAGED_HOSTS: list[dict[str, Any]] = [
     {"alias": "ISLAB-32", "ip": "10.10.2.32", "port": 8080},
@@ -286,12 +295,16 @@ async def inspect_cluster() -> dict[str, Any]:
             break
 
     recommended = select_best_gpu(hosts)
+    cfg = llm_relay.relay_service.load_config()
     return {
         "model_alias": LLAMA_MODEL_ALIAS,
         "min_recommended_free_mib": MIN_RECOMMENDED_FREE_MIB,
         "hosts": hosts,
         "active": active,
         "recommended": recommended,
+        "idle_stop_minutes": int(cfg.get("idle_stop_minutes", llm_relay.DEFAULT_IDLE_STOP_MINUTES)),
+        "idle_seconds": round(llm_relay.relay_service.idle_seconds()),
+        "last_auto_stop": _last_auto_stop,
     }
 
 
@@ -369,9 +382,10 @@ async def start_remote_llama(
             launched_pid = int(text)
             break
 
-    # 启动后自动把中转站上游地址指向新启动的机器
+    # 启动后自动把中转站上游地址指向新启动的机器，并重置空闲计时
     upstream_url = f"http://{target_host['ip']}:{target_host['port']}"
     relay_snapshot = llm_relay.relay_service.apply_config({"upstream_base_url": upstream_url})
+    llm_relay.relay_service.touch_activity()
 
     await asyncio.sleep(1.2)
     refreshed = await inspect_cluster()
@@ -451,3 +465,69 @@ async def read_remote_logs(host_alias: str | None = None, lines: int = 80) -> di
         "log_path": LLAMA_LOG_PATH,
         "content": stdout,
     }
+
+
+async def check_and_stop_if_idle() -> dict[str, Any] | None:
+    """检查中转站是否已空闲超过设定阈值，若是且远端模型仍在运行则自动停止。"""
+    global _last_auto_stop, _last_idle_check_mono
+
+    cfg = llm_relay.relay_service.load_config()
+    limit_minutes = int(cfg.get("idle_stop_minutes", llm_relay.DEFAULT_IDLE_STOP_MINUTES))
+    if limit_minutes <= 0:
+        return None
+
+    if llm_relay.relay_service.active_requests > 0:
+        llm_relay.relay_service.touch_activity()
+        return None
+
+    idle_sec = llm_relay.relay_service.idle_seconds()
+    if idle_sec < limit_minutes * 60:
+        return None
+
+    # 若已经确认过远端无运行进程且期间没有新活动，避免每分钟都发起 SSH 巡检
+    if _last_idle_check_mono >= llm_relay.relay_service.last_activity_mono and (time.monotonic() - _last_idle_check_mono) < 600:
+        return None
+
+    _last_idle_check_mono = time.monotonic()
+    cluster = await inspect_cluster()
+    active = cluster.get("active")
+    if not active:
+        return None
+
+    # 二次确认巡检期间没有新请求进来
+    if llm_relay.relay_service.active_requests > 0 or llm_relay.relay_service.idle_seconds() < limit_minutes * 60:
+        return None
+
+    stop_res = await stop_remote_llama(host_alias=active["host"])
+    stopped_pids: list[int] = []
+    for item in stop_res.get("stopped") or []:
+        stopped_pids.extend(item.get("pids") or [])
+
+    record = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "host": active["host"],
+        "pids": stopped_pids,
+        "idle_minutes": round(idle_sec / 60.0, 1),
+        "threshold_minutes": limit_minutes,
+    }
+    _last_auto_stop = record
+    logger.info(
+        "中转站已空闲 %.1f 分钟（阈值 %d 分钟），已自动停止 %s 上的 llama-server（PID %s）",
+        record["idle_minutes"],
+        limit_minutes,
+        active["host"],
+        stopped_pids,
+    )
+    return record
+
+
+async def idle_stop_watchdog() -> None:
+    """后台巡检协程：每分钟检查一次是否需要因空闲自动停止远端 llama-server。"""
+    while True:
+        await asyncio.sleep(IDLE_CHECK_INTERVAL_SECONDS)
+        try:
+            await check_and_stop_if_idle()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("远端模型空闲自动停止巡检失败：%s", exc)

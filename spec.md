@@ -1149,4 +1149,5 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/llm-relay/remote/start`：仅管理员可用，支持自动或指定 `host` / `gpu_index`（以及 `force` 跳过 40 GiB 空闲显存预警）启动模型并自动同步中转站上游地址；已有进程运行时拒绝重复启动。
   - `POST /api/llm-relay/remote/stop`：仅管理员可用，优雅停止远端 `llama-server` 进程（5 秒超时后强杀）。
   - `GET /api/llm-relay/remote/logs`：仅管理员可用，读取远端 `/home/han.li/run/llama-server.log` 末尾日志。
+  - **空闲自动停机**：`settings.json` 的 `llm_relay.idle_stop_minutes` 默认 `120` 分钟（可设 `0–1440`，`0` 表示关闭）；Hub 生命周期后台协程 `idle_stop_watchdog()` 每分钟检查中转站活动时间（`/relay/*` 转发开始与结束、`/relay-webui/*` 访问及手动启动均刷新活动时间，存在进行中请求时不计空闲），超时无请求且远端模型仍在运行时自动停止该进程释放显卡，并在状态接口返回空闲倒计时与最近一次自动停机记录。
 
