@@ -1889,6 +1889,33 @@ def transcribe_with_managed_asr(
         return _transcribe_qwen3_asr(item, input_path, work_dir, on_progress)
 
 
+def transcribe_realtime_with_managed_asr(
+    item: dict, audio_bytes: bytes, duration: float = 10.0,
+) -> str:
+    """将短 WAV 音频直接提交给受管本机 ASR，供实时语音输入低延迟转写。"""
+    port = int(item.get("port") or 0)
+    if not port:
+        raise RuntimeError("本机 ASR 服务端口无效")
+    endpoint = f"http://127.0.0.1:{port}/v1/audio/transcriptions"
+    model = _qwen3_asr_model_from_command(item.get("command") or [])
+    safe_duration = max(1.0, min(60.0, float(duration or 10.0)))
+    timeout = httpx.Timeout(30.0, connect=3.0)
+    with httpx.Client(timeout=timeout) as client:
+        response = client.post(
+            endpoint,
+            data={
+                "model": model,
+                "response_format": "json",
+                "max_completion_tokens": _asr_max_completion_tokens(safe_duration),
+            },
+            files={"file": ("chunk.wav", audio_bytes, "audio/wav")},
+        )
+    if response.is_error:
+        detail = response.text.strip()[-400:]
+        raise RuntimeError(f"本机 ASR 返回 HTTP {response.status_code}：{detail}")
+    return _asr_extract_text(response.json())
+
+
 def _qwen3_asr_model_from_command(command: list) -> str:
     """从 qwen-asr-serve 命令中读取模型位置。"""
     tokens = []

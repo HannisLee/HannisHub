@@ -10,6 +10,8 @@ export interface LocalRecording {
   applied: boolean;
   interrupted?: boolean;
   insert_mode?: VoiceInsertMode;
+  realtime_text?: string;
+  realtime_engine?: "local" | "external" | "";
 }
 
 export type VoiceInsertMode = "replace" | "append";

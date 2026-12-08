@@ -86,6 +86,7 @@ FRONTEND_OUT_DIR = ROOT_DIR / "frontend" / "out"
 prompt_service_app.audio_service.configure_local_asr(
     model_manager_app.get_running_asr_service,
     model_manager_app.transcribe_with_managed_asr,
+    model_manager_app.transcribe_realtime_with_managed_asr,
 )
 # OCR 识别记录由 Hub 后台调用受管小米 OCR 服务。
 ocr_records.configure(model_manager_app.get_running_ocr_service)

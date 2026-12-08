@@ -28,6 +28,8 @@ from model_manager.asr_audio import (
 )
 
 MAX_AUDIO_BYTES = 512 * 1024 * 1024
+MAX_REALTIME_AUDIO_BYTES = 16 * 1024 * 1024
+MAX_REALTIME_TEXT_HEADER_BYTES = 256 * 1024
 MIME_EXTENSIONS = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/wav": "wav", "audio/mpeg": "mp3"}
 DEFAULT_ASR = {"api_url": "", "api_key": "", "model": "", "language": "", "archive_dir": "", "timeout_seconds": 300}
 # MiMo 要求 Base64 字符串不超过 10 MB；Base64 膨胀约 4/3，7 MB 原始 MP3 有安全余量。
@@ -72,19 +74,22 @@ class AudioService:
         self.upload_lock = asyncio.Lock()
         self.local_asr_provider = None
         self.local_asr_transcriber = None
+        self.local_asr_realtime_transcriber = None
         self.router = APIRouter()
         self.router.add_api_route("/asr-settings", self.settings, methods=["GET"])
         self.router.add_api_route("/asr-settings", self.save_settings, methods=["PUT"])
+        self.router.add_api_route("/asr/realtime", self.realtime_transcribe, methods=["POST"])
         self.router.add_api_route("/recordings", self.list_recordings, methods=["GET"])
         self.router.add_api_route("/recordings/{recording_id}", self.upload, methods=["POST"])
         self.router.add_api_route("/recordings/{recording_id}", self.delete, methods=["DELETE"])
         self.router.add_api_route("/recordings/{recording_id}/retry", self.retry, methods=["POST"])
         self.router.add_api_route("/recordings/{recording_id}/audio", self.audio, methods=["GET"])
 
-    def configure_local_asr(self, provider, transcriber):
+    def configure_local_asr(self, provider, transcriber, realtime_transcriber=None):
         """由 Hub 注入模型管理模块的本机 ASR 探测与转写能力。"""
         self.local_asr_provider = provider
         self.local_asr_transcriber = transcriber
+        self.local_asr_realtime_transcriber = realtime_transcriber
 
     def config(self):
         return {**DEFAULT_ASR, **self.read_settings().get("external_asr", {})}
@@ -169,8 +174,97 @@ class AudioService:
                     return dict(item)
         raise HTTPException(404, "录音不存在")
 
+    async def realtime_transcribe(self, request: Request):
+        """低延迟实时语音转写：直接转写短 WAV 音频片段，不经过磁盘归档与长音频切片。"""
+        mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if mime and mime not in ("audio/wav", "audio/x-wav", "application/octet-stream"):
+            raise HTTPException(415, "实时语音转写仅支持 audio/wav 格式")
+        chunks: list[bytes] = []
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_REALTIME_AUDIO_BYTES:
+                raise HTTPException(413, "实时语音片段最大为 16 MB")
+            chunks.append(chunk)
+        audio_bytes = b"".join(chunks)
+        if len(audio_bytes) <= 44:
+            return {"text": "", "engine": ""}
+        # 16 kHz 16-bit 单声道 PCM 约 32000 B/s
+        duration = max(1.0, (len(audio_bytes) - 44) / 32000.0)
+
+        local = self.local_asr()
+        if local and callable(self.local_asr_realtime_transcriber):
+            try:
+                text = await asyncio.to_thread(
+                    self.local_asr_realtime_transcriber, local, audio_bytes, duration,
+                )
+            except Exception as exc:
+                detail = str(exc).strip() or exc.__class__.__name__
+                raise HTTPException(502, f"本机实时 ASR 转写失败：{detail}") from exc
+            return {"text": str(text or "").strip(), "engine": "local"}
+
+        config = self.config()
+        if not config["api_url"]:
+            raise HTTPException(503, "未检测到本机 ASR 且未配置外部 ASR")
+        try:
+            text = await self._transcribe_realtime_external(audio_bytes, config)
+        except HTTPException:
+            raise
+        except (httpx.HTTPError, json.JSONDecodeError) as exc:
+            raise HTTPException(502, "外部 ASR 网络异常、超时或响应格式无效") from exc
+        except Exception as exc:
+            detail = str(exc).strip() or exc.__class__.__name__
+            raise HTTPException(502, f"外部实时 ASR 转写失败：{detail}") from exc
+        return {"text": text, "engine": "external"}
+
+    async def _transcribe_realtime_external(self, wav_bytes: bytes, config: dict) -> str:
+        """调用外部 ASR 转写单个短 WAV 片段。"""
+        protocol, endpoint = resolve_asr_endpoint(config)
+        headers = {"Authorization": f"Bearer {config['api_key']}"} if config["api_key"] else {}
+        timeout = min(60, max(10, int(config.get("timeout_seconds") or 60)))
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            if protocol == "chat_audio":
+                audio_mime = "audio/wav"
+                encoded_bytes = wav_bytes
+                if shutil.which("ffmpeg"):
+                    process = await asyncio.create_subprocess_exec(
+                        "ffmpeg", "-nostdin", "-v", "error", "-f", "wav", "-i", "pipe:0",
+                        "-vn", "-ac", "1", "-ar", "16000", "-codec:a", "libmp3lame", "-b:a", "64k",
+                        "-f", "mp3", "pipe:1",
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    stdout, _ = await asyncio.wait_for(process.communicate(wav_bytes), timeout=30)
+                    if process.returncode == 0 and stdout:
+                        audio_mime = "audio/mpeg"
+                        encoded_bytes = stdout
+                audio_data = f"data:{audio_mime};base64," + base64.b64encode(encoded_bytes).decode("ascii")
+                payload = {
+                    "model": config["model"] or "mimo-v2.5-asr",
+                    "messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": audio_data}}]}],
+                    "asr_options": {"language": config["language"] or "auto"},
+                    "stream": False,
+                }
+                response = await client.post(endpoint, headers=headers, json=payload)
+            else:
+                fields = {"response_format": "json"}
+                if config["model"]:
+                    fields["model"] = config["model"]
+                if config["language"]:
+                    fields["language"] = config["language"]
+                response = await client.post(
+                    endpoint,
+                    headers=headers,
+                    data=fields,
+                    files={"file": ("chunk.wav", wav_bytes, "audio/wav")},
+                )
+        if not response.is_success:
+            raise RuntimeError(f"外部 ASR 返回 HTTP {response.status_code}")
+        return extract_external_asr_text(response.json(), protocol)
+
     def public(self, item):
-        return {key: value for key, value in item.items() if key not in ("raw_path", "converted_path", "sha256")}
+        return {key: value for key, value in item.items() if key not in ("raw_path", "converted_path", "sha256", "realtime_text", "realtime_engine")}
 
     async def list_recordings(self):
         return {"recordings": [self.public(item) for item in reversed(self.records())],
@@ -188,6 +282,19 @@ class AudioService:
             raise HTTPException(400, "Content-Length 无效") from exc
         if length < 0 or length > MAX_AUDIO_BYTES:
             raise HTTPException(413, "录音最大为 512 MB")
+        realtime_text = ""
+        realtime_engine = ""
+        raw_realtime_header = request.headers.get("x-realtime-text", "").strip()
+        if raw_realtime_header:
+            if len(raw_realtime_header) > MAX_REALTIME_TEXT_HEADER_BYTES:
+                raise HTTPException(400, "实时转写文本头过长")
+            try:
+                realtime_text = base64.b64decode(raw_realtime_header, validate=True).decode("utf-8").strip()
+            except Exception as exc:
+                raise HTTPException(400, "X-Realtime-Text 必须是有效的 UTF-8 Base64") from exc
+            engine_header = request.headers.get("x-realtime-engine", "").strip()
+            if engine_header in ("local", "external"):
+                realtime_engine = engine_header
         # 串行写入和不可变 ID 避免重试、多标签页同时上传覆盖原音频。
         async with self.upload_lock:
             if recording_id in self.read_settings().get("deleted_recordings", []):
@@ -222,6 +329,7 @@ class AudioService:
                     "raw_path": str(raw_path), "converted_path": "", "status": "queued",
                     "text": "", "error": "", "archive_dir": str(directory), "engine": "",
                     "progress": 0, "progress_detail": "",
+                    "realtime_text": realtime_text, "realtime_engine": realtime_engine,
                 }
                 with self.settings_lock:
                     data = self.read_settings()
@@ -488,6 +596,21 @@ class AudioService:
             if not target.is_file():
                 await self.transcode(raw, target)
             self.update(recording_id, converted_path=str(target))
+            realtime_text = str(item.get("realtime_text") or "").strip()
+            if realtime_text:
+                # 实时语音输入已定稿：保留原音频与 MP3 归档，不再重复调用离线 ASR。
+                raw.with_name(f"{recording_id}.txt").write_text(realtime_text, encoding="utf-8")
+                engine = item.get("realtime_engine") if item.get("realtime_engine") in ("local", "external") else ""
+                self.update(
+                    recording_id,
+                    status="done",
+                    text=realtime_text,
+                    error="",
+                    engine=engine,
+                    progress=100,
+                    progress_detail="实时语音转写完成",
+                )
+                return
             local = self.local_asr()
             if local:
                 # 本机服务优先；长录音会在本机流程中按静音切成 FLAC 片段逐段提交。

@@ -69,11 +69,26 @@ export function PromptWorkspace() {
   const archiveInFlightRef = useRef(false);
   const messageTokenRef = useRef(0);
   const polishTokenRef = useRef(0);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const currentValue = mode === "polished" ? polished : raw;
   const currentValueRef = useRef(currentValue);
   useLayoutEffect(() => { currentValueRef.current = currentValue; }, [currentValue]);
   const busy = !draftReady || archiving || polishing !== null || voiceRecording;
+
+  const applyLiveVoiceText = useCallback((content: string, final = false) => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ raw: content, polished: "", mode: "raw", stale: true, restoredId: null }));
+    currentValueRef.current = content;
+    setRaw(content);
+    setPolished("");
+    setMode("raw");
+    setStale(true);
+    setRestoredId(null);
+    polishTokenRef.current += 1;
+    if (final) setMessage("实时语音转写完成");
+    const el = editorRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
 
   const replaceVoiceText = useCallback((text: string, insertMode: VoiceInsertMode = "replace") => {
     // 使用当前显示的文本追加，并立即保存；同批返回多条录音也不会互相覆盖。
@@ -319,7 +334,7 @@ export function PromptWorkspace() {
       <Card className="prompt-editor-card">
         <CardHeader
           title="当前提示词"
-          titleActions={<VoiceInput disabled={busy} onText={replaceVoiceText} onRestore={restoreVoiceText} onRecordingChange={setVoiceRecording} onStatusChange={setVoiceStatus} archiveTarget={audioArchiveTarget} feedbackTarget={voiceFeedbackTarget} />}
+          titleActions={<VoiceInput disabled={busy} currentText={currentValue} onText={replaceVoiceText} onLiveText={applyLiveVoiceText} onRestore={restoreVoiceText} onRecordingChange={setVoiceRecording} onStatusChange={setVoiceStatus} archiveTarget={audioArchiveTarget} feedbackTarget={voiceFeedbackTarget} />}
           actions={
             <div className="editor-actions">
               <div className="prompt-polish-actions" aria-label="润色强度">
@@ -346,9 +361,11 @@ export function PromptWorkspace() {
         />
         <div ref={setVoiceFeedbackTarget} />
         <textarea
+          ref={editorRef}
           className="prompt-editor"
           value={currentValue}
           onChange={event => {
+            if (voiceRecording) return;
             if (mode === "polished") {
               setPolished(event.target.value);
               return;
@@ -361,7 +378,8 @@ export function PromptWorkspace() {
           }}
           placeholder="在这里输入或粘贴你的提示词…"
           spellCheck={false}
-          disabled={busy}
+          readOnly={voiceRecording}
+          disabled={!draftReady || archiving || polishing !== null}
         />
         <div className="editor-meta">
           <span>{currentValue.length.toLocaleString("zh-CN")} 字符</span>

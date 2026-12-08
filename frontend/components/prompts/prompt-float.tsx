@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type Poin
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { copyToClipboard, singleLinePromptText } from "../../lib/clipboard";
 import { errorMessage } from "../../lib/format";
+import { startRealtimeVoice, type RealtimeVoiceSession } from "../../lib/realtime-voice";
 import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
 
@@ -75,10 +76,38 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   const [text, setText] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageTokenRef = useRef(0);
+  const textRef = useRef("");
+  const aliveRef = useRef(true);
+  const voiceSessionRef = useRef<RealtimeVoiceSession | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceBaseRef = useRef("");
+
+  useEffect(() => { textRef.current = text; }, [text]);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      voiceSessionRef.current?.abort();
+      voiceSessionRef.current = null;
+      voiceStreamRef.current?.getTracks().forEach(track => track.stop());
+      voiceStreamRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!recording) return;
+    const start = Date.now();
+    const timer = window.setInterval(() => setVoiceSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [recording]);
 
   // 挂载后恢复草稿；延后一帧执行，避免在 effect 中同步 setState
   useEffect(() => {
@@ -95,8 +124,86 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   }, [autoFocus]);
 
   function update(value: string) {
+    textRef.current = value;
     setText(value);
     writeStorage(DRAFT_KEY, value || null);
+  }
+
+  function composeVoiceDraft(live: string): string {
+    const base = voiceBaseRef.current;
+    if (!live) return base;
+    if (!base) return live;
+    return `${base}${base.endsWith("\n") ? "" : "\n"}${live}`;
+  }
+
+  async function toggleVoice() {
+    if (voiceBusy) return;
+    if (recording) {
+      const session = voiceSessionRef.current;
+      const stream = voiceStreamRef.current;
+      voiceSessionRef.current = null;
+      voiceStreamRef.current = null;
+      setRecording(false);
+      setVoiceBusy(true);
+      try {
+        const result = session ? await session.stop() : { text: "", engine: "" as const, hadError: false };
+        stream?.getTracks().forEach(track => track.stop());
+        if (!aliveRef.current) return;
+        const finalLive = result.text.trim();
+        if (finalLive) {
+          update(composeVoiceDraft(finalLive));
+          showMessage("实时语音完成");
+        } else if (!result.hadError) {
+          showMessage("未检测到有效语音");
+        }
+      } catch (value) {
+        stream?.getTracks().forEach(track => track.stop());
+        if (aliveRef.current) showMessage(`语音停止失败：${errorMessage(value)}`, true);
+      } finally {
+        if (aliveRef.current) setVoiceBusy(false);
+      }
+      return;
+    }
+
+    setVoiceBusy(true);
+    let stream: MediaStream | null = null;
+    try {
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error("语音输入需要 HTTPS 或 localhost 安全上下文");
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!aliveRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      voiceBaseRef.current = textRef.current;
+      const session = await startRealtimeVoice({
+        stream,
+        onUpdate: live => {
+          if (!aliveRef.current || !live.text) return;
+          update(composeVoiceDraft(live.text));
+          const el = textareaRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        },
+        onError: msg => {
+          if (aliveRef.current) showMessage(`实时语音：${msg}`, true);
+        },
+      });
+      if (!aliveRef.current) {
+        session.abort();
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      voiceStreamRef.current = stream;
+      voiceSessionRef.current = session;
+      setVoiceSeconds(0);
+      setRecording(true);
+    } catch (value) {
+      stream?.getTracks().forEach(track => track.stop());
+      if (aliveRef.current) showMessage(errorMessage(value), true);
+    } finally {
+      if (aliveRef.current) setVoiceBusy(false);
+    }
   }
 
   const showMessage = useCallback((value: string, isError = false) => {
@@ -165,25 +272,41 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
     }
   }
 
+  const voiceStatusText = voiceBusy
+    ? "处理中…"
+    : recording
+      ? `实时语音 · ${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, "0")}`
+      : "";
+
   return (
     <div className={`prompt-pad ${className}`.trim()} onKeyDown={onKeyDown}>
       <textarea
         ref={textareaRef}
         className="prompt-float-input"
         value={text}
-        onChange={event => update(event.target.value)}
+        onChange={event => { if (!recording) update(event.target.value); }}
         placeholder={loaded ? "在这里输入或粘贴提示词…" : ""}
         spellCheck={false}
+        readOnly={recording}
       />
       <div className="prompt-float-actions">
-        <span className={`prompt-float-status${error ? " is-error" : ""}`} role="status">
-          {message || (text ? `${text.length} 字` : "")}
+        <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status">
+          {voiceStatusText || message || (text ? `${text.length} 字` : "")}
         </span>
+        <Button
+          variant={recording ? "danger" : "secondary"}
+          size="sm"
+          onClick={() => void toggleVoice()}
+          disabled={voiceBusy || archiving}
+          title={recording ? "停止实时语音输入" : "开始实时语音输入（追加到当前内容）"}
+        >
+          {recording ? "停止" : "语音"}
+        </Button>
         {extraAction ? (
-          <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled} title={extraAction.title}>{extraAction.label}</Button>
+          <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled || recording || voiceBusy} title={extraAction.title}>{extraAction.label}</Button>
         ) : null}
-        <Button variant="secondary" size="sm" onClick={copy}>复制</Button>
-        <Button size="sm" onClick={() => void archive()} disabled={archiving}>{archiving ? "归档中…" : "归档"}</Button>
+        <Button variant="secondary" size="sm" onClick={copy} disabled={recording || voiceBusy}>复制</Button>
+        <Button size="sm" onClick={() => void archive()} disabled={archiving || recording || voiceBusy}>{archiving ? "归档中…" : "归档"}</Button>
       </div>
     </div>
   );

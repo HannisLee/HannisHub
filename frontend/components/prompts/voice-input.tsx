@@ -6,6 +6,7 @@ import { API_PATHS, ApiError, apiFetch, encodePath, uploadBinary } from "../../l
 import { errorMessage, formatBytes, formatDate, truncate } from "../../lib/format";
 import { appendAudioChunk, audioExtension, createLocalRecording, deleteLocalRecording, downloadAudio, listLocalRecordings, patchLocalRecording, readLocalAudio } from "../../lib/prompt-audio";
 import type { LocalRecording, ServerRecording, VoiceInsertMode } from "../../lib/prompt-audio";
+import { encodeUtf8Base64, startRealtimeVoice, type RealtimeVoiceSession } from "../../lib/realtime-voice";
 import { Button, Card, CardHeader, EmptyState, ErrorState } from "../ui/primitives";
 import { RecordingPlayer } from "./recording-player";
 
@@ -23,7 +24,7 @@ function recordingStatus(server?: ServerRecording): string {
   return STATUS[server.status];
 }
 
-export function VoiceInput({ disabled, onText, onRestore, onRecordingChange, onStatusChange, archiveTarget, feedbackTarget }: { disabled: boolean; onText: (text: string, insertMode: VoiceInsertMode) => void; onRestore: (text: string) => void; onRecordingChange: (recording: boolean) => void; onStatusChange: (status: string) => void; archiveTarget: HTMLElement | null; feedbackTarget: HTMLElement | null }) {
+export function VoiceInput({ disabled, currentText, onText, onLiveText, onRestore, onRecordingChange, onStatusChange, archiveTarget, feedbackTarget }: { disabled: boolean; currentText: string; onText: (text: string, insertMode: VoiceInsertMode) => void; onLiveText: (text: string, final?: boolean) => void; onRestore: (text: string) => void; onRecordingChange: (recording: boolean) => void; onStatusChange: (status: string) => void; archiveTarget: HTMLElement | null; feedbackTarget: HTMLElement | null }) {
   const [local, setLocal] = useState<LocalRecording[]>([]);
   const [remote, setRemote] = useState<ServerRecording[]>([]);
   const [recording, setRecording] = useState(false);
@@ -39,18 +40,27 @@ export function VoiceInput({ disabled, onText, onRestore, onRecordingChange, onS
   const [deleting, setDeleting] = useState<Set<string>>(new Set());
   const deletingRef = useRef(new Set<string>());
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const realtimeRef = useRef<RealtimeVoiceSession | null>(null);
   const activeIdRef = useRef<string | null>(null);
   const pendingIdRef = useRef<string | null>(null);
   const syncRef = useRef(false);
   const nextAttemptRef = useRef<Record<string, { at: number; count: number }>>({});
   const textRef = useRef(onText);
+  const liveTextRef = useRef(onLiveText);
+  const currentTextRef = useRef(currentText);
   const recordingChangeRef = useRef(onRecordingChange);
   const aliveRef = useRef(true);
   const disabledRef = useRef(disabled);
-  useEffect(() => { textRef.current = onText; recordingChangeRef.current = onRecordingChange; disabledRef.current = disabled; }, [onText, onRecordingChange, disabled]);
+  useEffect(() => {
+    textRef.current = onText;
+    liveTextRef.current = onLiveText;
+    currentTextRef.current = currentText;
+    recordingChangeRef.current = onRecordingChange;
+    disabledRef.current = disabled;
+  }, [onText, onLiveText, currentText, onRecordingChange, disabled]);
 
   useEffect(() => {
-    onStatusChange(starting ? "正在准备 / 保存录音…" : recording ? `正在录音 · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : transcribing ? "语音处理中…" : "");
+    onStatusChange(starting ? "正在准备 / 收尾录音…" : recording ? `实时语音输入中 · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : transcribing ? "语音处理中…" : "");
   }, [starting, recording, seconds, transcribing, onStatusChange]);
 
   const sync = useCallback(async () => {
@@ -69,7 +79,12 @@ export function VoiceInput({ disabled, onText, onRestore, onRecordingChange, onS
           if (deletingRef.current.has(item.id)) continue;
           if (!blob.size || blob.size !== item.size) throw Error("本地音频不完整，请先下载检查");
           setUploads(current => ({ ...current, [item.id]: "上传中 0%" }));
-          await uploadBinary<ServerRecording>(`${API_PATHS.prompts}/recordings/${encodePath(item.id)}`, blob, { "Content-Type": item.mime_type }, percent => {
+          const headers: Record<string, string> = { "Content-Type": item.mime_type };
+          if (item.realtime_text) {
+            headers["X-Realtime-Text"] = encodeUtf8Base64(item.realtime_text);
+            if (item.realtime_engine) headers["X-Realtime-Engine"] = item.realtime_engine;
+          }
+          await uploadBinary<ServerRecording>(`${API_PATHS.prompts}/recordings/${encodePath(item.id)}`, blob, headers, percent => {
             if (aliveRef.current) setUploads(current => ({ ...current, [item.id]: percent === 100 ? "服务器写入归档中…" : `上传中 ${percent}%` }));
           }, 300_000);
           if (deletingRef.current.has(item.id)) continue;
@@ -141,6 +156,8 @@ export function VoiceInput({ disabled, onText, onRestore, onRecordingChange, onS
       window.removeEventListener("hannishub:asr-settings", online);
       window.removeEventListener("beforeunload", unload);
       const recorder = recorderRef.current;
+      realtimeRef.current?.abort();
+      realtimeRef.current = null;
       if (recorder && recorder.state !== "inactive") recorder.stop();
       recorder?.stream.getTracks().forEach(track => track.stop());
     };
@@ -176,6 +193,31 @@ export function VoiceInput({ disabled, onText, onRestore, onRecordingChange, onS
       await createLocalRecording({ id, created_at: new Date().toISOString(), mime_type: recorder.mimeType || preferred || "audio/webm", size: 0, chunks: 0, ready: false, uploaded: false, applied: false, insert_mode: nextMode });
       recorderRef.current = recorder;
       activeIdRef.current = id;
+      const baseText = currentTextRef.current;
+      const composeLive = (live: string) => {
+        if (!live) return baseText;
+        if (nextMode === "append" && baseText) {
+          return `${baseText}${baseText.endsWith("\n") ? "" : "\n"}${live}`;
+        }
+        return live;
+      };
+      // 并行启动实时语音转写；若浏览器不支持或启动异常，不影响录音归档与离线转写兜底。
+      let realtimeSession: RealtimeVoiceSession | null = null;
+      try {
+        realtimeSession = await startRealtimeVoice({
+          stream,
+          onUpdate: update => {
+            if (!aliveRef.current || !update.text) return;
+            liveTextRef.current(composeLive(update.text), false);
+          },
+          onError: msg => {
+            if (aliveRef.current) setTransferError(`实时转写提示：${msg}（停止后可继续归档）`);
+          },
+        });
+        realtimeRef.current = realtimeSession;
+      } catch (value) {
+        if (aliveRef.current) setTransferError(`实时转写不可用（${errorMessage(value)}），将改为录完后转写`);
+      }
       const memoryChunks: Blob[] = [];
       let writes = Promise.resolve();
       let storageError = "";
@@ -189,14 +231,36 @@ export function VoiceInput({ disabled, onText, onRestore, onRecordingChange, onS
       };
       recorder.onerror = () => { setError("录音设备出现异常，已保存的音频仍保留"); };
       recorder.onstop = () => {
-        stream?.getTracks().forEach(track => track.stop());
+        const activeRealtime = realtimeSession;
+        realtimeRef.current = null;
         setRecording(false);
         setStarting(true);
-        setTranscribing(true);
-        pendingIdRef.current = id;
-        void writes.then(async () => {
-          if (storageError) throw Error(storageError);
-          await patchLocalRecording(id, { ready: true });
+        const finalizeRealtime = activeRealtime
+          ? activeRealtime.stop().catch(() => ({ text: "", engine: "" as const, hadError: true }))
+          : Promise.resolve({ text: "", engine: "" as const, hadError: false });
+        stream?.getTracks().forEach(track => track.stop());
+        void Promise.all([
+          writes.then(() => { if (storageError) throw Error(storageError); }),
+          finalizeRealtime,
+        ]).then(async ([, realtimeResult]) => {
+          const finalLive = realtimeResult.text.trim();
+          if (finalLive) {
+            // 直接保留实时转写结果，编辑器立即可用；后台仅上传归档音频，不重复覆写编辑器。
+            if (aliveRef.current) liveTextRef.current(composeLive(finalLive), true);
+            await patchLocalRecording(id, {
+              ready: true,
+              applied: true,
+              realtime_text: finalLive,
+              realtime_engine: realtimeResult.engine,
+            });
+          } else {
+            // 实时未产出文本（如环境异常或静音阈值未触发）：无缝回退到离线转写流程。
+            if (aliveRef.current) {
+              setTranscribing(true);
+              pendingIdRef.current = id;
+            }
+            await patchLocalRecording(id, { ready: true });
+          }
           if (aliveRef.current) void sync();
         }).catch(value => {
           setEmergency({ id, blob: new Blob(memoryChunks, { type: recorder.mimeType }) });

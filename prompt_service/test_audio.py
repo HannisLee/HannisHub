@@ -364,6 +364,77 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["recordings"], [{"id": "rec_preserved"}])
         self.assertEqual(saved["external_asr"]["api_key"], "test-key")
 
+    async def test_realtime_asr_local_external_and_unconfigured(self):
+        # 未配置本机和外部 ASR 时返回 503
+        unconfigured = await self.client.post(
+            "/api/asr/realtime", content=self.audio, headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(unconfigured.status_code, 503)
+
+        # 优先调用本机实时 ASR
+        called = []
+
+        def fake_realtime(service, audio_bytes, duration):
+            called.append((service["port"], len(audio_bytes), duration))
+            return "本机实时结果"
+
+        self.service.configure_local_asr(
+            lambda: {"pid": 123, "port": 8085, "display_name": "Qwen3-ASR-1.7B"},
+            lambda *args: {"text": "不应走离线"},
+            fake_realtime,
+        )
+        local_resp = await self.client.post(
+            "/api/asr/realtime", content=self.audio, headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(local_resp.status_code, 200)
+        self.assertEqual(local_resp.json(), {"text": "本机实时结果", "engine": "local"})
+        self.assertEqual(len(called), 1)
+        self.assertEqual(called[0][0], 8085)
+
+        # 本机不可用时回退外部 ASR
+        self.service.configure_local_asr(lambda: None, None, None)
+        await self.client.put(
+            "/api/asr-settings",
+            json={"api_url": "https://asr.example.com/v1", "api_key": "k", "model": "whisper-1"},
+        )
+        with patch.object(self.service, "_transcribe_realtime_external", new=AsyncMock(return_value="外部实时结果")) as mock_ext:
+            ext_resp = await self.client.post(
+                "/api/asr/realtime", content=self.audio, headers={"content-type": "audio/wav"},
+            )
+        self.assertEqual(ext_resp.status_code, 200)
+        self.assertEqual(ext_resp.json(), {"text": "外部实时结果", "engine": "external"})
+        mock_ext.assert_awaited_once()
+
+    async def test_upload_with_realtime_text_archives_without_retranscribing(self):
+        offline_called = False
+
+        def offline_transcriber(*args):
+            nonlocal offline_called
+            offline_called = True
+            return {"text": "离线结果"}
+
+        self.service.configure_local_asr(
+            lambda: {"pid": 123, "port": 8085},
+            offline_transcriber,
+        )
+        encoded = base64.b64encode("直接保留的实时文本".encode("utf-8")).decode("ascii")
+        response = await self.client.post(
+            "/api/recordings/rec_realtime_001",
+            content=self.audio,
+            headers={
+                "content-type": "audio/wav",
+                "x-realtime-text": encoded,
+                "x-realtime-engine": "local",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        item = await self.wait_status("done", "rec_realtime_001")
+        self.assertEqual(item["text"], "直接保留的实时文本")
+        self.assertEqual(item["engine"], "local")
+        self.assertFalse(offline_called)
+        self.assertTrue(Path(item["converted_path"]).is_file())
+        self.assertEqual(Path(item["raw_path"]).with_name("rec_realtime_001.txt").read_text(encoding="utf-8"), "直接保留的实时文本")
+
 
 if __name__ == "__main__":
     unittest.main()
