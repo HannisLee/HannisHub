@@ -1816,3 +1816,9 @@
   - `POST /api/recordings/{recording_id}` 支持可选 `X-Realtime-Text` / `X-Realtime-Engine` 请求头，后台仍完成原音频与 MP3 归档并直接以实时文本定稿，不再重复离线转写。
   - 前端新增通用实时语音引擎 `frontend/lib/realtime-voice.ts`（Web Audio 16 kHz PCM 重采样 + 轻量能量 VAD 停顿检测 + 本机 ASR 滚动预览与停顿定稿），集成到 `/prompts` 页面（`voice-input.tsx` / `prompt-workspace.tsx`，停止后直接保留实时文本且保留完整录音归档，实时无产出时自动回退离线转写）以及浮动/停靠提示词面板（`prompt-float.tsx`）。
   - 补充 `prompt_service/test_audio.py` 实时转写与归档直通单元测试，完成前端构建并同步更新 `spec.md`。
+
+### v0.3.67 — 2026-12-09
+- 修复手机端（特别是 iOS Safari / 主屏幕 PWA）ASR 页面无法正常选择语音备忘录音频文件上传的问题（`frontend/components/llama/asr-panel.tsx`）：
+  - 移除文件输入框的 `accept` 限制，避免 iOS 文件选择器把 `.m4a` 等语音备忘录导出文件置灰或优先误弹相册。
+  - 将「上传音频」按钮与拖拽上传区域改为原生 `<label htmlFor>` 关联 `<input type="file">`，避免 iOS Standalone PWA 中通过 JS 调用隐藏输入框 `.click()` 被拦截。
+  - 在 `onChange` 中先拷贝 `FileList` 再重置 `event.target.value`，并在上传区补充 iPhone 语音备忘录“分享 → 存储到文件”的操作提示；重新构建前端。

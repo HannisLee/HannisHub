@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { API_PATHS, apiFetch, encodePath, jsonBody, uploadFile } from "../../lib/api";
 import { errorMessage, formatDate } from "../../lib/format";
 import type { AiSettings, AsrInfo, AsrRecord, CustomService } from "../../lib/types";
@@ -23,6 +23,7 @@ export function AsrPanel() {
   const [startingAsr, setStartingAsr] = useState(false);
   const [douyinText, setDouyinText] = useState("");
   const [submittingDouyin, setSubmittingDouyin] = useState(false);
+  const fileInputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
 
   async function load() {
@@ -81,9 +82,9 @@ export function AsrPanel() {
     return () => window.removeEventListener("beforeunload", warnBeforeClose);
   }, [uploads]);
 
-  async function upload(files: FileList | null) {
+  async function upload(files: FileList | File[] | null) {
     if (!files?.length) return;
-    const selected = Array.from(files);
+    const selected = Array.isArray(files) ? files : Array.from(files);
     for (const file of selected) {
       const id = `${Date.now()}-${file.name}`;
       setUploads(current => [...current, { id, name: file.name, progress: 0, status: "准备上传", detail: `${(file.size / 1024 / 1024).toFixed(1)} MB` }]);
@@ -224,8 +225,34 @@ export function AsrPanel() {
   }
 
   return <>
-    <PageHeader kicker="模型管理" title="音频转写" description="上传音频到受管 ASR 服务，后台切片、转写并保存历史文本。" actions={<Button onClick={() => inputRef.current?.click()}>上传音频</Button>} />
-    <input ref={inputRef} className="visually-hidden" type="file" accept="audio/*,video/*,.m4s,.mkv,.ts" multiple onChange={event => { void upload(event.target.files); event.target.value = ""; }} />
+    <PageHeader
+      kicker="模型管理"
+      title="音频转写"
+      description="上传音频到受管 ASR 服务，后台切片、转写并保存历史文本。"
+      actions={
+        <label
+          htmlFor={fileInputId}
+          className="button button-primary button-md"
+          tabIndex={0}
+          onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inputRef.current?.click(); } }}
+        >
+          上传音频
+        </label>
+      }
+    />
+    {/* 不设 accept 限制，避免 iOS/PWA 文件选择器把语音备忘录导出的 .m4a 等文件置灰或误弹相册；改用原生 label 关联避免 PWA 中 JS click() 失效 */}
+    <input
+      id={fileInputId}
+      ref={inputRef}
+      className="visually-hidden"
+      type="file"
+      multiple
+      onChange={event => {
+        const selected = Array.from(event.target.files ?? []);
+        event.target.value = "";
+        void upload(selected);
+      }}
+    />
     {error ? <ErrorState message={error} /> : null}
     {status ? <div className="inline-message"><Badge tone="success">完成</Badge>{status}</div> : null}
     <div className="stack-grid">
@@ -239,15 +266,15 @@ export function AsrPanel() {
             <Button onClick={() => void startDefaultAsr()} disabled={startingAsr}>{startingAsr ? "默认启动中…" : "默认启动"}</Button>
           </div>
         ) : <LoadingState />}
-        <div
+        <label
+          htmlFor={fileInputId}
           className="upload-drop"
-          role="button"
           tabIndex={0}
-          onClick={() => inputRef.current?.click()}
+          style={{ cursor: "pointer" }}
           onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inputRef.current?.click(); } }}
           onDragOver={event => event.preventDefault()}
-          onDrop={event => { event.preventDefault(); void upload(event.dataTransfer.files); }}
-        ><span className="upload-mark">↑</span><strong>拖入音频，或点击选择文件</strong><small>支持 FFmpeg 可以解码的常见音视频格式，单文件最大 4 GB。上传完成前请勿关闭页面。</small></div>
+          onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }}
+        ><span className="upload-mark">↑</span><strong>拖入音频，或点击选择文件</strong><small>支持 FFmpeg 可以解码的常见音视频格式，单文件最大 4 GB。iPhone 语音备忘录请先“分享 → 存储到文件”后再选取；上传完成前请勿关闭页面。</small></label>
         <form className="stack-list" onSubmit={event => { event.preventDefault(); void submitDouyin(); }}>
           <Field label="抖音视频">
             <textarea rows={2} maxLength={4096} placeholder="粘贴抖音视频链接或完整分享文案" value={douyinText} onChange={event => setDouyinText(event.target.value)} />
