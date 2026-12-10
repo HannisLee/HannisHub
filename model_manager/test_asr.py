@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from model_manager.app import _asr_extract_text, _asr_max_completion_tokens
 import model_manager.app as app
+import model_manager.asr_audio as asr_audio
 from core import database
 from tools.douyin.download import _download_ranges
 
@@ -67,6 +68,41 @@ class AsrHelperTests(unittest.TestCase):
             "improves the reconstruction because shadows provide strong constraints."
         ) * 3
         self.assertTrue(_asr_extract_text({"text": text}))
+
+    def test_probe_duration_falls_back_to_ffmpeg_when_header_missing(self):
+        outputs = [
+            SimpleNamespace(stdout="N/A\n", stderr=""),
+            SimpleNamespace(stdout="out_time_us=0\nout_time_us=12345000\nprogress=end\n", stderr=""),
+        ]
+        with patch.object(asr_audio, "run_audio_command", side_effect=outputs) as run_cmd:
+            duration = asr_audio.probe_duration(Path("recording.webm"))
+        self.assertAlmostEqual(duration, 12.345)
+        self.assertEqual(run_cmd.call_count, 2)
+        self.assertEqual(run_cmd.call_args_list[0].args[0][0], "ffprobe")
+        self.assertEqual(run_cmd.call_args_list[1].args[0][0], "ffmpeg")
+        self.assertIn("-c", run_cmd.call_args_list[1].args[0])
+
+    def test_probe_duration_falls_back_to_decode_when_stream_copy_has_no_duration(self):
+        outputs = [
+            SimpleNamespace(stdout="N/A\n", stderr=""),
+            SimpleNamespace(stdout="out_time_us=N/A\nprogress=end\n", stderr=""),
+            SimpleNamespace(stdout="out_time=00:01:02.500000\nprogress=end\n", stderr=""),
+        ]
+        with patch.object(asr_audio, "run_audio_command", side_effect=outputs) as run_cmd:
+            duration = asr_audio.probe_duration(Path("recording.webm"))
+        self.assertAlmostEqual(duration, 62.5)
+        self.assertEqual(run_cmd.call_count, 3)
+        self.assertNotIn("-c", run_cmd.call_args_list[2].args[0])
+
+    def test_probe_duration_raises_when_all_probes_fail(self):
+        outputs = [
+            SimpleNamespace(stdout="N/A\n", stderr=""),
+            RuntimeError("copy failed"),
+            SimpleNamespace(stdout="progress=end\n", stderr=""),
+        ]
+        with patch.object(asr_audio, "run_audio_command", side_effect=outputs):
+            with self.assertRaisesRegex(RuntimeError, "无法读取音频时长"):
+                asr_audio.probe_duration(Path("broken.webm"))
 
 
 class AsrReadinessTests(unittest.TestCase):

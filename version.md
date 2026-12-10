@@ -1822,3 +1822,8 @@
   - 移除文件输入框的 `accept` 限制，避免 iOS 文件选择器把 `.m4a` 等语音备忘录导出文件置灰或优先误弹相册。
   - 将「上传音频」按钮与拖拽上传区域改为原生 `<label htmlFor>` 关联 `<input type="file">`，避免 iOS Standalone PWA 中通过 JS 调用隐藏输入框 `.click()` 被拦截。
   - 在 `onChange` 中先拷贝 `FileList` 再重置 `event.target.value`，并在上传区补充 iPhone 语音备忘录“分享 → 存储到文件”的操作提示；重新构建前端。
+
+### v0.3.68 — 2026-12-10
+- 修复浏览器录制的 WebM/MKV 等缺少容器头 `Duration` 字段的音频在 ASR 转写时报错「无法读取音频时长」的问题（`model_manager/asr_audio.py`）：
+  - `probe_duration()` 在 `ffprobe` 返回 `N/A` 或无效时长时，自动回退使用 `ffmpeg -c copy -f null -` 快速扫描音频流获取真实时长，若流复制无有效时间戳则再回退解码扫描。
+  - 在 `model_manager/test_asr.py` 补充无容器头时长的回退与失败路径单元测试。

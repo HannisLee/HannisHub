@@ -65,8 +65,62 @@ def run_ffmpeg_with_progress(
             process.stderr.close()
 
 
+def _parse_positive_duration(raw: str) -> Optional[float]:
+    """解析正数时长；遇到 N/A、空值或非正数时返回 None。"""
+    try:
+        duration = float(raw.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(duration) or duration <= 0:
+        return None
+    return duration
+
+
+def _parse_ffmpeg_progress_duration(output: str) -> Optional[float]:
+    """从 ffmpeg -progress 输出中提取最后的有效时长（秒）。"""
+    duration: Optional[float] = None
+    for line in output.splitlines():
+        stripped = line.strip()
+        match = re.match(r"out_time_(?:us|ms)=(\d+)", stripped)
+        if match:
+            seconds = int(match.group(1)) / 1_000_000
+            if math.isfinite(seconds) and seconds > 0:
+                duration = seconds
+            continue
+        time_match = re.match(r"out_time=(\d+):(\d+):(\d+(?:\.\d+)?)", stripped)
+        if time_match:
+            hours, minutes, secs = time_match.groups()
+            seconds = int(hours) * 3600 + int(minutes) * 60 + float(secs)
+            if math.isfinite(seconds) and seconds > 0:
+                duration = seconds
+    return duration
+
+
+def _probe_duration_via_ffmpeg(input_path: Path) -> Optional[float]:
+    """当容器头缺少时长信息（如浏览器录制的 WebM）时，用 ffmpeg 扫描实际时长。"""
+    commands = (
+        [
+            "ffmpeg", "-hide_banner", "-nostats", "-progress", "pipe:1",
+            "-vn", "-i", str(input_path), "-c", "copy", "-f", "null", "-",
+        ],
+        [
+            "ffmpeg", "-hide_banner", "-nostats", "-progress", "pipe:1",
+            "-vn", "-i", str(input_path), "-f", "null", "-",
+        ],
+    )
+    for command in commands:
+        try:
+            result = run_audio_command(command)
+        except RuntimeError:
+            continue
+        duration = _parse_ffmpeg_progress_duration(result.stdout)
+        if duration is not None:
+            return duration
+    return None
+
+
 def probe_duration(input_path: Path) -> float:
-    """使用 ffprobe 获取音频时长。"""
+    """使用 ffprobe 获取音频时长，容器头缺失时长时回退到 ffmpeg 扫描。"""
     try:
         result = run_audio_command([
             "ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -85,13 +139,24 @@ def probe_duration(input_path: Path) -> float:
             "FFmpeg 无法识别或解码这个文件；可解码的媒体会自动切片后转写。"
             f"原始错误：{detail}"
         ) from exc
+    raw_duration = result.stdout.strip()
+    duration = _parse_positive_duration(raw_duration)
+    if duration is not None:
+        return duration
+
+    # Chrome MediaRecorder 等录制的 WebM/MKV 文件常缺少容器头 Duration，
+    # ffprobe 会返回 N/A；回退用 ffmpeg 扫描音频流获取真实时长。
+    fallback_duration = _probe_duration_via_ffmpeg(input_path)
+    if fallback_duration is not None:
+        return fallback_duration
+
     try:
-        duration = float(result.stdout.strip())
+        parsed = float(raw_duration)
     except ValueError as exc:
         raise RuntimeError("无法读取音频时长") from exc
-    if not math.isfinite(duration) or duration <= 0:
+    if not math.isfinite(parsed) or parsed <= 0:
         raise RuntimeError("音频时长无效")
-    return duration
+    return parsed
 
 
 def speech_intervals(
