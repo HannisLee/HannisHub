@@ -1834,4 +1834,4 @@
   - 后端新增 `server/t3code_proxy.py` 并在 `app.py` 挂载 `/t3code` 页面及 `/t3code/proxy/{path}` HTTP + WebSocket 反向代理（仅管理员可访问）；服务端自动签发并缓存 T3 Code Bearer 会话令牌（不向浏览器暴露），改写同源 `iframe` 响应头并在 HTML/CSS 转发时注入前端路径前缀垫片，完整支持 T3 Code 原生界面、API 与 WebSocket。
   - 前端新增 `frontend/app/t3code/page.tsx`（`AppShell` 全高 `iframe`）与 `code` 图标，在左侧栏「设置」分组新增「T3 Code」入口（仅管理员可见）；重新构建前端并重启 `hannishub.service`。
   - 新增 `tests/test_t3code_proxy.py` 单元测试，同步更新 `spec.md`。
-  - 扩展 `server/t3code_proxy.py` 与 `app.py` 支持远端 T3 Code 独立直达代理 `/t3code/remote/{target}/{path}`（HTTP + WebSocket，自动经 SSH 签发远端 Bearer 令牌）；已在 `ISLAB-71`、`ISLAB-38` 部署独立数据目录的 T3 Code 后台服务，通过本机加密 SSH 隧道（`t3code-tunnel-71.service` / `t3code-tunnel-38.service`）以 `full-access` 链接至入口机，并开放 `/t3code/remote/71/` 与 `/t3code/remote/38/` 直达入口。
+  - 扩展 `server/t3code_proxy.py` 与 `app.py` 支持远端 T3 Code 独立直达代理 `/t3code/remote/{target}/{path}`（HTTP + WebSocket，自动经 SSH 签发远端 Bearer 令牌）与 `GET /api/t3code/targets` 目标列表接口；已在 `ISLAB-71`、`ISLAB-38` 部署独立数据目录的 T3 Code 后台服务，通过本机加密 SSH 隧道（`t3code-tunnel-71.service` / `t3code-tunnel-38.service`）以 `full-access` 链接至入口机，并在 `/t3code` 页面顶部新增多服务器保活切换栏（`本机` / `ISLAB-71` / `ISLAB-38`，含刷新与新标签页打开）。

@@ -383,6 +383,13 @@ async def t3code_page():
     return await _new_frontend_route("t3code")
 
 
+@app.get("/api/t3code/targets")
+async def t3code_targets(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "T3 Code 仅对管理员开放")
+    return {"targets": t3code_proxy.list_targets()}
+
+
 @app.get(t3code_proxy.PREFIX_NO_SLASH, include_in_schema=False)
 async def t3code_proxy_root(request: Request):
     if not is_terminal_admin(current_username(request.session)):

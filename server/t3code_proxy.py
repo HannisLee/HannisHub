@@ -235,6 +235,31 @@ def _local_target() -> ProxyTarget:
     return ProxyTarget(key="local", port=port, prefix_no_slash=PREFIX_NO_SLASH)
 
 
+def list_targets() -> list[dict[str, str]]:
+    """返回本机及已配置的远端 T3 Code 代理目标列表，供前端切换栏展示。"""
+    items: list[dict[str, str]] = [
+        {"id": "local", "label": "本机", "url": PREFIX},
+    ]
+    settings = get_settings_section("t3code")
+    remotes = settings.get("remotes") if isinstance(settings, dict) else None
+    if isinstance(remotes, dict):
+        for name, entry in remotes.items():
+            if not isinstance(name, str) or not TARGET_NAME_RE.match(name) or not isinstance(entry, dict):
+                continue
+            port = entry.get("port")
+            if type(port) is not int or not 1 <= port <= 65535:
+                continue
+            label = entry.get("label") if isinstance(entry.get("label"), str) and entry.get("label").strip() else (
+                entry.get("ssh_host") if isinstance(entry.get("ssh_host"), str) and entry.get("ssh_host").strip() else name
+            )
+            items.append({
+                "id": name,
+                "label": label.strip(),
+                "url": f"{REMOTE_PREFIX}{name}/",
+            })
+    return items
+
+
 def resolve_remote_target(name: str) -> ProxyTarget:
     if not TARGET_NAME_RE.match(name):
         raise HTTPException(404, "T3 Code 远端目标不存在")
