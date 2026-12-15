@@ -73,6 +73,17 @@ class T3CodeProxyTest(unittest.TestCase):
         self.assertEqual(headers["content-security-policy"], "frame-ancestors 'self'")
         self.assertEqual(headers["location"], "/t3code/proxy/threads/123?tab=diff")
 
+    def test_remote_target_rewrite_and_upstream_url(self):
+        target = t3code_proxy.ProxyTarget(key="remote:71", port=13771, prefix_no_slash="/t3code/remote/71")
+        self.assertEqual(
+            t3code_proxy._upstream_url(_DummyConnection("/t3code/remote/71/api/projects"), "http", target),
+            "http://127.0.0.1:13771/api/projects",
+        )
+        html = '<head><script type="module" src="/assets/app.js"></script></head>'
+        out = t3code_proxy._rewrite_html(html, target.prefix_no_slash)
+        self.assertIn('const P = "/t3code/remote/71";', out)
+        self.assertIn('src="/t3code/remote/71/assets/app.js"', out)
+
 
 if __name__ == "__main__":
     unittest.main()

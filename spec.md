@@ -255,7 +255,8 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
   - `GET /t3code/proxy`：307 重定向至 `/t3code/proxy/`。
   - `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /t3code/proxy/{path}`：将路径剥离 `/t3code/proxy` 前缀后转发到本机 T3 Code，并在代理层自动通过 `t3 auth session issue` 签发与缓存服务端 Bearer 令牌（不向浏览器暴露），使已登录 Hub 的管理员免手动配对直接进入；对 `text/html` 响应改写根相对资源路径并注入轻量运行时路由/请求前缀垫片，将 `X-Frame-Options` 与 `Content-Security-Policy` 调整为允许同源 `iframe` 嵌入；对 `text/css` 改写根相对 `url(...)`；其余接口与流式响应直接透传。
   - `WebSocket /t3code/proxy/{path}`：校验管理员会话与来源后，携服务端 Bearer 令牌转发至 `ws://127.0.0.1:<port>/{path}`（支持 `/ws`、`/ws/voice` 等）。
-- 可选配置（根 `settings.json`）：`"t3code": {"backend_port": 3773, "cli_path": ""}`；`cli_path` 留空时依次探测 `~/.local/bin/t3` 与 `PATH`。重启 Hub 时 `t3code.service` 独立保持运行。
+  - `GET /t3code/remote/{target}`、`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /t3code/remote/{target}/{path}`、`WebSocket /t3code/remote/{target}/{path}`：按 `settings.json` 中 `t3code.remotes.<target>` 配置（`port`、`ssh_host`、`base_dir`），经 SSH 隧道将远端 T3 Code 代理为管理员直达网页（例如 `/t3code/remote/71/`、`/t3code/remote/38/`），自动经 SSH 签发并缓存对应远端 Bearer 令牌，方便单独登录与配置远端环境。
+- 可选配置（根 `settings.json`）：`"t3code": {"backend_port": 3773, "cli_path": "", "remotes": {"71": {"port": 13771, "ssh_host": "ISLAB-71", "base_dir": "/var/tmp/t3code-han.li"}}}`；`cli_path` 留空时依次探测 `~/.local/bin/t3` 与 `PATH`。重启 Hub 时 `t3code.service` 与 SSH 隧道独立保持运行。
 
 ### Hub API
 

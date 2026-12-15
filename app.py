@@ -412,6 +412,42 @@ async def t3code_socket(websocket: WebSocket):
     await t3code_proxy.stream(websocket)
 
 
+@app.get(t3code_proxy.REMOTE_PREFIX + "{target}", include_in_schema=False)
+async def t3code_remote_root(target: str, request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "T3 Code 仅对管理员开放")
+    resolved = t3code_proxy.resolve_remote_target(target)
+    return RedirectResponse(url=resolved.prefix, status_code=307)
+
+
+@app.api_route(
+    t3code_proxy.REMOTE_PREFIX + "{target}/{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def t3code_remote_resource(target: str, request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "T3 Code 仅对管理员开放")
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(403, "请求来源不受信任")
+    resolved = t3code_proxy.resolve_remote_target(target)
+    return await t3code_proxy.resource(request, target=resolved)
+
+
+@app.websocket(t3code_proxy.REMOTE_PREFIX + "{target}/{path:path}")
+async def t3code_remote_socket(target: str, websocket: WebSocket):
+    if (not is_terminal_admin(current_username(websocket.session))
+            or not websocket.headers.get("origin") or not _websocket_origin_allowed(websocket)):
+        await websocket.close(code=4403)
+        return
+    try:
+        resolved = t3code_proxy.resolve_remote_target(target)
+    except HTTPException:
+        await websocket.close(code=4404)
+        return
+    await t3code_proxy.stream(websocket, target=resolved)
+
+
 @app.post("/api/chat-lobby/desk-browser/start")
 async def start_desk_browser(request: Request):
     owner = _require_user(request)

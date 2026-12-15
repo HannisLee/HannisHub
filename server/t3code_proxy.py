@@ -1,13 +1,15 @@
-"""把管理员页面、接口与 WebSocket 流转发给本机独立的 T3 Code 服务。"""
+"""把管理员页面、接口与 WebSocket 流转发给本机及已配置的远端 T3 Code 服务。"""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shutil
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -23,8 +25,10 @@ LOG = logging.getLogger("hannishub.t3code_proxy")
 
 PREFIX = "/t3code/proxy/"
 PREFIX_NO_SLASH = "/t3code/proxy"
+REMOTE_PREFIX = "/t3code/remote/"
 DEFAULT_PORT = 3773
 TOKEN_TTL_SECONDS = 29 * 24 * 3600
+TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 # 不透传给上游的请求头（hop-by-hop、cookie、来源与压缩协商由代理层控制）
 STRIP_REQUEST_HEADERS = {
@@ -60,13 +64,27 @@ STRIP_RESPONSE_HEADERS = {
     "x-frame-options",
 }
 
-_token_lock = asyncio.Lock()
-_cached_token: str | None = None
-_cached_token_expires_at: float = 0.0
 
-_HTML_SHIM = """<script data-hannishub-t3code-shim="1">
+@dataclass(frozen=True)
+class ProxyTarget:
+    key: str
+    port: int
+    prefix_no_slash: str
+    ssh_host: str = ""
+    base_dir: str = ""
+    remote_cli: str = "/home/han.li/.local/bin/t3"
+
+    @property
+    def prefix(self) -> str:
+        return self.prefix_no_slash + "/"
+
+
+_token_locks: dict[str, asyncio.Lock] = {}
+_cached_tokens: dict[str, tuple[str, float]] = {}
+
+_HTML_SHIM_TEMPLATE = """<script data-hannishub-t3code-shim="1">
 (() => {
-  const P = "/t3code/proxy";
+  const P = __PREFIX_JSON__;
   const prefixPath = (path) => {
     if (!path || typeof path !== "string") return path;
     if (path === P || path.startsWith(P + "/")) return path;
@@ -106,7 +124,7 @@ _HTML_SHIM = """<script data-hannishub-t3code-shim="1">
     return input;
   };
 
-  // 将 iframe 路径归一化到根路径，让 T3 Code 原生前端路由正常工作
+  // 将页面路径归一化到根路径，让 T3 Code 原生前端路由正常工作
   if (window.location.pathname === P || window.location.pathname.startsWith(P + "/")) {
     const stripped = window.location.pathname.slice(P.length) || "/";
     window.history.replaceState(window.history.state, "", stripped + window.location.search + window.location.hash);
@@ -208,16 +226,37 @@ _HTML_SHIM = """<script data-hannishub-t3code-shim="1">
 })();
 </script>"""
 
-_HTML_ATTR_RE = re.compile(r"""(\b(?:src|href)\s*=\s*["'])(/(?!/|t3code/proxy(?:/|$)))""", re.IGNORECASE)
-_CSS_URL_RE = re.compile(r"""(url\(\s*["']?)(/(?!/|t3code/proxy(?:/|$)))""", re.IGNORECASE)
 
-
-def _backend_port() -> int:
+def _local_target() -> ProxyTarget:
     settings = get_settings_section("t3code")
     port = settings.get("backend_port", DEFAULT_PORT) if isinstance(settings, dict) else DEFAULT_PORT
     if type(port) is not int or not 1 <= port <= 65535:
         raise HTTPException(503, "T3 Code 后台端口配置无效")
-    return port
+    return ProxyTarget(key="local", port=port, prefix_no_slash=PREFIX_NO_SLASH)
+
+
+def resolve_remote_target(name: str) -> ProxyTarget:
+    if not TARGET_NAME_RE.match(name):
+        raise HTTPException(404, "T3 Code 远端目标不存在")
+    settings = get_settings_section("t3code")
+    remotes = settings.get("remotes") if isinstance(settings, dict) else None
+    entry = remotes.get(name) if isinstance(remotes, dict) else None
+    if not isinstance(entry, dict):
+        raise HTTPException(404, "T3 Code 远端目标未配置")
+    port = entry.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise HTTPException(503, "T3 Code 远端端口配置无效")
+    ssh_host = entry.get("ssh_host", "") if isinstance(entry.get("ssh_host"), str) else ""
+    base_dir = entry.get("base_dir", "") if isinstance(entry.get("base_dir"), str) else ""
+    remote_cli = entry.get("cli_path", "") if isinstance(entry.get("cli_path"), str) else ""
+    return ProxyTarget(
+        key=f"remote:{name}",
+        port=port,
+        prefix_no_slash=f"{REMOTE_PREFIX}{name}",
+        ssh_host=ssh_host.strip(),
+        base_dir=base_dir.strip(),
+        remote_cli=remote_cli.strip() or "/home/han.li/.local/bin/t3",
+    )
 
 
 def _resolve_t3_cli() -> str | None:
@@ -233,25 +272,47 @@ def _resolve_t3_cli() -> str | None:
     return shutil.which("t3")
 
 
-async def _get_bearer_token(*, force_refresh: bool = False) -> str | None:
-    """签发并缓存本机 T3 Code 访问令牌，避免每次打开标签页重复配对。"""
-    global _cached_token, _cached_token_expires_at
+async def _get_bearer_token(target: ProxyTarget | None = None, *, force_refresh: bool = False) -> str | None:
+    """按目标签发并缓存 T3 Code 访问令牌，避免每次打开页面重复配对。"""
+    resolved = target or _local_target()
     now = time.monotonic()
-    if not force_refresh and _cached_token and now < _cached_token_expires_at:
-        return _cached_token
+    cached = _cached_tokens.get(resolved.key)
+    if not force_refresh and cached and now < cached[1]:
+        return cached[0]
 
-    async with _token_lock:
+    lock = _token_locks.setdefault(resolved.key, asyncio.Lock())
+    async with lock:
         now = time.monotonic()
-        if not force_refresh and _cached_token and now < _cached_token_expires_at:
-            return _cached_token
+        cached = _cached_tokens.get(resolved.key)
+        if not force_refresh and cached and now < cached[1]:
+            return cached[0]
 
-        cli = _resolve_t3_cli()
-        if not cli:
-            LOG.warning("未找到 t3 命令，无法自动签发 T3 Code 会话令牌")
-            return None
-
-        try:
-            proc = await asyncio.create_subprocess_exec(
+        if resolved.ssh_host:
+            cmd = [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                resolved.ssh_host,
+                resolved.remote_cli,
+                "auth",
+                "session",
+                "issue",
+                "--label",
+                "hannishub-proxy",
+                "--ttl",
+                "30d",
+                "--token-only",
+            ]
+            if resolved.base_dir:
+                cmd.extend(["--base-dir", resolved.base_dir])
+        else:
+            cli = _resolve_t3_cli()
+            if not cli:
+                LOG.warning("未找到 t3 命令，无法自动签发 T3 Code 会话令牌")
+                return None
+            cmd = [
                 cli,
                 "auth",
                 "session",
@@ -261,55 +322,75 @@ async def _get_bearer_token(*, force_refresh: bool = False) -> str | None:
                 "--ttl",
                 "30d",
                 "--token-only",
+            ]
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15)
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=20)
         except (OSError, TimeoutError) as error:
-            LOG.warning("签发 T3 Code 会话令牌失败：%s", error)
+            LOG.warning("签发 T3 Code 会话令牌失败（%s）：%s", resolved.key, error)
             return None
 
         if proc.returncode != 0:
-            LOG.warning("签发 T3 Code 会话令牌失败（退出码 %s）：%s", proc.returncode, stderr.decode("utf-8", errors="replace").strip())
+            LOG.warning(
+                "签发 T3 Code 会话令牌失败（%s，退出码 %s）：%s",
+                resolved.key,
+                proc.returncode,
+                stderr.decode("utf-8", errors="replace").strip(),
+            )
             return None
 
         token = stdout.decode("utf-8", errors="replace").strip()
         if not token:
             return None
-        _cached_token = token
-        _cached_token_expires_at = time.monotonic() + TOKEN_TTL_SECONDS
-        return _cached_token
+        _cached_tokens[resolved.key] = (token, time.monotonic() + TOKEN_TTL_SECONDS)
+        return token
 
 
-def _upstream_url(connection: Request | WebSocket, scheme: str) -> str:
-    port = _backend_port()
+def _upstream_url(connection: Request | WebSocket, scheme: str, target: ProxyTarget | None = None) -> str:
+    resolved = target or _local_target()
     path = connection.scope["path"]
-    if path == PREFIX_NO_SLASH:
+    if path == resolved.prefix_no_slash:
         subpath = "/"
-    elif path.startswith(PREFIX):
-        subpath = "/" + path[len(PREFIX):]
+    elif path.startswith(resolved.prefix):
+        subpath = "/" + path[len(resolved.prefix):]
     else:
         raise HTTPException(404, "T3 Code 资源路径无效")
     if "\\" in subpath or any(part in {".", ".."} for part in subpath.split("/")):
         raise HTTPException(404, "T3 Code 资源路径无效")
     query = connection.scope["query_string"].decode("ascii", errors="replace")
-    return f"{scheme}://127.0.0.1:{port}{quote(subpath, safe='/:@!$&\'()*+,;=')}" + (f"?{query}" if query else "")
+    return f"{scheme}://127.0.0.1:{resolved.port}{quote(subpath, safe='/:@!$&\'()*+,;=')}" + (f"?{query}" if query else "")
 
 
-def _rewrite_html(html: str) -> str:
-    rewritten = _HTML_ATTR_RE.sub(r"\1/t3code/proxy\2", html)
+def _rewrite_html(html: str, prefix_no_slash: str = PREFIX_NO_SLASH) -> str:
+    escaped = re.escape(prefix_no_slash.lstrip("/"))
+    attr_re = re.compile(rf"""(\b(?:src|href)\s*=\s*["'])(/(?!/|{escaped}(?:/|$)))""", re.IGNORECASE)
+    rewritten = attr_re.sub(rf"\1{prefix_no_slash}\2", html)
+    shim = _HTML_SHIM_TEMPLATE.replace("__PREFIX_JSON__", json.dumps(prefix_no_slash))
     head_match = re.search(r"<head\b[^>]*>", rewritten, flags=re.IGNORECASE)
     if head_match:
         insert_at = head_match.end()
-        return rewritten[:insert_at] + "\n" + _HTML_SHIM + rewritten[insert_at:]
-    return _HTML_SHIM + "\n" + rewritten
+        return rewritten[:insert_at] + "\n" + shim + rewritten[insert_at:]
+    return shim + "\n" + rewritten
 
 
-def _rewrite_css(css: str) -> str:
-    return _CSS_URL_RE.sub(r"\1/t3code/proxy\2", css)
+def _rewrite_css(css: str, prefix_no_slash: str = PREFIX_NO_SLASH) -> str:
+    escaped = re.escape(prefix_no_slash.lstrip("/"))
+    css_re = re.compile(rf"""(url\(\s*["']?)(/(?!/|{escaped}(?:/|$)))""", re.IGNORECASE)
+    return css_re.sub(rf"\1{prefix_no_slash}\2", css)
 
 
-def _build_response_headers(upstream: httpx.Response, upstream_url: str, *, include_content_encoding: bool) -> dict[str, str]:
+def _build_response_headers(
+    upstream: httpx.Response,
+    upstream_url: str,
+    *,
+    include_content_encoding: bool,
+    prefix_no_slash: str = PREFIX_NO_SLASH,
+) -> dict[str, str]:
     headers: dict[str, str] = {}
     for name, value in upstream.headers.items():
         lower = name.lower()
@@ -324,18 +405,20 @@ def _build_response_headers(upstream: httpx.Response, upstream_url: str, *, incl
     headers["x-content-type-options"] = "nosniff"
     headers.setdefault("cross-origin-resource-policy", "same-origin")
 
+    prefix = prefix_no_slash + "/"
     location = upstream.headers.get("location")
     if location and upstream.is_redirect:
         target = urlsplit(urljoin(upstream_url, location))
         upstream_parsed = urlsplit(upstream_url)
         if target.netloc == upstream_parsed.netloc:
-            next_path = target.path if target.path.startswith(PREFIX) else f"{PREFIX_NO_SLASH}{target.path or '/'}"
+            next_path = target.path if target.path.startswith(prefix) else f"{prefix_no_slash}{target.path or '/'}"
             headers["location"] = target._replace(scheme="", netloc="", path=next_path).geturl()
     return headers
 
 
-async def resource(request: Request) -> Response:
-    url = _upstream_url(request, "http")
+async def resource(request: Request, target: ProxyTarget | None = None) -> Response:
+    resolved = target or _local_target()
+    url = _upstream_url(request, "http", resolved)
     body_bytes = await request.body()
 
     async def _send(force_refresh: bool = False) -> tuple[httpx.AsyncClient, httpx.Response]:
@@ -344,7 +427,7 @@ async def resource(request: Request) -> Response:
             for name, value in request.headers.items()
             if name.lower() not in STRIP_REQUEST_HEADERS and not name.lower().startswith("sec-fetch-")
         }
-        token = await _get_bearer_token(force_refresh=force_refresh)
+        token = await _get_bearer_token(resolved, force_refresh=force_refresh)
         if token and "authorization" not in {k.lower() for k in headers}:
             headers["authorization"] = f"Bearer {token}"
         client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=5), trust_env=False)
@@ -354,7 +437,7 @@ async def resource(request: Request) -> Response:
             return client, upstream
         except httpx.HTTPError as error:
             await client.aclose()
-            raise HTTPException(503, "T3 Code 服务暂不可用，请确认 t3code.service 已启动") from error
+            raise HTTPException(503, "T3 Code 服务暂不可用，请确认对应服务与隧道已启动") from error
         except BaseException:
             await client.aclose()
             raise
@@ -376,8 +459,17 @@ async def resource(request: Request) -> Response:
             await upstream.aclose()
             await client.aclose()
         text = raw.decode("utf-8", errors="replace")
-        rewritten = _rewrite_html(text) if is_html else _rewrite_css(text)
-        headers = _build_response_headers(upstream, url, include_content_encoding=False)
+        rewritten = (
+            _rewrite_html(text, resolved.prefix_no_slash)
+            if is_html
+            else _rewrite_css(text, resolved.prefix_no_slash)
+        )
+        headers = _build_response_headers(
+            upstream,
+            url,
+            include_content_encoding=False,
+            prefix_no_slash=resolved.prefix_no_slash,
+        )
         if is_html:
             headers["cache-control"] = "no-store"
         return Response(
@@ -386,7 +478,12 @@ async def resource(request: Request) -> Response:
             headers=headers,
         )
 
-    headers = _build_response_headers(upstream, url, include_content_encoding=True)
+    headers = _build_response_headers(
+        upstream,
+        url,
+        include_content_encoding=True,
+        prefix_no_slash=resolved.prefix_no_slash,
+    )
 
     async def body():
         try:
@@ -399,16 +496,16 @@ async def resource(request: Request) -> Response:
     return StreamingResponse(body(), status_code=upstream.status_code, headers=headers)
 
 
-async def stream(websocket: WebSocket) -> None:
+async def stream(websocket: WebSocket, target: ProxyTarget | None = None) -> None:
     try:
-        url = _upstream_url(websocket, "ws")
-        port = _backend_port()
+        resolved = target or _local_target()
+        url = _upstream_url(websocket, "ws", resolved)
     except HTTPException:
         await websocket.close(code=4404)
         return
 
-    token = await _get_bearer_token(force_refresh=False)
-    extra_headers: dict[str, str] = {"Origin": f"http://127.0.0.1:{port}"}
+    token = await _get_bearer_token(resolved, force_refresh=False)
+    extra_headers: dict[str, str] = {"Origin": f"http://127.0.0.1:{resolved.port}"}
     if token:
         extra_headers["Authorization"] = f"Bearer {token}"
 
