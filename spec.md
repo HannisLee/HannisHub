@@ -247,6 +247,16 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 - 工位 Chrome 无外部网络接口，经同账号网关连接公网 IPv4 的 TCP 80 和 443 端口，DNS 在网关解析，阻止私网、回环、链路本地及宿主机接口地址。画面网关绑定宿主回环，连接使用 Hub 派生密钥。Hub 从固定镜像提取嵌入客户端，浏览器容器不向 Hub 提供网页脚本。个人容器不挂载宿主文件、Docker 套接字或其他用户数据。
 - Hub 运行用户需要操作 Docker 容器和卷的权限。工位浏览器首次使用时自动启动，最近一次画面连接断开后默认保留 30 分钟，最多同时运行 6 个个人 Chrome。根 `settings.json` 可配置 `"desk_browser": {"max_active": 6, "idle_minutes": 30}`。现有 Hub HTTPS 入口承担全部外部访问。
 
+### T3 Code 嵌入式代理
+
+- 管理员可从侧栏「设置 → T3 Code」进入 `/t3code`，在 Hub 页面中通过全高 `iframe`（`src="/t3code/proxy/"`）直接使用本机独立运行的 T3 Code（`t3code.service`，默认监听 `127.0.0.1:3773`），不修改 T3 Code 原生代码与前端产物。
+- 后端代理（`server/t3code_proxy.py`）提供：
+  - `GET /t3code`、`/t3code/`：托管统一前端页面，仅管理员可访问。
+  - `GET /t3code/proxy`：307 重定向至 `/t3code/proxy/`。
+  - `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /t3code/proxy/{path}`：将路径剥离 `/t3code/proxy` 前缀后转发到本机 T3 Code，并在代理层自动通过 `t3 auth session issue` 签发与缓存服务端 Bearer 令牌（不向浏览器暴露），使已登录 Hub 的管理员免手动配对直接进入；对 `text/html` 响应改写根相对资源路径并注入轻量运行时路由/请求前缀垫片，将 `X-Frame-Options` 与 `Content-Security-Policy` 调整为允许同源 `iframe` 嵌入；对 `text/css` 改写根相对 `url(...)`；其余接口与流式响应直接透传。
+  - `WebSocket /t3code/proxy/{path}`：校验管理员会话与来源后，携服务端 Bearer 令牌转发至 `ws://127.0.0.1:<port>/{path}`（支持 `/ws`、`/ws/voice` 等）。
+- 可选配置（根 `settings.json`）：`"t3code": {"backend_port": 3773, "cli_path": ""}`；`cli_path` 留空时依次探测 `~/.local/bin/t3` 与 `PATH`。重启 Hub 时 `t3code.service` 独立保持运行。
+
 ### Hub API
 
 | 方法 | 路径 | 功能 |

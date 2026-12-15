@@ -43,7 +43,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import desk_browser, remote_browser, terminal_commands, terminal_client, terminal_notify
+from server import desk_browser, remote_browser, t3code_proxy, terminal_commands, terminal_client, terminal_notify
 from server import gaussian_viewer
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
@@ -375,6 +375,41 @@ async def browser_socket(websocket: WebSocket):
         await websocket.close(code=4403)
         return
     await remote_browser.stream(websocket)
+
+
+@app.get("/t3code", include_in_schema=False)
+@app.get("/t3code/", include_in_schema=False)
+async def t3code_page():
+    return await _new_frontend_route("t3code")
+
+
+@app.get(t3code_proxy.PREFIX_NO_SLASH, include_in_schema=False)
+async def t3code_proxy_root(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "T3 Code 仅对管理员开放")
+    return RedirectResponse(url=t3code_proxy.PREFIX, status_code=307)
+
+
+@app.api_route(
+    t3code_proxy.PREFIX + "{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def t3code_resource(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "T3 Code 仅对管理员开放")
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(403, "请求来源不受信任")
+    return await t3code_proxy.resource(request)
+
+
+@app.websocket(t3code_proxy.PREFIX + "{path:path}")
+async def t3code_socket(websocket: WebSocket):
+    if (not is_terminal_admin(current_username(websocket.session))
+            or not websocket.headers.get("origin") or not _websocket_origin_allowed(websocket)):
+        await websocket.close(code=4403)
+        return
+    await t3code_proxy.stream(websocket)
 
 
 @app.post("/api/chat-lobby/desk-browser/start")

@@ -1827,3 +1827,10 @@
 - 修复浏览器录制的 WebM/MKV 等缺少容器头 `Duration` 字段的音频在 ASR 转写时报错「无法读取音频时长」的问题（`model_manager/asr_audio.py`）：
   - `probe_duration()` 在 `ffprobe` 返回 `N/A` 或无效时长时，自动回退使用 `ffmpeg -c copy -f null -` 快速扫描音频流获取真实时长，若流复制无有效时间戳则再回退解码扫描。
   - 在 `model_manager/test_asr.py` 补充无容器头时长的回退与失败路径单元测试。
+
+
+### v0.3.69 — 2026-12-15
+- 服务器安装并启用 T3 Code 0.1.16 后台服务（`t3code.service`，监听 `127.0.0.1:3773`），并在 HannisHub 内集成免改原生代码的嵌入式反向代理与侧栏入口：
+  - 后端新增 `server/t3code_proxy.py` 并在 `app.py` 挂载 `/t3code` 页面及 `/t3code/proxy/{path}` HTTP + WebSocket 反向代理（仅管理员可访问）；服务端自动签发并缓存 T3 Code Bearer 会话令牌（不向浏览器暴露），改写同源 `iframe` 响应头并在 HTML/CSS 转发时注入前端路径前缀垫片，完整支持 T3 Code 原生界面、API 与 WebSocket。
+  - 前端新增 `frontend/app/t3code/page.tsx`（`AppShell` 全高 `iframe`）与 `code` 图标，在左侧栏「设置」分组新增「T3 Code」入口（仅管理员可见）；重新构建前端并重启 `hannishub.service`。
+  - 新增 `tests/test_t3code_proxy.py` 单元测试，同步更新 `spec.md`。
