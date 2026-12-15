@@ -259,6 +259,17 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
   - `GET /t3code/remote/{target}`、`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /t3code/remote/{target}/{path}`、`WebSocket /t3code/remote/{target}/{path}`：按 `settings.json` 中 `t3code.remotes.<target>` 配置（`port`、`ssh_host`、`base_dir`），经 SSH 隧道将远端 T3 Code 代理为管理员直达网页（例如 `/t3code/remote/71/`、`/t3code/remote/38/`），自动经 SSH 签发并缓存对应远端 Bearer 令牌，方便单独登录与配置远端环境。
 - 可选配置（根 `settings.json`）：`"t3code": {"backend_port": 3773, "cli_path": "", "remotes": {"71": {"port": 13771, "ssh_host": "ISLAB-71", "base_dir": "/var/tmp/t3code-han.li"}}}`；`cli_path` 留空时依次探测 `~/.local/bin/t3` 与 `PATH`。重启 Hub 时 `t3code.service` 与 SSH 隧道独立保持运行。
 
+### 集群 GPU 监控（Grafana 内网嵌入式代理）
+
+- 管理员可从侧栏「模型管理 → 集群 GPU」进入 `/gpu-monitor`，全高 `iframe` 嵌入内网 Grafana 看板，顶部提供「刷新」与「新标签页打开」按钮；所有流量经 Hub 后端同源反向代理，外网或 HTTPS 访问 Hub 时无需浏览器直连内网地址。
+- 后端代理（`server/grafana_proxy.py`）提供：
+  - `GET /gpu-monitor`、`/gpu-monitor/`：托管统一前端页面，仅管理员可访问。
+  - `GET /api/gpu-monitor/config`：仅管理员可访问，返回当前配置的同源代理嵌入地址 `embed_url` 与 `proxy_prefix`。
+  - `GET /gpu-monitor/proxy`：307 重定向至默认看板的代理路径。
+  - `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /gpu-monitor/proxy/{path}`：将路径剥离 `/gpu-monitor/proxy` 前缀后转发至内网 Grafana（默认 `http://frp-cup.com:18013`）；对 `text/html` 响应改写 `<base href>`、`"appSubUrl"` 与根相对资源路径，移除模块脚本上的 `crossorigin="anonymous"`（保证携带 Hub 登录态 Cookie），并注入轻量运行时垫片同步 `window.grafanaBootData` 与请求前缀；将 `X-Frame-Options` 与 `Content-Security-Policy` 调整为允许同源 `iframe` 嵌入并剥离上游 `Set-Cookie`；对 `text/css` 改写根相对 `url(...)`；其余 API 与静态资源流式透传。
+  - `WebSocket /gpu-monitor/proxy/{path}`：校验管理员会话与来源后转发至上游 Grafana Live WebSocket。
+- 可选配置（根 `settings.json`）：`"grafana": {"upstream_base_url": "http://frp-cup.com:18013", "default_path": "/d/QGG3e8J4k/gpu-monitor?orgId=1&refresh=5s&from=now-15m&to=now&timezone=browser&var-instance=$__all&var-Filters="}`，未配置时使用上述默认值。
+
 ### Hub API
 
 | 方法 | 路径 | 功能 |

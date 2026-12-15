@@ -1835,3 +1835,9 @@
   - 前端新增 `frontend/app/t3code/page.tsx`（`AppShell` 全高 `iframe`）与 `code` 图标，在左侧栏「设置」分组新增「T3 Code」入口（仅管理员可见）；重新构建前端并重启 `hannishub.service`。
   - 新增 `tests/test_t3code_proxy.py` 单元测试，同步更新 `spec.md`。
   - 扩展 `server/t3code_proxy.py` 与 `app.py` 支持远端 T3 Code 独立直达代理 `/t3code/remote/{target}/{path}`（HTTP + WebSocket，自动经 SSH 签发远端 Bearer 令牌）与 `GET /api/t3code/targets` 目标列表接口；已在 `ISLAB-71`、`ISLAB-38` 部署独立数据目录的 T3 Code 后台服务，通过本机加密 SSH 隧道（`t3code-tunnel-71.service` / `t3code-tunnel-38.service`）以 `full-access` 链接至入口机，并在 `/t3code` 页面顶部新增多服务器保活切换栏（`本机` / `ISLAB-71` / `ISLAB-38`，含刷新与新标签页打开）。
+
+### v0.3.70 — 2026-12-15
+- 接入内网 Grafana 集群 GPU 监控看板到左侧栏「模型管理 → 集群 GPU」（`/gpu-monitor`），通过 Hub 后端同源反向代理解决内网访问、HTTPS 混合内容与 `X-Frame-Options: deny` 拦截问题：
+  - 后端新增 `server/grafana_proxy.py` 并在 `app.py` 挂载 `/gpu-monitor` 页面、`GET /api/gpu-monitor/config` 与 `/gpu-monitor/proxy/{path}`（HTTP + WebSocket，仅管理员可访问）；支持根 `settings.json` 的 `grafana.upstream_base_url` / `grafana.default_path` 可选配置，默认指向 `http://frp-cup.com:18013` 的 `gpu-monitor` 看板。
+  - 代理层自动改写 Grafana HTML 的 `<base href>`、`appSubUrl`、`window.grafanaBootData` 与根相对路径，移除 `crossorigin="anonymous"` 以携带 Hub 会话 Cookie，改写同源 `iframe` 响应头并剥离上游 `Set-Cookie`。
+  - 前端新增 `frontend/app/gpu-monitor/page.tsx`（含刷新与新标签页打开）并在 `frontend/lib/navigation.ts` 添加侧栏入口；补充 `tests/test_grafana_proxy.py` 单元测试，完成前端构建并同步更新 `spec.md`。

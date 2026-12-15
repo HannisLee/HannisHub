@@ -46,6 +46,7 @@ export const navigation: NavGroup[] = [
     items: [
       { href: "/llama/models", label: "推理服务", icon: "models" },
       { href: "/llama/gpu", label: "GPU 监控", icon: "gpu" },
+      { href: "/gpu-monitor", label: "集群 GPU", title: "集群 GPU 监控", icon: "gpu", adminOnly: true },
       { href: "/llama/downloads", label: "模型下载", icon: "downloads" },
       { href: "/llama/asr", label: "ASR 转写", icon: "asr" },
       { href: "/llama/ocr", label: "OCR识别", icon: "documents" },

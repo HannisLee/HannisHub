@@ -43,7 +43,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import desk_browser, remote_browser, t3code_proxy, terminal_commands, terminal_client, terminal_notify
+from server import desk_browser, grafana_proxy, remote_browser, t3code_proxy, terminal_commands, terminal_client, terminal_notify
 from server import gaussian_viewer
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
@@ -453,6 +453,51 @@ async def t3code_remote_socket(target: str, websocket: WebSocket):
         await websocket.close(code=4404)
         return
     await t3code_proxy.stream(websocket, target=resolved)
+
+
+@app.get("/gpu-monitor", include_in_schema=False)
+@app.get("/gpu-monitor/", include_in_schema=False)
+async def gpu_monitor_page():
+    return await _new_frontend_route("gpu-monitor")
+
+
+@app.get("/api/gpu-monitor/config")
+async def gpu_monitor_config(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "集群 GPU 监控仅对管理员开放")
+    return {
+        "embed_url": grafana_proxy.get_embed_url(),
+        "proxy_prefix": grafana_proxy.PREFIX,
+    }
+
+
+@app.get(grafana_proxy.PREFIX_NO_SLASH, include_in_schema=False)
+async def gpu_monitor_proxy_root(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "集群 GPU 监控仅对管理员开放")
+    return RedirectResponse(url=grafana_proxy.get_embed_url(), status_code=307)
+
+
+@app.api_route(
+    grafana_proxy.PREFIX + "{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def gpu_monitor_resource(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "集群 GPU 监控仅对管理员开放")
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(403, "请求来源不受信任")
+    return await grafana_proxy.resource(request)
+
+
+@app.websocket(grafana_proxy.PREFIX + "{path:path}")
+async def gpu_monitor_socket(websocket: WebSocket):
+    if (not is_terminal_admin(current_username(websocket.session))
+            or not websocket.headers.get("origin") or not _websocket_origin_allowed(websocket)):
+        await websocket.close(code=4403)
+        return
+    await grafana_proxy.stream(websocket)
 
 
 @app.post("/api/chat-lobby/desk-browser/start")
