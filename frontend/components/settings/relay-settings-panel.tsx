@@ -8,6 +8,7 @@ import { errorMessage, formatDate } from "../../lib/format";
 import { useShell } from "../layout/shell-context";
 import { Badge, Button, Card, CardHeader, ErrorState, Field, LoadingState } from "../ui/primitives";
 import { RelayAsrCard, type AsrRelayStatus } from "./relay-asr-card";
+import { RelayPromptsCard, type PromptsRelayStatus } from "./relay-prompts-card";
 import { RelayRemoteCard } from "./relay-remote-card";
 
 type RelayConfig = {
@@ -23,6 +24,7 @@ type RelayConfig = {
   asr_upstream_base_url: string;
   asr_upstream_api_key: string;
   asr_default_model: string;
+  prompts_enabled: boolean;
 };
 
 type RelayProvider = {
@@ -45,6 +47,7 @@ type RelayStatus = {
   last_request_at: string | null;
   last_error: string | null;
   asr_status?: AsrRelayStatus;
+  prompts_status?: PromptsRelayStatus;
 };
 
 type RelayTestResult = {
@@ -397,6 +400,19 @@ export function RelaySettingsPanel() {
             <RelayAsrCard
               config={cfg}
               asrStatus={status.asr_status}
+              effectiveOrigin={effectiveOrigin}
+              onStatusUpdated={next => {
+                const typed = next as RelayStatus;
+                setStatus(typed);
+                syncForm(typed.config);
+              }}
+            />
+          ) : null}
+
+          {status.prompts_status ? (
+            <RelayPromptsCard
+              config={cfg}
+              promptsStatus={status.prompts_status}
               effectiveOrigin={effectiveOrigin}
               onStatusUpdated={next => {
                 const typed = next as RelayStatus;

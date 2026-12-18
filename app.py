@@ -93,6 +93,8 @@ llm_relay.relay_service.configure_local_asr(
     model_manager_app.get_running_asr_service,
     model_manager_app._qwen3_asr_model_from_command,
 )
+# 中转站提示词同步与本机提示词共用同一存储与互斥锁。
+llm_relay.relay_service.configure_prompt_store(prompt_service_app)
 # OCR 识别记录由 Hub 后台调用受管小米 OCR 服务。
 ocr_records.configure(model_manager_app.get_running_ocr_service)
 SERVICES: list[dict[str, str]] = [
@@ -1582,6 +1584,7 @@ class LlmRelaySettingsPayload(BaseModel):
     asr_upstream_base_url: Optional[str] = None
     asr_upstream_api_key: Optional[str] = None
     asr_default_model: Optional[str] = None
+    prompts_enabled: Optional[StrictBool] = None
 
 
 class LlmRelayAsrTestPayload(BaseModel):

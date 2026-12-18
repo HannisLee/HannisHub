@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import app as hub_app
 from core import auth, llm_relay, responses_bridge
 from model_manager import ai_settings as ai_settings_module
+from prompt_service import app as prompt_service_app
 
 
 class _MockUpstreamHandler(BaseHTTPRequestHandler):
@@ -190,9 +191,15 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         llm_relay.relay_service.asr_failed_requests = 0
         llm_relay.relay_service.asr_last_request_at = None
         llm_relay.relay_service.asr_last_error = None
+        llm_relay.relay_service.prompts_total_requests = 0
+        llm_relay.relay_service.prompts_failed_requests = 0
+        llm_relay.relay_service.prompts_last_request_at = None
+        llm_relay.relay_service.prompts_last_error = None
         llm_relay.relay_service._no_responses_bases.clear()
         self._orig_asr_provider = llm_relay.relay_service._local_asr_provider
         self._orig_asr_resolver = llm_relay.relay_service._local_asr_model_resolver
+        self._orig_prompt_settings = prompt_service_app.SETTINGS_PATH
+        prompt_service_app.SETTINGS_PATH = Path(self._tmpdir.name) / "prompt_settings.json"
 
         # 启动临时模拟内网 LLM 服务
         self._upstream = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
@@ -202,6 +209,7 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         self._thread.start()
 
     def tearDown(self):
+        prompt_service_app.SETTINGS_PATH = self._orig_prompt_settings
         llm_relay.relay_service.configure_local_asr(self._orig_asr_provider, self._orig_asr_resolver)
         self._upstream.shutdown()
         self._upstream.server_close()
@@ -589,6 +597,95 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         probe_data = r_probe.json()
         self.assertTrue(probe_data["ok"])
         self.assertEqual(probe_data["source"], "custom")
+
+    def test_prompts_relay_crud_and_sync(self):
+        client = TestClient(hub_app.app, base_url="http://testserver")
+
+        # 1. 未启用时返回 503
+        self.assertEqual(client.get("/relay/prompts").status_code, 503)
+
+        # 2. 独立启用提示词同步中转（LLM 中转保持关闭）
+        snap = llm_relay.relay_service.apply_config({
+            "enabled": False,
+            "prompts_enabled": True,
+            "relay_api_key": "sk-hub-prompt-sync",
+        })
+        self.assertTrue(snap["config"]["prompts_enabled"])
+        self.assertEqual(snap["prompts_status"]["prompt_count"], 0)
+
+        # 3. 鉴权失败 -> 401
+        self.assertEqual(
+            client.get("/relay/prompts", headers={"Authorization": "Bearer bad"}).status_code,
+            401,
+        )
+
+        headers = {"Authorization": "Bearer sk-hub-prompt-sync"}
+
+        # 4. 新增提示词，HannisHub 本机存储立即可见
+        r_create = client.post(
+            "/relay/prompts",
+            headers=headers,
+            json={"content": "第一条 Win32 语音提示词", "raw_content": "第一条语音原文"},
+        )
+        self.assertEqual(r_create.status_code, 201)
+        created = r_create.json()
+        prompt_id = created["id"]
+        self.assertEqual(created["content"], "第一条 Win32 语音提示词")
+        self.assertEqual(len(prompt_service_app._sorted_prompts()), 1)
+
+        # 5. 读取单条与列表（含关键词搜索）
+        r_get = client.get(f"/relay/prompts/{prompt_id}", headers=headers)
+        self.assertEqual(r_get.status_code, 200)
+        self.assertEqual(r_get.json()["raw_content"], "第一条语音原文")
+
+        r_list = client.get("/relay/prompts?q=Win32", headers=headers)
+        self.assertEqual(r_list.status_code, 200)
+        self.assertEqual(r_list.json()["total"], 1)
+
+        # 6. 修改内容与收藏状态
+        r_upd = client.put(
+            f"/relay/prompts/{prompt_id}",
+            headers=headers,
+            json={"content": "已润色的提示词", "polished_content": "已润色的提示词", "favorite": True},
+        )
+        self.assertEqual(r_upd.status_code, 200)
+        self.assertTrue(r_upd.json()["favorite"])
+        self.assertEqual(r_upd.json()["content"], "已润色的提示词")
+
+        # 7. 批量双向同步：新增一条 + 幂等去重 + 保护较新的服务端版本
+        r_sync = client.post(
+            "/relay/prompts/sync",
+            headers=headers,
+            json={
+                "items": [
+                    {
+                        "id": prompt_id,
+                        "content": "旧版本不应覆盖",
+                        "updated_at": "2020-01-01T00:00:00+00:00",
+                    },
+                    {
+                        "id": "win32_hist_001",
+                        "content": "本地历史迁移条目",
+                        "created_at": "2026-12-18T01:00:00+00:00",
+                        "updated_at": "2026-12-18T01:00:00+00:00",
+                    },
+                ],
+                "deleted_ids": [],
+            },
+        )
+        self.assertEqual(r_sync.status_code, 200)
+        sync_data = r_sync.json()
+        self.assertEqual(sync_data["created"], 1)
+        self.assertEqual(sync_data["skipped"], 1)
+        self.assertEqual(len(sync_data["prompts"]), 2)
+        by_id = {item["id"]: item for item in sync_data["prompts"]}
+        self.assertEqual(by_id[prompt_id]["content"], "已润色的提示词")
+        self.assertEqual(by_id["win32_hist_001"]["content"], "本地历史迁移条目")
+
+        # 8. 删除一条提示词
+        r_del = client.delete(f"/relay/prompts/{prompt_id}", headers=headers)
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(len(prompt_service_app._sorted_prompts()), 1)
 
 
 if __name__ == "__main__":

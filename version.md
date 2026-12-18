@@ -1848,3 +1848,10 @@
   - 后端扩展 `core/llm_relay.py` 与 `app.py`：在 `llm_relay` 配置新增独立开关 `asr_enabled` 及可选 `asr_upstream_base_url` / `asr_upstream_api_key` / `asr_default_model`（留空时自动复用本机运行中的受管 ASR 服务，如 `Qwen3-ASR-1.7B`）；新增 `POST /relay/v1/audio/transcriptions`（OpenAI 兼容，自动映射模型名并清洗 `<asr_text>` 标签）、`POST /relay/asr/realtime`（低延迟实时语音分片，支持 raw `audio/wav` 与 `multipart/form-data`）、`GET /relay/asr/health` 及管理员连通性探活接口 `POST /api/llm-relay/test-asr`；使用 Python 标准库解析 `multipart/form-data`，不新增外部依赖。
   - 前端新增 `frontend/components/settings/relay-asr-card.tsx` 并集成到 `/settings/relay`「中转站」页面，支持独立启停、运行状态与统计查看、接入地址复制、自定义内网 ASR 配置、一键连通性测试、curl 示例及预填当前地址与密钥的「外部实时语音接入提示词」一键复制。
   - 在 `tests/test_llm_relay.py` 补充 ASR 中转完整单元测试（本机受管 ASR、自定义上游、实时分片、标签清洗、权限与管理探活），重新构建前端并同步更新 `spec.md`。
+
+
+### v0.3.72 — 2026-12-18
+- 设置「中转站」新增「提示词云端同步中转」，支持外部/本地 Win32 客户端与 HannisHub 提示词历史双向联动与云端备份：
+  - 后端扩展 `core/llm_relay.py` 与 `app.py`：在 `llm_relay` 配置新增独立开关 `prompts_enabled`，复用中转站 `relay_api_key` 鉴权并直接共享 `prompt_service/settings.json` 与互斥锁；新增 `GET/POST /relay/prompts`、`GET/PUT/PATCH/DELETE /relay/prompts/{id}`、`PUT /relay/prompts/{id}/favorite` 及批量双向幂等同步接口 `POST /relay/prompts/sync`（兼容 `/relay/v1/prompts*` 前缀，支持 `since` / `q` / `limit` 与 `updated_at` 冲突保护）。
+  - 前端新增 `frontend/components/settings/relay-prompts-card.tsx` 并集成到 `/settings/relay`「中转站」页面，支持独立启停、云端条目数与同步统计查看、接口地址与 `curl` 复制以及预填当前地址与密钥的「Win32 同步提示词」一键复制。
+  - 在 `tests/test_llm_relay.py` 补充提示词中转增删改查与批量同步单元测试（10/10 通过），重新构建前端并同步更新 `spec.md`。

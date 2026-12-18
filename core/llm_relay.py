@@ -9,6 +9,7 @@ import re
 import secrets
 import struct
 import time
+import uuid
 from datetime import datetime, timezone
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -97,6 +98,7 @@ def _default_config() -> dict[str, Any]:
         "asr_upstream_base_url": "",
         "asr_upstream_api_key": "",
         "asr_default_model": "",
+        "prompts_enabled": False,
     }
 
 
@@ -169,6 +171,7 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
     )
     asr_upstream_api_key = str(raw.get("asr_upstream_api_key", base.get("asr_upstream_api_key", ""))).strip()
     asr_default_model = str(raw.get("asr_default_model", base.get("asr_default_model", ""))).strip()
+    prompts_enabled = bool(raw.get("prompts_enabled", base.get("prompts_enabled", False)))
 
     if enabled and not upstream_base_url and not enabled_provider_ids:
         # 若用户尚未手动配置 enabled_provider_ids（None）且 AI 能力中有可用供应商，也允许启用
@@ -188,6 +191,7 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
         "asr_upstream_base_url": asr_upstream_base_url,
         "asr_upstream_api_key": asr_upstream_api_key,
         "asr_default_model": asr_default_model,
+        "prompts_enabled": prompts_enabled,
     }
 
 
@@ -426,6 +430,16 @@ class LlmRelayService:
         self.asr_last_error: str | None = None
         self._local_asr_provider: Callable[[], dict[str, Any]] | None = None
         self._local_asr_model_resolver: Callable[[list[Any]], str] | None = None
+        # 提示词同步中转状态与提示词存储模块注入
+        self.prompts_total_requests = 0
+        self.prompts_failed_requests = 0
+        self.prompts_last_request_at: str | None = None
+        self.prompts_last_error: str | None = None
+        self._prompt_store: Any = None
+
+    def configure_prompt_store(self, prompt_module: Any) -> None:
+        """由 Hub 注入 prompt_service.app 模块，实现与本机提示词共用同一存储。"""
+        self._prompt_store = prompt_module
 
     def configure_local_asr(
         self,
@@ -569,6 +583,15 @@ class LlmRelayService:
             asr_source = "local"
         else:
             asr_source = "none"
+        prompt_count = 0
+        group_count = 0
+        if self._prompt_store is not None:
+            try:
+                p_data = self._prompt_store._read_settings()
+                prompt_count = len(p_data.get("prompts") or [])
+                group_count = len(p_data.get("groups") or [])
+            except Exception:
+                pass
         return {
             "config": cfg,
             "providers": public_providers,
@@ -586,6 +609,14 @@ class LlmRelayService:
                 "last_request_at": self.asr_last_request_at,
                 "last_error": self.asr_last_error,
             },
+            "prompts_status": {
+                "prompt_count": prompt_count,
+                "group_count": group_count,
+                "total_requests": self.prompts_total_requests,
+                "failed_requests": self.prompts_failed_requests,
+                "last_request_at": self.prompts_last_request_at,
+                "last_error": self.prompts_last_error,
+            },
         }
 
     def apply_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -600,6 +631,8 @@ class LlmRelayService:
             self.last_error = None
         if not cfg["asr_enabled"]:
             self.asr_last_error = None
+        if not cfg["prompts_enabled"]:
+            self.prompts_last_error = None
         return self.status_snapshot()
 
     def rotate_api_key(self) -> dict[str, Any]:
@@ -671,6 +704,14 @@ class LlmRelayService:
             "v1/asr/health",
         }:
             return await self._dispatch_asr(request, clean_path, cfg)
+
+        # 提示词同步中转路由：独立开关，复用同一个 relay_api_key 鉴权，与本机提示词共用存储
+        if (
+            clean_path in {"prompts", "v1/prompts"}
+            or clean_path.startswith("prompts/")
+            or clean_path.startswith("v1/prompts/")
+        ):
+            return await self._dispatch_prompts(request, clean_path, cfg)
 
         if not cfg["enabled"]:
             return _openai_error(503, "LLM 中转站未启用", "service_unavailable")
@@ -1652,6 +1693,382 @@ class LlmRelayService:
             "text": "",
             "detail": f"ASR 接口返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else ""),
         }
+
+    # ---------- 提示词云端同步中转 ----------
+
+    async def _dispatch_prompts(self, request: Request, clean_path: str, cfg: dict[str, Any]) -> Response:
+        """统一处理 /relay/prompts* 接口：校验中转密钥并直接读写本机提示词存储。"""
+        if not cfg.get("prompts_enabled"):
+            return _openai_error(503, "提示词同步中转未启用", "service_unavailable")
+
+        token, _ = extract_client_api_key(request.headers)
+        if not token or not hmac.compare_digest(token, cfg["relay_api_key"]):
+            self.auth_failures += 1
+            return _openai_error(401, "无效的中转 API Key", "authentication_error")
+
+        store = self._prompt_store
+        if store is None:
+            return _openai_error(503, "提示词存储服务未初始化", "service_unavailable")
+
+        # 去掉可选 v1/ 前缀与 prompts 前缀，得到子路径
+        sub = clean_path[3:] if clean_path.startswith("v1/") else clean_path
+        rest = sub[len("prompts"):].strip("/")
+
+        self.prompts_total_requests += 1
+        self.prompts_last_request_at = datetime.now(timezone.utc).isoformat()
+
+        try:
+            method = request.method.upper()
+            if not rest:
+                if method == "GET":
+                    return self._handle_prompts_list(request, store)
+                if method == "POST":
+                    return await self._handle_prompts_create(request, store)
+                return _openai_error(405, "仅支持 GET 或 POST 请求", "method_not_allowed")
+
+            if rest == "sync":
+                if method != "POST":
+                    return _openai_error(405, "同步接口仅支持 POST 请求", "method_not_allowed")
+                return await self._handle_prompts_sync(request, store)
+
+            parts = rest.split("/")
+            prompt_id = parts[0]
+            if len(parts) == 2 and parts[1] == "favorite":
+                if method not in {"PUT", "PATCH"}:
+                    return _openai_error(405, "收藏接口仅支持 PUT / PATCH 请求", "method_not_allowed")
+                return await self._handle_prompts_favorite(prompt_id, request, store)
+
+            if len(parts) == 1:
+                if method == "GET":
+                    return self._handle_prompts_get(prompt_id, store)
+                if method in {"PUT", "PATCH"}:
+                    return await self._handle_prompts_update(prompt_id, request, store)
+                if method == "DELETE":
+                    return self._handle_prompts_delete(prompt_id, store)
+                return _openai_error(405, "不支持的请求方法", "method_not_allowed")
+
+            return _openai_error(404, "未找到对应的提示词同步接口", "not_found")
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                self.prompts_failed_requests += 1
+                self.prompts_last_error = str(exc.detail)
+            return _openai_error(exc.status_code, str(exc.detail), "prompt_relay_error")
+        except Exception as exc:
+            self.prompts_failed_requests += 1
+            self.prompts_last_error = str(exc)[:300]
+            return _openai_error(500, f"提示词同步处理异常：{exc}", "internal_error")
+
+    def _handle_prompts_list(self, request: Request, store: Any) -> JSONResponse:
+        prompts = store._sorted_prompts()
+        since = (request.query_params.get("since") or "").strip()
+        if since:
+            prompts = [p for p in prompts if str(p.get("updated_at") or "") >= since]
+        keyword = (request.query_params.get("q") or "").strip().lower()
+        if keyword:
+            prompts = [
+                p for p in prompts
+                if keyword in str(p.get("content") or "").lower()
+                or keyword in str(p.get("raw_content") or "").lower()
+                or keyword in str(p.get("polished_content") or "").lower()
+            ]
+        total = len(prompts)
+        raw_limit = (request.query_params.get("limit") or "").strip()
+        if raw_limit:
+            try:
+                limit = int(raw_limit)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="limit 必须为正整数") from exc
+            if limit > 0:
+                prompts = prompts[:limit]
+        self.prompts_last_error = None
+        return JSONResponse(
+            {
+                "prompts": prompts,
+                "groups": store._group_list(),
+                "total": total,
+                "server_time": store._now_iso(),
+            },
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    def _handle_prompts_get(self, prompt_id: str, store: Any) -> JSONResponse:
+        data = store._read_settings()
+        item = store._find_prompt(data["prompts"], prompt_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="提示词不存在")
+        self.prompts_last_error = None
+        return JSONResponse(
+            store._public_prompt(item),
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def _handle_prompts_create(self, request: Request, store: Any) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="请求体必须是有效 JSON") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+        content = store._normalize_content(payload)
+        raw_content = (
+            store._normalize_text(payload, "raw_content", required=True)
+            if "raw_content" in payload and payload.get("raw_content") is not None
+            else content
+        )
+        polished_content = store._normalize_text(payload, "polished_content", required=False)
+        favorite = bool(payload.get("favorite", False))
+        custom_id = str(payload.get("id") or "").strip()
+        if custom_id and not re.fullmatch(r"[a-zA-Z0-9_-]{4,80}", custom_id):
+            raise HTTPException(status_code=400, detail="自定义 id 仅支持 4–80 位字母、数字、下划线或短横线")
+
+        now = store._now_iso()
+        created_at = str(payload.get("created_at") or "").strip() or now
+        updated_at = str(payload.get("updated_at") or "").strip() or created_at
+
+        with store._SETTINGS_LOCK:
+            data = store._read_settings()
+            if custom_id and store._find_prompt(data["prompts"], custom_id) is not None:
+                raise HTTPException(status_code=409, detail="提示词 ID 已存在，请改用 PUT 更新或使用 /sync 同步")
+            group_id = store._resolve_group_id(data["groups"], payload.get("group_id")) if "group_id" in payload else store.UNGROUPED_ID
+            item = {
+                "id": custom_id or f"prompt_{uuid.uuid4().hex[:12]}",
+                "content": content,
+                "raw_content": raw_content,
+                "polished_content": polished_content,
+                "group_id": group_id,
+                "favorite": favorite,
+                "created_at": created_at,
+                "updated_at": updated_at,
+            }
+            data["prompts"].append(item)
+            store._write_settings(data)
+
+        self.prompts_last_error = None
+        return JSONResponse(
+            store._public_prompt(item),
+            status_code=201,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def _handle_prompts_update(self, prompt_id: str, request: Request, store: Any) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="请求体必须是有效 JSON") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+        content = store._normalize_content(payload) if "content" in payload else None
+        raw_content = store._normalize_text(payload, "raw_content", required=True) if "raw_content" in payload else None
+        polished_content = store._normalize_text(payload, "polished_content", required=False) if "polished_content" in payload else None
+        has_favorite = "favorite" in payload
+        if has_favorite and type(payload.get("favorite")) is not bool:
+            raise HTTPException(status_code=400, detail="favorite 必须是布尔值")
+
+        with store._SETTINGS_LOCK:
+            data = store._read_settings()
+            item = store._find_prompt(data["prompts"], prompt_id)
+            if item is None:
+                raise HTTPException(status_code=404, detail="提示词不存在")
+            if (
+                content is None
+                and raw_content is None
+                and polished_content is None
+                and "group_id" not in payload
+                and not has_favorite
+            ):
+                raise HTTPException(status_code=400, detail="没有需要更新的字段")
+            if "group_id" in payload:
+                item["group_id"] = store._resolve_group_id(data["groups"], payload.get("group_id"))
+            if content is not None:
+                item["content"] = content
+            if raw_content is not None:
+                item["raw_content"] = raw_content
+            if polished_content is not None:
+                item["polished_content"] = polished_content
+            if has_favorite:
+                item["favorite"] = payload["favorite"]
+            if not payload.get("preserve_timestamp"):
+                item["updated_at"] = str(payload.get("updated_at") or "").strip() or store._now_iso()
+            store._write_settings(data)
+            updated = dict(item)
+
+        self.prompts_last_error = None
+        return JSONResponse(
+            store._public_prompt(updated),
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def _handle_prompts_favorite(self, prompt_id: str, request: Request, store: Any) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="请求体必须是有效 JSON") from exc
+        if not isinstance(payload, dict) or type(payload.get("favorite")) is not bool:
+            raise HTTPException(status_code=400, detail="favorite 必须是布尔值")
+
+        with store._SETTINGS_LOCK:
+            data = store._read_settings()
+            item = store._find_prompt(data["prompts"], prompt_id)
+            if item is None:
+                raise HTTPException(status_code=404, detail="提示词不存在")
+            item["favorite"] = payload["favorite"]
+            item["updated_at"] = store._now_iso()
+            store._write_settings(data)
+            updated = dict(item)
+
+        self.prompts_last_error = None
+        return JSONResponse(
+            store._public_prompt(updated),
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    def _handle_prompts_delete(self, prompt_id: str, store: Any) -> JSONResponse:
+        with store._SETTINGS_LOCK:
+            data = store._read_settings()
+            item = store._find_prompt(data["prompts"], prompt_id)
+            if item is None:
+                raise HTTPException(status_code=404, detail="提示词不存在")
+            data["prompts"] = [
+                current for current in data["prompts"]
+                if str(current.get("id")) != prompt_id
+            ]
+            store._write_settings(data)
+
+        self.prompts_last_error = None
+        return JSONResponse(
+            {"ok": True, "id": prompt_id},
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def _handle_prompts_sync(self, request: Request, store: Any) -> JSONResponse:
+        """批量双向同步：幂等合并客户端提示词列表与删除列表，并返回最新云端全量列表。"""
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="请求体必须是有效 JSON") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+        raw_items = payload.get("items") or []
+        raw_deleted = payload.get("deleted_ids") or []
+        if not isinstance(raw_items, list) or not isinstance(raw_deleted, list):
+            raise HTTPException(status_code=400, detail="items 与 deleted_ids 必须为数组")
+        if len(raw_items) > 2000 or len(raw_deleted) > 2000:
+            raise HTTPException(status_code=400, detail="单次同步条目不能超过 2000 条")
+
+        created = 0
+        updated = 0
+        skipped = 0
+        deleted = 0
+        now = store._now_iso()
+
+        with store._SETTINGS_LOCK:
+            data = store._read_settings()
+            prompts = data["prompts"]
+            known_groups = {str(g.get("id")) for g in data["groups"]}
+            by_id = {str(item.get("id")): item for item in prompts if item.get("id")}
+            dedupe_keys = {
+                (str(item.get("content") or ""), str(item.get("created_at") or ""))
+                for item in prompts
+            }
+
+            deleted_set = {str(pid or "").strip() for pid in raw_deleted if str(pid or "").strip()}
+            if deleted_set:
+                before = len(prompts)
+                prompts[:] = [p for p in prompts if str(p.get("id") or "") not in deleted_set]
+                deleted = before - len(prompts)
+                for pid in deleted_set:
+                    by_id.pop(pid, None)
+
+            for entry in raw_items:
+                if not isinstance(entry, dict):
+                    skipped += 1
+                    continue
+                raw_content_val = entry.get("content")
+                if not isinstance(raw_content_val, str) or not raw_content_val.strip():
+                    skipped += 1
+                    continue
+                if len(raw_content_val) > store.PROMPT_MAX_CHARS:
+                    skipped += 1
+                    continue
+
+                content = raw_content_val
+                raw_text = entry.get("raw_content")
+                raw_text = raw_text if isinstance(raw_text, str) and raw_text.strip() else content
+                polished_text = entry.get("polished_content")
+                polished_text = polished_text if isinstance(polished_text, str) else ""
+                group_id = str(entry.get("group_id") or "").strip()
+                if group_id and group_id not in known_groups:
+                    group_id = store.UNGROUPED_ID
+                favorite = bool(entry.get("favorite", False))
+                entry_id = str(entry.get("id") or "").strip()
+                if entry_id and not re.fullmatch(r"[a-zA-Z0-9_-]{4,80}", entry_id):
+                    entry_id = ""
+                entry_created = str(entry.get("created_at") or "").strip() or now
+                entry_updated = str(entry.get("updated_at") or "").strip() or entry_created
+
+                existing = by_id.get(entry_id) if entry_id else None
+                if existing is not None:
+                    server_updated = str(existing.get("updated_at") or existing.get("created_at") or "")
+                    # 客户端更新时间不早于服务端时覆盖更新，避免旧快照覆盖新编辑
+                    if not server_updated or entry_updated >= server_updated:
+                        existing["content"] = content
+                        existing["raw_content"] = raw_text
+                        existing["polished_content"] = polished_text
+                        if "group_id" in entry:
+                            existing["group_id"] = group_id
+                        if "favorite" in entry:
+                            existing["favorite"] = favorite
+                        existing["updated_at"] = entry_updated
+                        updated += 1
+                    else:
+                        skipped += 1
+                    continue
+
+                if not entry_id and (content, entry_created) in dedupe_keys:
+                    skipped += 1
+                    continue
+
+                new_id = entry_id or f"prompt_{uuid.uuid4().hex[:12]}"
+                new_item = {
+                    "id": new_id,
+                    "content": content,
+                    "raw_content": raw_text,
+                    "polished_content": polished_text,
+                    "group_id": group_id,
+                    "favorite": favorite,
+                    "created_at": entry_created,
+                    "updated_at": entry_updated,
+                }
+                prompts.append(new_item)
+                by_id[new_id] = new_item
+                dedupe_keys.add((content, entry_created))
+                created += 1
+
+            store._write_settings(data)
+
+        self.prompts_last_error = None
+        return JSONResponse(
+            {
+                "ok": True,
+                "created": created,
+                "updated": updated,
+                "skipped": skipped,
+                "deleted": deleted,
+                "prompts": store._sorted_prompts(),
+                "groups": store._group_list(),
+                "server_time": store._now_iso(),
+            },
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
 
 
 relay_service = LlmRelayService()

@@ -1182,5 +1182,10 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `GET /relay/asr/health`（及 `/relay/v1/asr/health`）：返回当前 ASR 中转就绪状态与来源（`local` / `custom` / `none`），不暴露内网地址或密钥。
   - `POST /api/llm-relay/test-asr`：仅管理员可用，发送 0.5 秒静音 WAV 验证本机受管 ASR 或自定义内网 ASR 连通性。
   - 前端在中转站页面（`/settings/relay`）新增「ASR 语音中转」卡片（`frontend/components/settings/relay-asr-card.tsx`），提供独立启停、状态与统计、地址一键复制、自定义内网 ASR 配置、连通性测试、curl 示例以及外部实时滚动语音接入提示词一键复制。
+- **提示词云端同步中转**：在中转站配置新增独立开关 `prompts_enabled`（默认关闭），复用同一个 `relay_api_key` 鉴权并开启 CORS，直接共享本机 `prompt_service/settings.json` 与互斥锁，实现外部客户端（如 Win32 本地应用）与 HannisHub「提示词」页面的双向联动与云端备份：
+  - `GET /relay/prompts`（及 `/relay/v1/prompts`）：读取全部或增量提示词列表（支持 `since`、`q`、`limit` 查询参数）及分组列表与 `server_time`。
+  - `GET /relay/prompts/{id}`、`POST /relay/prompts`、`PUT / PATCH /relay/prompts/{id}`、`PUT / PATCH /relay/prompts/{id}/favorite`、`DELETE /relay/prompts/{id}`：单条提示词的读取、新增、修改、收藏与删除。
+  - `POST /relay/prompts/sync`：批量双向幂等同步（接收 `items` 与 `deleted_ids`，按 `id` 对比 `updated_at` 避免旧快照覆盖新编辑，无 `id` 时按 `(content, created_at)` 去重），返回变更统计与最新全量云端列表。
+  - 前端在中转站页面新增「提示词云端同步中转」卡片（`frontend/components/settings/relay-prompts-card.tsx`），展示独立开关、云端条目数与同步统计、接口地址复制、curl 示例及预填当前域名与密钥的「Win32 同步提示词」一键复制。
 
 
