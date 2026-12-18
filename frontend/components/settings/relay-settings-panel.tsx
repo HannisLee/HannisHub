@@ -7,6 +7,7 @@ import { copyToClipboard } from "../../lib/clipboard";
 import { errorMessage, formatDate } from "../../lib/format";
 import { useShell } from "../layout/shell-context";
 import { Badge, Button, Card, CardHeader, ErrorState, Field, LoadingState } from "../ui/primitives";
+import { RelayAsrCard, type AsrRelayStatus } from "./relay-asr-card";
 import { RelayRemoteCard } from "./relay-remote-card";
 
 type RelayConfig = {
@@ -18,6 +19,10 @@ type RelayConfig = {
   timeout_seconds: number;
   idle_stop_minutes: number;
   enabled_provider_ids: string[] | null;
+  asr_enabled: boolean;
+  asr_upstream_base_url: string;
+  asr_upstream_api_key: string;
+  asr_default_model: string;
 };
 
 type RelayProvider = {
@@ -39,6 +44,7 @@ type RelayStatus = {
   auth_failures: number;
   last_request_at: string | null;
   last_error: string | null;
+  asr_status?: AsrRelayStatus;
 };
 
 type RelayTestResult = {
@@ -276,7 +282,7 @@ export function RelaySettingsPanel() {
       <header className="page-header">
         <div>
           <h1 className="page-title">中转站</h1>
-          <p className="page-description">接收外网 OpenAI / Anthropic 兼容请求，校验中转密钥后透明转发至内网 LLM API，支持 SSE 流式输出。</p>
+          <p className="page-description">接收外网 OpenAI / Anthropic 兼容请求及 ASR 语音转写请求，校验中转密钥后转发至内网 LLM / ASR 服务，支持 SSE 流式输出与实时语音分片。</p>
         </div>
       </header>
 
@@ -386,6 +392,19 @@ export function RelaySettingsPanel() {
               </div>
             </div>
           </Card>
+
+          {status.asr_status ? (
+            <RelayAsrCard
+              config={cfg}
+              asrStatus={status.asr_status}
+              effectiveOrigin={effectiveOrigin}
+              onStatusUpdated={next => {
+                const typed = next as RelayStatus;
+                setStatus(typed);
+                syncForm(typed.config);
+              }}
+            />
+          ) : null}
 
           <Card>
             <CardHeader

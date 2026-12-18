@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import re
 import secrets
+import struct
 import time
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
+from typing import Any, AsyncIterator, Callable
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from core.auth import get_settings_section, update_settings_section
 from core.responses_bridge import (
@@ -89,6 +93,10 @@ def _default_config() -> dict[str, Any]:
         "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
         "idle_stop_minutes": DEFAULT_IDLE_STOP_MINUTES,
         "enabled_provider_ids": None,
+        "asr_enabled": False,
+        "asr_upstream_base_url": "",
+        "asr_upstream_api_key": "",
+        "asr_default_model": "",
     }
 
 
@@ -154,6 +162,14 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
     else:
         raise ValueError("enabled_provider_ids 必须为字符串列表")
 
+    asr_enabled = bool(raw.get("asr_enabled", base.get("asr_enabled", False)))
+    asr_upstream_base_url = _validate_http_url(
+        str(raw.get("asr_upstream_base_url", base.get("asr_upstream_base_url", ""))),
+        "自定义内网 ASR 地址",
+    )
+    asr_upstream_api_key = str(raw.get("asr_upstream_api_key", base.get("asr_upstream_api_key", ""))).strip()
+    asr_default_model = str(raw.get("asr_default_model", base.get("asr_default_model", ""))).strip()
+
     if enabled and not upstream_base_url and not enabled_provider_ids:
         # 若用户尚未手动配置 enabled_provider_ids（None）且 AI 能力中有可用供应商，也允许启用
         if enabled_provider_ids is not None or not _available_ai_providers():
@@ -168,6 +184,10 @@ def normalize_config(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
         "timeout_seconds": timeout_seconds,
         "idle_stop_minutes": idle_stop_minutes,
         "enabled_provider_ids": enabled_provider_ids,
+        "asr_enabled": asr_enabled,
+        "asr_upstream_base_url": asr_upstream_base_url,
+        "asr_upstream_api_key": asr_upstream_api_key,
+        "asr_default_model": asr_default_model,
     }
 
 
@@ -277,6 +297,106 @@ def extract_client_api_key(headers: Any) -> tuple[str, str]:
     return "", ""
 
 
+MAX_ASR_TRANSCRIPTION_BYTES = 128 * 1024 * 1024
+MAX_ASR_REALTIME_BYTES = 16 * 1024 * 1024
+_ASR_PLACEHOLDER_MODELS = frozenset({"", "whisper-1", "auto", "default", "asr"})
+
+
+def _build_silent_wav(duration_seconds: float = 0.5, sample_rate: int = 16000) -> bytes:
+    """生成一段静音 16kHz 16-bit 单声道 WAV，用于 ASR 连通性探活。"""
+    num_samples = max(1, int(sample_rate * duration_seconds))
+    data_bytes = num_samples * 2
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_bytes,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        1,
+        sample_rate,
+        sample_rate * 2,
+        2,
+        16,
+        b"data",
+        data_bytes,
+    )
+    return header + (b"\x00" * data_bytes)
+
+
+def _clean_asr_text(raw: Any) -> str:
+    """提取并清洗 ASR 文本（兼容 Qwen3-ASR 的 <asr_text> 标签与噪声重复防护）。"""
+    text: Any = raw
+    if isinstance(raw, dict):
+        text = raw.get("text")
+        if not isinstance(text, str):
+            choices = raw.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                msg = choices[0].get("message")
+                if isinstance(msg, dict):
+                    text = msg.get("content")
+    if not isinstance(text, str):
+        return ""
+    cleaned = re.sub(r"language\s+\S+\s*<asr_text>", " ", text, flags=re.I)
+    cleaned = cleaned.replace("<asr_text>", " ")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if cleaned:
+        compact = re.sub(r"[\s\W]+", "", cleaned, flags=re.UNICODE)
+        if len(compact) >= 240 and len(set(compact)) / len(compact) < 0.02:
+            return ""
+    return cleaned
+
+
+def _asr_completion_tokens_cap(duration_seconds: float) -> int:
+    """按音频时长估算最大输出 token，避免短语音静音/噪声触发无限重复。"""
+    safe_duration = max(1.0, min(60.0, float(duration_seconds or 10.0)))
+    return max(64, min(2048, math.ceil(safe_duration * 24)))
+
+
+def build_asr_transcription_url(upstream_base_url: str) -> str:
+    """将自定义 ASR 地址解析为 /v1/audio/transcriptions 端点，兼容已填完整路径的情况。"""
+    base = upstream_base_url.strip().rstrip("/")
+    lower = base.lower()
+    if lower.endswith("/audio/transcriptions") or lower.endswith("/transcribe"):
+        return base
+    return build_upstream_url(base, "v1/audio/transcriptions")
+
+
+def _parse_multipart_form(content_type: str, body: bytes) -> tuple[dict[str, str], dict[str, tuple[str, bytes, str]]]:
+    """使用标准库解析 multipart/form-data，避免依赖 python-multipart。"""
+    header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+    msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + body)
+    if not msg.is_multipart():
+        raise ValueError("请求体不是有效的 multipart/form-data")
+    fields: dict[str, str] = {}
+    files: dict[str, tuple[str, bytes, str]] = {}
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if not name:
+            continue
+        filename = part.get_filename()
+        payload = part.get_payload(decode=True) or b""
+        if filename is not None:
+            mime = part.get_content_type() or "application/octet-stream"
+            files[name] = (filename, payload, mime)
+        else:
+            fields[name] = payload.decode("utf-8", errors="replace")
+    return fields, files
+
+
+async def _read_limited_body(request: Request, max_bytes: int) -> bytes:
+    """按上限流式读取请求体，超出时抛出 ValueError。"""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            raise ValueError(f"请求体超过 {max_bytes // (1024 * 1024)} MB 限制")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _openai_error(status_code: int, message: str, err_type: str = "relay_error") -> JSONResponse:
     return JSONResponse(
         {"error": {"message": message, "type": err_type}},
@@ -299,6 +419,83 @@ class LlmRelayService:
         self.last_error: str | None = None
         # 记录已知不支持 /responses 的上游 base_url，后续请求直接走 /chat/completions 桥接
         self._no_responses_bases: set[str] = set()
+        # ASR 中转状态与受管本机 ASR 注入钩子
+        self.asr_total_requests = 0
+        self.asr_failed_requests = 0
+        self.asr_last_request_at: str | None = None
+        self.asr_last_error: str | None = None
+        self._local_asr_provider: Callable[[], dict[str, Any]] | None = None
+        self._local_asr_model_resolver: Callable[[list[Any]], str] | None = None
+
+    def configure_local_asr(
+        self,
+        provider: Callable[[], dict[str, Any]] | None,
+        model_resolver: Callable[[list[Any]], str] | None = None,
+    ) -> None:
+        """由 Hub 注入本机受管 ASR 进程探测钩子，避免循环依赖。"""
+        self._local_asr_provider = provider
+        self._local_asr_model_resolver = model_resolver
+
+    def _inspect_local_asr(self) -> dict[str, Any]:
+        """读取当前运行中的本机受管 ASR 服务信息。"""
+        if not callable(self._local_asr_provider):
+            return {"available": False, "name": "", "port": None, "model": ""}
+        try:
+            item = self._local_asr_provider()
+        except HTTPException:
+            return {"available": False, "name": "", "port": None, "model": ""}
+        except Exception:
+            return {"available": False, "name": "", "port": None, "model": ""}
+        if not isinstance(item, dict) or not item.get("port"):
+            return {"available": False, "name": "", "port": None, "model": ""}
+        model_name = ""
+        if callable(self._local_asr_model_resolver):
+            try:
+                model_name = str(self._local_asr_model_resolver(item.get("command") or []) or "").strip()
+            except Exception:
+                model_name = ""
+        if not model_name:
+            model_name = str(item.get("display_name") or "Qwen3-ASR-1.7B").strip()
+        return {
+            "available": True,
+            "name": str(item.get("display_name") or "本机 ASR").strip(),
+            "port": int(item["port"]),
+            "model": model_name,
+        }
+
+    def _resolve_asr_target(
+        self,
+        cfg: dict[str, Any],
+        *,
+        override_base_url: str | None = None,
+        override_api_key: str | None = None,
+        override_default_model: str | None = None,
+    ) -> tuple[str, str, str, str]:
+        """解析 ASR 目标，返回 (source, target_url, api_key, default_model)。"""
+        custom_base = (
+            cfg.get("asr_upstream_base_url") or ""
+            if override_base_url is None
+            else _validate_http_url(str(override_base_url), "自定义内网 ASR 地址")
+        )
+        if custom_base:
+            api_key = (
+                cfg.get("asr_upstream_api_key") or ""
+                if override_api_key is None
+                else str(override_api_key).strip()
+            )
+            default_model = (
+                cfg.get("asr_default_model") or ""
+                if override_default_model is None
+                else str(override_default_model).strip()
+            )
+            return "custom", build_asr_transcription_url(custom_base), api_key, default_model
+
+        local = self._inspect_local_asr()
+        if local["available"] and local["port"]:
+            target_url = f"http://127.0.0.1:{local['port']}/v1/audio/transcriptions"
+            return "local", target_url, "", local["model"]
+
+        return "none", "", "", ""
 
     def touch_activity(self) -> None:
         """刷新最近活动时间（用于空闲自动停止远端模型计时）。"""
@@ -365,6 +562,13 @@ class LlmRelayService:
             }
             for p in all_providers
         ]
+        local_asr = self._inspect_local_asr()
+        if cfg.get("asr_upstream_base_url"):
+            asr_source = "custom"
+        elif local_asr["available"]:
+            asr_source = "local"
+        else:
+            asr_source = "none"
         return {
             "config": cfg,
             "providers": public_providers,
@@ -374,6 +578,14 @@ class LlmRelayService:
             "auth_failures": self.auth_failures,
             "last_request_at": self.last_request_at,
             "last_error": self.last_error,
+            "asr_status": {
+                "effective_source": asr_source,
+                "local_asr": local_asr,
+                "total_requests": self.asr_total_requests,
+                "failed_requests": self.asr_failed_requests,
+                "last_request_at": self.asr_last_request_at,
+                "last_error": self.asr_last_error,
+            },
         }
 
     def apply_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -386,6 +598,8 @@ class LlmRelayService:
         update_settings_section(SETTINGS_SECTION, cfg)
         if not cfg["enabled"]:
             self.last_error = None
+        if not cfg["asr_enabled"]:
+            self.asr_last_error = None
         return self.status_snapshot()
 
     def rotate_api_key(self) -> dict[str, Any]:
@@ -440,11 +654,24 @@ class LlmRelayService:
         )
 
     async def forward(self, request: Request, path: str) -> Response:
-        """接收外部请求，校验中转密钥后按模型名路由至对应供应商或默认内网 LLM API。"""
+        """接收外部请求，校验中转密钥后分发至 ASR 中转或按模型名路由至对应 LLM 上游。"""
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=_CORS_HEADERS)
 
         cfg = self.load_config()
+        clean_path = path.strip("/")
+
+        # ASR 中转专用路由：独立于 LLM 中转总开关，但复用同一个 relay_api_key 鉴权
+        if clean_path in {
+            "v1/audio/transcriptions",
+            "audio/transcriptions",
+            "asr/realtime",
+            "v1/asr/realtime",
+            "asr/health",
+            "v1/asr/health",
+        }:
+            return await self._dispatch_asr(request, clean_path, cfg)
+
         if not cfg["enabled"]:
             return _openai_error(503, "LLM 中转站未启用", "service_unavailable")
 
@@ -454,7 +681,6 @@ class LlmRelayService:
             return _openai_error(401, "无效的中转 API Key", "authentication_error")
 
         enabled_providers = _enabled_ai_providers(cfg)
-        clean_path = path.strip("/")
 
         # GET /relay/v1/models 或 /relay/models：有启用供应商时聚合返回全部模型
         if request.method == "GET" and clean_path in {"v1/models", "models"} and enabled_providers:
@@ -1067,6 +1293,364 @@ class LlmRelayService:
             "model": chosen_model,
             "reply": "",
             "detail": f"对话接口返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else ""),
+        }
+
+    # ---------- ASR 语音中转 ----------
+
+    async def _dispatch_asr(self, request: Request, clean_path: str, cfg: dict[str, Any]) -> Response:
+        """统一处理 /relay 下的 ASR 语音中转接口。"""
+        if not cfg.get("asr_enabled"):
+            return _openai_error(503, "ASR 语音中转未启用", "service_unavailable")
+
+        token, _ = extract_client_api_key(request.headers)
+        if not token or not hmac.compare_digest(token, cfg["relay_api_key"]):
+            self.auth_failures += 1
+            return _openai_error(401, "无效的中转 API Key", "authentication_error")
+
+        if clean_path in {"asr/health", "v1/asr/health"}:
+            if request.method != "GET":
+                return _openai_error(405, "仅支持 GET 请求", "method_not_allowed")
+            return self._handle_asr_health(cfg)
+
+        if request.method != "POST":
+            return _openai_error(405, "仅支持 POST 请求", "method_not_allowed")
+
+        if clean_path in {"asr/realtime", "v1/asr/realtime"}:
+            return await self._forward_asr_realtime(request, cfg)
+        return await self._forward_asr_transcriptions(request, cfg)
+
+    def _handle_asr_health(self, cfg: dict[str, Any]) -> JSONResponse:
+        source, target_url, _, model_name = self._resolve_asr_target(cfg)
+        return JSONResponse(
+            {
+                "ok": source != "none",
+                "enabled": True,
+                "source": source,
+                "model": model_name,
+                "ready": bool(target_url),
+            },
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def _forward_asr_transcriptions(self, request: Request, cfg: dict[str, Any]) -> Response:
+        """OpenAI /v1/audio/transcriptions 兼容中转接口。"""
+        source, target_url, api_key, default_model = self._resolve_asr_target(cfg)
+        if source == "none" or not target_url:
+            return _openai_error(
+                503,
+                "本机 ASR 服务未运行，请先启动本机 ASR 或在中转站配置自定义内网 ASR 地址",
+                "service_unavailable",
+            )
+
+        raw_ct = request.headers.get("content-type") or ""
+        if "multipart/form-data" not in raw_ct.lower():
+            return _openai_error(400, "请使用 multipart/form-data 上传音频字段 file", "invalid_request_error")
+
+        try:
+            raw_body = await _read_limited_body(request, MAX_ASR_TRANSCRIPTION_BYTES + 2 * 1024 * 1024)
+        except ValueError as exc:
+            return _openai_error(413, str(exc), "invalid_request_error")
+
+        try:
+            form_fields, files = _parse_multipart_form(raw_ct, raw_body)
+        except Exception as exc:
+            return _openai_error(400, f"解析 multipart 表单失败：{exc}", "invalid_request_error")
+
+        file_entry = files.get("file")
+        if file_entry is None:
+            return _openai_error(400, "缺少音频文件字段 file", "invalid_request_error")
+
+        filename, audio_bytes, file_mime = file_entry
+        filename = filename or "audio.wav"
+        file_mime = file_mime or "application/octet-stream"
+        if not audio_bytes:
+            return _openai_error(400, "音频文件内容为空", "invalid_request_error")
+        if len(audio_bytes) > MAX_ASR_TRANSCRIPTION_BYTES:
+            return _openai_error(413, "音频文件超过 128 MB 限制", "invalid_request_error")
+
+        requested_format = form_fields.get("response_format", "json").strip().lower() or "json"
+        if source == "local":
+            # 本机受管 ASR 仅承载单一模型，统一替换为实际模型名以兼容 whisper-1 等通用客户端
+            form_fields["model"] = default_model
+            form_fields["response_format"] = "json"
+        else:
+            req_model = form_fields.get("model", "").strip()
+            if default_model and req_model.lower() in _ASR_PLACEHOLDER_MODELS:
+                form_fields["model"] = default_model
+            if "response_format" not in form_fields:
+                form_fields["response_format"] = "json"
+
+        headers: dict[str, str] = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        self.asr_total_requests += 1
+        self.asr_last_request_at = datetime.now(timezone.utc).isoformat()
+
+        client = self._get_client()
+        timeout = httpx.Timeout(float(cfg["timeout_seconds"]), connect=10.0)
+        try:
+            resp = await client.post(
+                target_url,
+                headers=headers,
+                data=form_fields,
+                files={"file": (filename, audio_bytes, file_mime)},
+                timeout=timeout,
+            )
+        except httpx.TimeoutException as exc:
+            self.asr_failed_requests += 1
+            self.asr_last_error = f"ASR 上游响应超时：{exc}"
+            return _openai_error(504, "上游 ASR 服务响应超时", "gateway_timeout")
+        except httpx.RequestError as exc:
+            self.asr_failed_requests += 1
+            self.asr_last_error = f"连接 ASR 上游失败：{exc}"
+            return _openai_error(502, f"连接上游 ASR 服务失败：{exc}", "bad_gateway")
+
+        if resp.status_code >= 400:
+            self.asr_failed_requests += 1
+            snippet = resp.text.strip()[:300]
+            self.asr_last_error = f"ASR 上游返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else "")
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=resp.headers.get("content-type", "application/json"),
+                headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+            )
+
+        self.asr_last_error = None
+        resp_ct = (resp.headers.get("content-type") or "").lower()
+        if "json" in resp_ct or resp.text.lstrip().startswith("{"):
+            try:
+                payload = resp.json()
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict):
+                cleaned_text = _clean_asr_text(payload)
+                if requested_format == "text":
+                    return PlainTextResponse(
+                        cleaned_text,
+                        status_code=200,
+                        headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+                    )
+                payload["text"] = cleaned_text
+                return JSONResponse(
+                    payload,
+                    status_code=200,
+                    headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+                )
+
+        if requested_format == "text":
+            return PlainTextResponse(
+                _clean_asr_text(resp.text),
+                status_code=200,
+                headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+            )
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type", "text/plain"),
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def _forward_asr_realtime(self, request: Request, cfg: dict[str, Any]) -> Response:
+        """低延迟实时语音分片转写接口：支持原始 audio/wav 或 multipart/form-data。"""
+        source, target_url, api_key, default_model = self._resolve_asr_target(cfg)
+        if source == "none" or not target_url:
+            return _openai_error(
+                503,
+                "本机 ASR 服务未运行，请先启动本机 ASR 或在中转站配置自定义内网 ASR 地址",
+                "service_unavailable",
+            )
+
+        raw_ct = request.headers.get("content-type") or ""
+        content_type = raw_ct.split(";")[0].strip().lower()
+        filename = "chunk.wav"
+        file_mime = "audio/wav"
+        language = ""
+        req_model = ""
+
+        if content_type == "multipart/form-data":
+            try:
+                raw_body = await _read_limited_body(request, MAX_ASR_REALTIME_BYTES + 1024 * 1024)
+            except ValueError as exc:
+                return _openai_error(413, str(exc), "invalid_request_error")
+            try:
+                mp_fields, mp_files = _parse_multipart_form(raw_ct, raw_body)
+            except Exception as exc:
+                return _openai_error(400, f"解析 multipart 表单失败：{exc}", "invalid_request_error")
+            file_entry = mp_files.get("file")
+            if file_entry is None:
+                return _openai_error(400, "缺少音频文件字段 file", "invalid_request_error")
+            filename, audio_bytes, file_mime = file_entry
+            filename = filename or "chunk.wav"
+            file_mime = file_mime or "audio/wav"
+            language = str(mp_fields.get("language") or "").strip()
+            req_model = str(mp_fields.get("model") or "").strip()
+        else:
+            if content_type and not (
+                content_type.startswith("audio/") or content_type == "application/octet-stream"
+            ):
+                return _openai_error(415, "实时语音转写支持 audio/wav 或 multipart/form-data", "invalid_request_error")
+            try:
+                audio_bytes = await _read_limited_body(request, MAX_ASR_REALTIME_BYTES)
+            except ValueError as exc:
+                return _openai_error(413, str(exc), "invalid_request_error")
+            file_mime = content_type if content_type.startswith("audio/") else "audio/wav"
+            language = (request.query_params.get("language") or "").strip()
+            req_model = (request.query_params.get("model") or "").strip()
+
+        if len(audio_bytes) > MAX_ASR_REALTIME_BYTES:
+            return _openai_error(413, "实时语音片段最大为 16 MB", "invalid_request_error")
+
+        is_wav = file_mime in {"audio/wav", "audio/x-wav"} or audio_bytes[:4] == b"RIFF"
+        if not audio_bytes or (is_wav and len(audio_bytes) <= 44):
+            return JSONResponse(
+                {"text": "", "engine": source},
+                status_code=200,
+                headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+            )
+
+        form_fields: dict[str, Any] = {"response_format": "json"}
+        if source == "local":
+            form_fields["model"] = default_model
+            if is_wav:
+                duration = max(1.0, (len(audio_bytes) - 44) / 32000.0)
+                form_fields["max_completion_tokens"] = _asr_completion_tokens_cap(duration)
+        else:
+            chosen_model = req_model
+            if default_model and chosen_model.lower() in _ASR_PLACEHOLDER_MODELS:
+                chosen_model = default_model
+            if chosen_model:
+                form_fields["model"] = chosen_model
+        if language:
+            form_fields["language"] = language
+
+        headers: dict[str, str] = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        self.asr_total_requests += 1
+        self.asr_last_request_at = datetime.now(timezone.utc).isoformat()
+
+        client = self._get_client()
+        timeout = httpx.Timeout(min(60.0, float(cfg["timeout_seconds"])), connect=5.0)
+        try:
+            resp = await client.post(
+                target_url,
+                headers=headers,
+                data=form_fields,
+                files={"file": (filename, audio_bytes, file_mime)},
+                timeout=timeout,
+            )
+        except httpx.TimeoutException as exc:
+            self.asr_failed_requests += 1
+            self.asr_last_error = f"实时 ASR 上游超时：{exc}"
+            return _openai_error(504, "实时 ASR 服务响应超时", "gateway_timeout")
+        except httpx.RequestError as exc:
+            self.asr_failed_requests += 1
+            self.asr_last_error = f"连接实时 ASR 失败：{exc}"
+            return _openai_error(502, f"连接实时 ASR 服务失败：{exc}", "bad_gateway")
+
+        if resp.status_code >= 400:
+            self.asr_failed_requests += 1
+            snippet = resp.text.strip()[:300]
+            self.asr_last_error = f"实时 ASR 返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else "")
+            return _openai_error(502, f"上游 ASR 返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else ""), "upstream_error")
+
+        self.asr_last_error = None
+        try:
+            payload = resp.json()
+            text = _clean_asr_text(payload)
+        except ValueError:
+            text = _clean_asr_text(resp.text)
+
+        return JSONResponse(
+            {"text": text, "engine": source},
+            status_code=200,
+            headers={"Cache-Control": "no-store", **_CORS_HEADERS},
+        )
+
+    async def test_asr_upstream(
+        self,
+        *,
+        asr_upstream_base_url: str | None = None,
+        asr_upstream_api_key: str | None = None,
+        asr_default_model: str | None = None,
+    ) -> dict[str, Any]:
+        """发送一段 0.5 秒静音 WAV 测试 ASR 中转上游连通性。"""
+        cfg = self.load_config()
+        source, target_url, api_key, default_model = self._resolve_asr_target(
+            cfg,
+            override_base_url=asr_upstream_base_url,
+            override_api_key=asr_upstream_api_key,
+            override_default_model=asr_default_model,
+        )
+        if source == "none" or not target_url:
+            raise ValueError("未检测到运行中的本机 ASR 服务，且未填写自定义内网 ASR 地址")
+
+        wav_bytes = _build_silent_wav(0.5)
+        form_fields: dict[str, Any] = {"response_format": "json"}
+        if default_model:
+            form_fields["model"] = default_model
+        if source == "local":
+            form_fields["max_completion_tokens"] = 64
+
+        headers: dict[str, str] = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        client = self._get_client()
+        timeout = httpx.Timeout(20.0, connect=5.0)
+        started = time.perf_counter()
+        try:
+            resp = await client.post(
+                target_url,
+                headers=headers,
+                data=form_fields,
+                files={"file": ("probe.wav", wav_bytes, "audio/wav")},
+                timeout=timeout,
+            )
+        except httpx.RequestError as exc:
+            return {
+                "ok": False,
+                "source": source,
+                "status_code": None,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+                "target_url": target_url,
+                "model": default_model,
+                "text": "",
+                "detail": f"无法连接 ASR 服务：{exc}",
+            }
+
+        latency_ms = round((time.perf_counter() - started) * 1000)
+        if 200 <= resp.status_code < 300:
+            try:
+                text = _clean_asr_text(resp.json())
+            except ValueError:
+                text = _clean_asr_text(resp.text)
+            source_label = "本机受管 ASR" if source == "local" else "自定义内网 ASR"
+            return {
+                "ok": True,
+                "source": source,
+                "status_code": resp.status_code,
+                "latency_ms": latency_ms,
+                "target_url": target_url,
+                "model": default_model,
+                "text": text,
+                "detail": f"{source_label} 连通性测试通过（HTTP {resp.status_code}）。",
+            }
+
+        snippet = resp.text.strip()[:240]
+        return {
+            "ok": False,
+            "source": source,
+            "status_code": resp.status_code,
+            "latency_ms": latency_ms,
+            "target_url": target_url,
+            "model": default_model,
+            "text": "",
+            "detail": f"ASR 接口返回 HTTP {resp.status_code}" + (f"：{snippet}" if snippet else ""),
         }
 
 

@@ -17,9 +17,10 @@ from model_manager import ai_settings as ai_settings_module
 
 
 class _MockUpstreamHandler(BaseHTTPRequestHandler):
-    """模拟内网 LLM API 服务（支持 /v1/models、普通与流式 /v1/chat/completions）。"""
+    """模拟内网 LLM / ASR API 服务（支持 /v1/models、/v1/chat/completions、/v1/audio/transcriptions）。"""
 
     last_headers: dict[str, str] = {}
+    last_raw_body: bytes = b""
 
     def log_message(self, format: str, *args) -> None:
         return
@@ -59,8 +60,19 @@ class _MockUpstreamHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         _MockUpstreamHandler.last_headers = {k.lower(): v for k, v in self.headers.items()}
         length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length) if length > 0 else b"{}"
-        data = json.loads(raw.decode("utf-8") or "{}")
+        raw = self.rfile.read(length) if length > 0 else b""
+        _MockUpstreamHandler.last_raw_body = raw
+        if self.path == "/v1/audio/transcriptions":
+            body = json.dumps({
+                "text": "language Chinese<asr_text>你好，这是 ASR 中转测试",
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        data = json.loads((raw.decode("utf-8") if raw else "") or "{}")
         if self.path == "/v1/chat/completions":
             if data.get("stream"):
                 self.send_response(200)
@@ -174,7 +186,13 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         llm_relay.relay_service.auth_failures = 0
         llm_relay.relay_service.last_request_at = None
         llm_relay.relay_service.last_error = None
+        llm_relay.relay_service.asr_total_requests = 0
+        llm_relay.relay_service.asr_failed_requests = 0
+        llm_relay.relay_service.asr_last_request_at = None
+        llm_relay.relay_service.asr_last_error = None
         llm_relay.relay_service._no_responses_bases.clear()
+        self._orig_asr_provider = llm_relay.relay_service._local_asr_provider
+        self._orig_asr_resolver = llm_relay.relay_service._local_asr_model_resolver
 
         # 启动临时模拟内网 LLM 服务
         self._upstream = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
@@ -184,6 +202,7 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         self._thread.start()
 
     def tearDown(self):
+        llm_relay.relay_service.configure_local_asr(self._orig_asr_provider, self._orig_asr_resolver)
         self._upstream.shutdown()
         self._upstream.server_close()
         auth.SETTINGS_PATH = self._orig_settings
@@ -456,6 +475,120 @@ class LlmRelayIntegrationTest(unittest.TestCase):
         self.assertIn("event: response.created", r_sse.text)
         self.assertIn("event: response.output_text.delta", r_sse.text)
         self.assertIn("event: response.completed", r_sse.text)
+
+    def test_asr_relay_local_custom_realtime_and_admin_probe(self):
+        client = TestClient(hub_app.app, base_url="http://testserver")
+        wav_bytes = llm_relay._build_silent_wav(0.5)
+
+        # 1. ASR 中转未启用时返回 503
+        r_disabled = client.post(
+            "/relay/asr/realtime",
+            content=wav_bytes,
+            headers={"Content-Type": "audio/wav"},
+        )
+        self.assertEqual(r_disabled.status_code, 503)
+
+        # 2. 单独启用 ASR 中转（LLM 中转保持关闭）并注入模拟本机受管 ASR
+        llm_relay.relay_service.configure_local_asr(
+            lambda: {
+                "pid": 4321,
+                "port": self._upstream_port,
+                "display_name": "Qwen3-ASR-1.7B",
+                "command": ["qwen-asr-serve", "/models/Qwen3-ASR-1.7B"],
+            },
+            lambda cmd: cmd[1] if len(cmd) > 1 else "Qwen3-ASR-1.7B",
+        )
+        snap = llm_relay.relay_service.apply_config({
+            "enabled": False,
+            "asr_enabled": True,
+            "relay_api_key": "sk-hub-asr-token",
+        })
+        self.assertTrue(snap["config"]["asr_enabled"])
+        self.assertEqual(snap["asr_status"]["effective_source"], "local")
+        self.assertTrue(snap["asr_status"]["local_asr"]["available"])
+
+        # 3. 密钥错误 -> 401
+        r_unauth = client.get("/relay/asr/health", headers={"Authorization": "Bearer wrong"})
+        self.assertEqual(r_unauth.status_code, 401)
+
+        # 4. 健康探测
+        auth_headers = {"Authorization": "Bearer sk-hub-asr-token"}
+        r_health = client.get("/relay/asr/health", headers=auth_headers)
+        self.assertEqual(r_health.status_code, 200)
+        self.assertEqual(r_health.json()["source"], "local")
+        self.assertTrue(r_health.json()["ready"])
+
+        # 5. OpenAI 兼容 /relay/v1/audio/transcriptions（自动映射模型名 + 清洗 Qwen <asr_text> 标签）
+        r_oai = client.post(
+            "/relay/v1/audio/transcriptions",
+            headers=auth_headers,
+            files={"file": ("voice.wav", wav_bytes, "audio/wav")},
+            data={"model": "whisper-1", "response_format": "json"},
+        )
+        self.assertEqual(r_oai.status_code, 200)
+        self.assertEqual(r_oai.json()["text"], "你好，这是 ASR 中转测试")
+        self.assertIn(b"/models/Qwen3-ASR-1.7B", _MockUpstreamHandler.last_raw_body)
+
+        # 6. response_format=text 返回纯文本
+        r_text = client.post(
+            "/relay/v1/audio/transcriptions",
+            headers=auth_headers,
+            files={"file": ("voice.wav", wav_bytes, "audio/wav")},
+            data={"response_format": "text"},
+        )
+        self.assertEqual(r_text.status_code, 200)
+        self.assertEqual(r_text.text, "你好，这是 ASR 中转测试")
+
+        # 7. 低延迟实时分片 /relay/asr/realtime（原始 audio/wav 与 multipart 均支持）
+        r_rt_raw = client.post(
+            "/relay/asr/realtime",
+            headers={**auth_headers, "Content-Type": "audio/wav"},
+            content=wav_bytes,
+        )
+        self.assertEqual(r_rt_raw.status_code, 200)
+        self.assertEqual(r_rt_raw.json(), {"text": "你好，这是 ASR 中转测试", "engine": "local"})
+
+        r_rt_mp = client.post(
+            "/relay/v1/asr/realtime",
+            headers=auth_headers,
+            files={"file": ("chunk.wav", wav_bytes, "audio/wav")},
+        )
+        self.assertEqual(r_rt_mp.status_code, 200)
+        self.assertEqual(r_rt_mp.json()["engine"], "local")
+
+        # 8. 自定义内网 ASR 地址与密钥转发
+        llm_relay.relay_service.apply_config({
+            "asr_upstream_base_url": f"http://127.0.0.1:{self._upstream_port}",
+            "asr_upstream_api_key": "custom-asr-secret",
+            "asr_default_model": "custom-asr-v1",
+        })
+        r_custom = client.post(
+            "/relay/v1/audio/transcriptions",
+            headers=auth_headers,
+            files={"file": ("voice.wav", wav_bytes, "audio/wav")},
+            data={"model": "whisper-1"},
+        )
+        self.assertEqual(r_custom.status_code, 200)
+        self.assertEqual(_MockUpstreamHandler.last_headers.get("authorization"), "Bearer custom-asr-secret")
+        self.assertIn(b"custom-asr-v1", _MockUpstreamHandler.last_raw_body)
+
+        # 9. 管理员连通性测试接口 /api/llm-relay/test-asr
+        auth.configure_admin("lihan", "password12345")
+        login = client.post(
+            "/api/auth/login",
+            json={"username": "lihan", "password": "password12345"},
+            headers={"Origin": "http://testserver"},
+        )
+        self.assertEqual(login.status_code, 200)
+        r_probe = client.post(
+            "/api/llm-relay/test-asr",
+            headers={"Origin": "http://testserver"},
+            json={},
+        )
+        self.assertEqual(r_probe.status_code, 200)
+        probe_data = r_probe.json()
+        self.assertTrue(probe_data["ok"])
+        self.assertEqual(probe_data["source"], "custom")
 
 
 if __name__ == "__main__":

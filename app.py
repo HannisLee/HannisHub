@@ -88,6 +88,11 @@ prompt_service_app.audio_service.configure_local_asr(
     model_manager_app.transcribe_with_managed_asr,
     model_manager_app.transcribe_realtime_with_managed_asr,
 )
+# 中转站 ASR 转发优先复用受管本机 ASR，留空自定义地址即可自动跟随运行中的本机 ASR。
+llm_relay.relay_service.configure_local_asr(
+    model_manager_app.get_running_asr_service,
+    model_manager_app._qwen3_asr_model_from_command,
+)
 # OCR 识别记录由 Hub 后台调用受管小米 OCR 服务。
 ocr_records.configure(model_manager_app.get_running_ocr_service)
 SERVICES: list[dict[str, str]] = [
@@ -1573,6 +1578,16 @@ class LlmRelaySettingsPayload(BaseModel):
     timeout_seconds: Optional[int] = None
     idle_stop_minutes: Optional[int] = None
     enabled_provider_ids: Optional[list[str]] = None
+    asr_enabled: Optional[StrictBool] = None
+    asr_upstream_base_url: Optional[str] = None
+    asr_upstream_api_key: Optional[str] = None
+    asr_default_model: Optional[str] = None
+
+
+class LlmRelayAsrTestPayload(BaseModel):
+    asr_upstream_base_url: Optional[str] = None
+    asr_upstream_api_key: Optional[str] = None
+    asr_default_model: Optional[str] = None
 
 
 class LlmRelayTestPayload(BaseModel):
@@ -1632,6 +1647,21 @@ async def test_llm_relay(request: Request, payload: LlmRelayTestPayload):
             provider_id=payload.provider_id,
             model=payload.model,
             message=payload.message,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/llm-relay/test-asr")
+async def test_llm_relay_asr(request: Request, payload: LlmRelayAsrTestPayload):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(status_code=403, detail="中转站仅对管理员开放")
+    try:
+        result = await llm_relay.relay_service.test_asr_upstream(
+            asr_upstream_base_url=payload.asr_upstream_base_url,
+            asr_upstream_api_key=payload.asr_upstream_api_key,
+            asr_default_model=payload.asr_default_model,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

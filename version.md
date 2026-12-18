@@ -1841,3 +1841,10 @@
   - 后端新增 `server/grafana_proxy.py` 并在 `app.py` 挂载 `/gpu-monitor` 页面、`GET /api/gpu-monitor/config` 与 `/gpu-monitor/proxy/{path}`（HTTP + WebSocket，仅管理员可访问）；支持根 `settings.json` 的 `grafana.upstream_base_url` / `grafana.default_path` 可选配置，默认指向 `http://frp-cup.com:18013` 的 `gpu-monitor` 看板。
   - 代理层自动改写 Grafana HTML 的 `<base href>`、`appSubUrl`、`window.grafanaBootData` 与根相对路径，移除 `crossorigin="anonymous"` 以携带 Hub 会话 Cookie，改写同源 `iframe` 响应头并剥离上游 `Set-Cookie`。
   - 前端新增 `frontend/app/gpu-monitor/page.tsx`（含刷新与新标签页打开）并在 `frontend/lib/navigation.ts` 添加侧栏入口；补充 `tests/test_grafana_proxy.py` 单元测试，完成前端构建并同步更新 `spec.md`。
+
+
+### v0.3.71 — 2026-12-18
+- 设置「中转站」新增 ASR 语音中转能力，支持外部/本地软件接入 OpenAI 兼容语音转写及实时滚动出字：
+  - 后端扩展 `core/llm_relay.py` 与 `app.py`：在 `llm_relay` 配置新增独立开关 `asr_enabled` 及可选 `asr_upstream_base_url` / `asr_upstream_api_key` / `asr_default_model`（留空时自动复用本机运行中的受管 ASR 服务，如 `Qwen3-ASR-1.7B`）；新增 `POST /relay/v1/audio/transcriptions`（OpenAI 兼容，自动映射模型名并清洗 `<asr_text>` 标签）、`POST /relay/asr/realtime`（低延迟实时语音分片，支持 raw `audio/wav` 与 `multipart/form-data`）、`GET /relay/asr/health` 及管理员连通性探活接口 `POST /api/llm-relay/test-asr`；使用 Python 标准库解析 `multipart/form-data`，不新增外部依赖。
+  - 前端新增 `frontend/components/settings/relay-asr-card.tsx` 并集成到 `/settings/relay`「中转站」页面，支持独立启停、运行状态与统计查看、接入地址复制、自定义内网 ASR 配置、一键连通性测试、curl 示例及预填当前地址与密钥的「外部实时语音接入提示词」一键复制。
+  - 在 `tests/test_llm_relay.py` 补充 ASR 中转完整单元测试（本机受管 ASR、自定义上游、实时分片、标签清洗、权限与管理探活），重新构建前端并同步更新 `spec.md`。
