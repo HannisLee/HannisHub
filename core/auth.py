@@ -393,10 +393,10 @@ def _regular_user_allowed(path: str, method: str) -> bool:
     # Next.js 静态导出的导航数据与所属页面使用同一权限，不能放行任意 .txt。
     page_path, _, filename = path.rpartition("/")
     if filename == "index.txt" or (filename.startswith("__next.") and filename.endswith(".txt")):
-        if page_path in {"/chat", "/chat-lobby", "/llama/asr", "/llama/ocr", "/todo"}:
+        if page_path in {"/chat", "/chat-lobby", "/llama/asr", "/llama/ocr", "/todo", "/todo/settings"}:
             return method in {"GET", "HEAD"}
     if path in {"/chat", "/chat/", "/chat-lobby", "/chat-lobby/", "/llama/asr", "/llama/asr/", "/llama/ocr", "/llama/ocr/",
-                "/todo", "/todo/"}:
+                "/todo", "/todo/", "/todo/settings", "/todo/settings/"}:
         return method in {"GET", "HEAD"}
     # 工位待办：接口内部按当前账号隔离
     if path == "/api/todos" or path.startswith("/api/todos/"):
@@ -489,6 +489,25 @@ class AuthMiddleware:
         if path == "/relay" or path.startswith("/relay/"):
             await self.app(scope, receive, send)
             return
+        # 工位待办外部 API（供个人 PA / Skill 调用）：仅作用于 /api/todos（不含密钥管理接口），携带 Bearer 或 X-Todo-Api-Key 时不走浏览器会话与同源校验。
+        if (path == "/api/todos" or path.startswith("/api/todos/")) and not path.startswith("/api/todos/api-key"):
+            headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
+            auth_header = headers.get(b"authorization", b"").decode("latin-1", errors="ignore").strip()
+            api_key_header = headers.get(b"x-todo-api-key", b"").decode("latin-1", errors="ignore").strip()
+            token = ""
+            if auth_header.lower().startswith("bearer "):
+                token = auth_header[7:].strip()
+            elif api_key_header:
+                token = api_key_header
+            if token:
+                from chatworld import todos as todo_store
+                owner = todo_store.resolve_api_token(token)
+                if owner and owner in _user_map():
+                    scope["todo_api_user"] = owner
+                    await self.app(scope, receive, send)
+                else:
+                    await JSONResponse({"detail": "待办 API 密钥无效"}, status_code=401)(scope, receive, send)
+                return
         if scope.get("method") not in {"GET", "HEAD", "OPTIONS"} and not _same_origin(scope):
             await JSONResponse({"detail": "请求来源不受信任"}, status_code=403)(scope, receive, send)
             return

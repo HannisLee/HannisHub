@@ -354,6 +354,12 @@ async def todo_page():
     return await _new_frontend_route("todo")
 
 
+@app.get("/todo/settings", include_in_schema=False)
+@app.get("/todo/settings/", include_in_schema=False)
+async def todo_settings_page():
+    return await _new_frontend_route("todo/settings")
+
+
 @app.get("/terminal", include_in_schema=False)
 @app.get("/terminal/", include_in_schema=False)
 async def terminal_page():
@@ -1326,24 +1332,81 @@ async def prompt_lobby_delete_item(item_id: str, request: Request):
     return JSONResponse({"ok": True})
 
 
-@app.get("/api/todos")
-async def todo_list(request: Request):
-    """当前账号的全部工位待办与分区（没有分区时自动创建默认分区「工作」）。"""
+def _require_todo_user(request: Request) -> str:
+    """工位待办身份校验：支持浏览器登录会话或待办专属 Bearer API Key。"""
+    username = current_username(request.session)
+    if username:
+        return username
+    api_user = request.scope.get("todo_api_user")
+    if isinstance(api_user, str) and api_user:
+        return api_user
+    raise HTTPException(status_code=401, detail="未登录或会话已过期")
+
+
+@app.get("/api/todos/api-key")
+async def todo_api_key_get(request: Request):
+    """获取当前账号的待办 API 密钥（仅限浏览器登录会话访问；未生成时自动创建）。"""
     username = _require_user(request)
+    token = await run_in_threadpool(todos.get_or_create_api_token, username)
+    return JSONResponse({"api_key": token, "username": username})
+
+
+@app.post("/api/todos/api-key/rotate")
+async def todo_api_key_rotate(request: Request):
+    """重新生成当前账号的待办 API 密钥（仅限浏览器登录会话访问），旧密钥立即失效。"""
+    username = _require_user(request)
+    token = await run_in_threadpool(todos.rotate_api_token, username)
+    return JSONResponse({"api_key": token, "username": username})
+
+
+@app.get("/api/todos")
+async def todo_list(
+    request: Request,
+    space: str | None = None,
+    done: bool | None = None,
+    status: str | None = None,
+    list_name: str | None = Query(default=None, alias="list"),
+    priority: int | None = None,
+    q: str | None = None,
+    today: str | None = None,
+):
+    """当前账号的工位待办与分区；支持按分区、完成状态、执行状态、清单、优先级、关键词与今天筛选。"""
+    username = _require_todo_user(request)
+    if any(value is not None for value in (space, done, status, list_name, priority, q, today)):
+        return JSONResponse(
+            await run_in_threadpool(
+                todos.query_overview,
+                username,
+                space=space,
+                done=done,
+                status=status,
+                list_name=list_name,
+                priority=priority,
+                q=q,
+                today=today,
+            )
+        )
     return JSONResponse(await run_in_threadpool(todos.overview, username))
+
+
+@app.get("/api/todos/spaces")
+async def todo_space_list(request: Request):
+    """获取当前账号的全部待办分区。"""
+    username = _require_todo_user(request)
+    return JSONResponse({"spaces": await run_in_threadpool(todos.list_spaces, username)})
 
 
 @app.post("/api/todos/spaces")
 async def todo_space_create(request: Request, payload: dict[str, Any] = Body(...)):
     """新建待办分区（name），排在最后。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     return JSONResponse(await run_in_threadpool(todos.create_space, username, payload))
 
 
 @app.post("/api/todos/spaces/reorder")
 async def todo_space_reorder(request: Request, payload: dict[str, Any] = Body(...)):
     """按给定的分区编号顺序排列分区。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     ids = payload.get("ids") if isinstance(payload, dict) else None
     return JSONResponse({"spaces": await run_in_threadpool(todos.reorder_spaces, username, ids)})
 
@@ -1351,51 +1414,58 @@ async def todo_space_reorder(request: Request, payload: dict[str, Any] = Body(..
 @app.patch("/api/todos/spaces/{space_id}")
 async def todo_space_rename(space_id: str, request: Request, payload: dict[str, Any] = Body(...)):
     """重命名待办分区。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     return JSONResponse(await run_in_threadpool(todos.rename_space, username, space_id, payload))
 
 
 @app.delete("/api/todos/spaces/{space_id}")
 async def todo_space_delete(space_id: str, request: Request, move_to: str = "", delete_todos: bool = False):
     """删除待办分区；分区里还有待办时需给出 move_to（移到的分区）或 delete_todos=true（一并删除）。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     return JSONResponse(await run_in_threadpool(todos.delete_space, username, space_id, move_to or None, delete_todos))
 
 
 @app.post("/api/todos")
 async def todo_create(request: Request, payload: dict[str, Any] = Body(...)):
     """新建待办。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     return JSONResponse(await run_in_threadpool(todos.create_todo, username, payload))
 
 
 @app.post("/api/todos/reorder")
 async def todo_reorder(request: Request, payload: dict[str, Any] = Body(...)):
     """按给定的待办编号顺序重排。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     return JSONResponse({"todos": await run_in_threadpool(todos.reorder, username, payload.get("ids"))})
 
 
 @app.post("/api/todos/clear-completed")
 async def todo_clear_completed(request: Request, payload: dict[str, Any] = Body(default={})):
     """删除已完成的待办；可只清理某个清单（list）或某个分区（space）。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     list_name = payload.get("list") if isinstance(payload, dict) and isinstance(payload.get("list"), str) else None
     space = payload.get("space") if isinstance(payload, dict) and isinstance(payload.get("space"), str) else None
     return JSONResponse({"deleted": await run_in_threadpool(todos.clear_completed, username, list_name, space)})
 
 
+@app.get("/api/todos/{todo_id}")
+async def todo_detail(todo_id: str, request: Request):
+    """获取单条待办详情。"""
+    username = _require_todo_user(request)
+    return JSONResponse(await run_in_threadpool(todos.get_todo, username, todo_id))
+
+
 @app.patch("/api/todos/{todo_id}")
 async def todo_update(todo_id: str, request: Request, payload: dict[str, Any] = Body(...)):
     """修改待办的部分字段（标题、备注、清单、优先级、截止日期、今天、完成、状态、子任务、排序、分区）。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     return JSONResponse(await run_in_threadpool(todos.update_todo, username, todo_id, payload))
 
 
 @app.post("/api/todos/{todo_id}/progress")
 async def todo_add_progress(todo_id: str, request: Request, payload: dict[str, Any] = Body(...)):
     """为自己的待办添加一条进度记录，可选同时更新执行状态或标记完成。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求格式不正确")
     return JSONResponse(
@@ -1413,7 +1483,7 @@ async def todo_add_progress(todo_id: str, request: Request, payload: dict[str, A
 @app.delete("/api/todos/{todo_id}")
 async def todo_delete(todo_id: str, request: Request):
     """删除待办。"""
-    username = _require_user(request)
+    username = _require_todo_user(request)
     await run_in_threadpool(todos.delete_todo, username, todo_id)
     return JSONResponse({"ok": True})
 

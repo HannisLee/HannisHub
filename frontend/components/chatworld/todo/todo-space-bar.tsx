@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { TODO_SPACE_MAX, TODO_SPACE_NAME_MAX, type TodoSpace } from "../../../lib/todos";
 import { Button } from "../../ui/primitives";
 
@@ -21,6 +21,8 @@ interface TodoSpaceBarProps {
   onRename: (id: string, name: string) => Promise<boolean>;
   onReorder: (ids: string[]) => void;
   onDelete: (id: string, options: DeleteOptions) => Promise<boolean>;
+  /** 右侧附加操作区（如待办设置按钮） */
+  actions?: ReactNode;
 }
 
 /** 下一帧把焦点放回某个分区标签（重命名框等卸载之后） */
@@ -38,7 +40,7 @@ interface SpaceDrop {
 /** 分区切换条：点击切换，双击或 F2 重命名，「⋯」菜单里重命名、移动与删除；
  *  鼠标可直接左右拖动分区调整顺序，触屏用菜单里的「左移 / 右移」。 */
 export function TodoSpaceBar({
-  spaces, activeId, todayCounts, totals, onSelect, onCreate, onRename, onReorder, onDelete,
+  spaces, activeId, todayCounts, totals, onSelect, onCreate, onRename, onReorder, onDelete, actions,
 }: TodoSpaceBarProps) {
   const [creating, setCreating] = useState(false);
   const [createDraft, setCreateDraft] = useState("");
@@ -273,7 +275,8 @@ export function TodoSpaceBar({
 
   return (
     <div className="todo-spaces" ref={rootRef}>
-      <div className="todo-space-tabs" ref={tabsRef} role="tablist" aria-label="待办分区">
+      <div className="todo-space-row">
+        <div className="todo-space-tabs" ref={tabsRef} role="tablist" aria-label="待办分区">
         {spaces.map(space => {
           const active = space.id === activeId;
           const count = todayCounts[space.id] ?? 0;
@@ -383,6 +386,8 @@ export function TodoSpaceBar({
             <span aria-hidden="true">+</span> 新分区
           </button>
         )}
+        </div>
+        {actions ? <div className="todo-space-actions">{actions}</div> : null}
       </div>
 
       {menuSpace ? (

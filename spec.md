@@ -323,17 +323,21 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 | PUT | `/api/chat-lobby/linkup/settings` | 仅管理员可修改全局连连看开关，接受并返回 `{enabled}`，值必须为布尔值 |
 | POST | `/api/chat-lobby/linkup/scores` | 提交一局连连看成绩：`mode`（`campaign` / `daily`）、`score`（整数，0 至 `关卡数 × 5570`）、`level`（1–999，每日挑战固定为 1）、`cleared`、`day`（每日挑战必填，只接受服务器的今天或昨天）；每人每模式（每日挑战为每天）只保留最高分，`plays` 每次加一；同一账号 3 秒内只能提交一次（429）；返回 `{record, previous, rank, board}` |
 | DELETE | `/api/chat-lobby/desks/mine` | 退还自己的工位（没有工位时不报错），广播 `{"type":"desks"}` 并返回最新归属 |
-| GET | `/api/todos` | 当前账号的分区与全部工位待办 `{spaces: [{id, name, sort, created_at}], todos: [{id, title, note, list, priority, due_date, my_day, done, done_at, status, subtasks, progress, sort, space, created_at, updated_at}]}`，分区按 `sort` 排列，待办按 `sort`、创建时间排列；账号没有分区时自动创建「工作」，没有分区或分区已失效的待办归入第一个分区；按分区筛选与分组在前端完成 |
+| GET | `/api/todos` | 当前账号的分区与工位待办 `{spaces: [{id, name, sort, created_at}], todos: [{id, title, note, list, priority, due_date, my_day, done, done_at, status, subtasks, progress, sort, space, created_at, updated_at}]}`，分区按 `sort` 排列，待办按 `sort`、创建时间排列；账号没有分区时自动创建「工作」，没有分区或分区已失效的待办归入第一个分区；支持可选查询参数 `space`（分区 ID 或名称）、`done`（布尔）、`status`、`list`、`priority`（0–3）、`today`（`YYYY-MM-DD`，筛选未完成且 `my_day <= today` 或 `due_date <= today`）与 `q`（模糊搜索标题、备注、清单、子任务、进度） |
+| GET | `/api/todos/{id}` | 读取当前账号的单条待办详情；别人的或不存在的待办返回 404 |
 | POST | `/api/todos` | 新建待办：`title` 必填（去控制字符、合并空白，最多 200 字），可选 `note`（最多 4,000 字，保留换行）、`list`（最多 24 字）、`priority`（0–3）、`due_date` / `my_day`（`YYYY-MM-DD` 或空）、`done`、`status`（`not_started` / `in_progress` / `blocked`，默认 `not_started`）、`subtasks`（最多 50 个 `{id, title, done}`，`id` 为 1–16 位字母数字下划线连字符）、`sort`、`space`（自己的分区编号，不填为第一个分区；别人的或不存在的分区返回 400）；默认排在最后；每个账号最多 2,000 条 |
 | PATCH | `/api/todos/{id}` | 修改待办的部分字段（字段与校验同新建，改 `space` 即移到另一个分区）；完成状态变化时记录或清除 `done_at`（不改动 `status`）；别人的或不存在的待办返回 404 |
 | POST | `/api/todos/{id}/progress` | 为自己的待办追加进度记录，可选同时更新执行状态或完成状态。接收 `{text, status?, done?}`（`text` 非空最多 1,000 字，`status` 可选且须为合法三态，`done` 可选布尔值），返回 `{id, text, created_at, status, done, done_at}`，时间为服务端 Unix 秒；别人的或不存在的待办返回 404 |
 | DELETE | `/api/todos/{id}` | 删除自己的待办 |
 | POST | `/api/todos/reorder` | 接收 `ids`（待办编号数组），按给定顺序重排：被列出的条目复用它们原来占据的排序值，未列出的位置不变，别人的编号忽略；返回全部待办 |
 | POST | `/api/todos/clear-completed` | 删除已完成的待办，可选 `list` 只清理该清单、`space` 只清理该分区；返回 `{deleted}` |
+| GET | `/api/todos/spaces` | 获取当前账号的全部待办分区 `{spaces: [{id, name, sort, created_at}]}` |
 | POST | `/api/todos/spaces` | 新建分区 `{name}`（去控制字符、合并空白，最多 12 字，同一账号内不区分大小写不重名），排在最后；每个账号最多 20 个；返回 `{id, name, sort, created_at}` |
 | PATCH | `/api/todos/spaces/{id}` | 重命名自己的分区 `{name}`（校验同新建）；别人的或不存在的分区返回 404 |
 | POST | `/api/todos/spaces/reorder` | 接收 `ids`（分区编号数组），列出的按给定顺序排在前面，未列出的保持相对顺序排在后面，别人的编号忽略；返回 `{spaces}` |
 | DELETE | `/api/todos/spaces/{id}` | 删除自己的分区。分区里还有待办时须带查询参数 `move_to=<另一个分区编号>`（待办移过去）或 `delete_todos=true`（连同删除），否则返回 400；至少保留一个分区。返回 `{spaces, moved, deleted}` |
+| GET | `/api/todos/api-key` | 获取当前账号的待办 PA API 密钥 `{api_key, username}`（`htodo_` 前缀，存 SQLite `user_settings` 键 `todo_api_token`，首次访问自动生成；仅限浏览器登录会话访问，不支持 Bearer 密钥调用） |
+| POST | `/api/todos/api-key/rotate` | 重新生成当前账号的待办 PA API 密钥，旧密钥立即失效（仅限浏览器登录会话访问） |
 | WS | `/api/chat-lobby/ws` | 聊天大厅多人同步通道，所有登录账号可连接（校验会话与 `Origin`，失败以 4401 / 4403 关闭；连接数上限 200，超出以 4429 关闭）。客户端发送 `{"type":"state","room","x","y","dir","moving","pose"}`（`room` 为 `foyer`/`hall` 时需带坐标，为 `room` 时只需房间；`pose` 可省略，`"sit"` 表示坐着，其他值按站立处理）、`{"type":"emote","key"}`（表情键为 1–16 位小写字母，只在主连接位于公共房间时广播，每连接两次间隔至少 0.5 秒）与 `{"type":"say","text"}`（回车说话，去控制字符并合并空白后最多 60 字，规则同表情，每连接两次间隔至少 0.8 秒；单条最多 4096 字符，每连接每秒最多处理 30 条，30 秒无消息断开）。台球桌消息为 `{"type":"pool","op",...}`：`watch` / `unwatch` 订阅球桌变化，`sit`（`seat` 为 `left` / `right`）入座，`solo` 单人练习，`leave` 离座（双人对局中判负），`aim`（`a` 弧度、`p` 力度 0–1、可选白球摆放坐标 `x`/`y`，仅当前轮次可发）转发瞄准，`shot`（`shot`：`vx,vy,sx,sy,w,cx,cy`；`game`：对局状态）提交一杆，`rematch` 再来一局；服务端回发 `{"type":"pool","ev":"table","table":{seats,status,solo,game,version,you,rematch}}`（给观看者）、`{"type":"pool","ev":"shot","shot","game","version"}` 与 `{"type":"pool","ev":"aim",...}`（给击球连接以外的观看者），以及发给所有连接的 `{"type":"pool-summary","left","right","status","solo"}`（连接建立时紧随快照发送一次）。服务端发送：连接时 `{"type":"snapshot","players":[…]}`（公共房间内的其他人）；`{"type":"player","player":{id,name,avatar,room,x,y,dir,moving,pose}}` 有人出现在公共房间；`{"type":"move","id",room,x,y,dir,moving,pose}` 位置与姿势更新；`{"type":"emote","id","key"}` 表情气泡；`{"type":"say","id","text"}` 说话气泡；`{"type":"desks"}` 工位归属变化、`{"type":"notes"}` 留言板变化（都发给所有连接，包括自己）；`{"type":"hide","id"}` 走进私有房间；`{"type":"leave","id"}` 下线（最后一个连接断开 3 秒后）；`{"type":"profile","id","name","avatar"}` 名字或形象变化。`id` 为服务端为每个账号随机生成的角色编号（进程内不变），不暴露登录用户名；不会收到自己账号的消息。在线状态只存内存，不落盘 |
 | GET | `/api/file-manager/settings` | 读取文件管理组件已暴露的顶层目录、展开后的 `resolved_roots` 与本机用户主目录 `home_dir`；未显式配置时默认返回 `~` |
 | PUT | `/api/file-manager/settings` | 保存顶层目录数组；仅接受存在的绝对路径或以 `~/` 开头的路径，保存后清空缓存 |
@@ -403,7 +407,7 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 
 ### 登录与会话
 
-- 支持多用户，仅 `lihan` 是管理员；普通用户登录后默认进入聊天大厅（整页游戏模式），可访问聊天大厅、聊天室、ASR、OCR 和工位待办（`/todo` 页面与 `/api/todos` 接口，按账号隔离），访问其他统一前端页面时跳转到聊天大厅。后端默认拒绝普通用户访问管理页面和接口，仅放行聊天大厅（页面、`/chat-lobby/` 场景素材、`/api/chat-lobby/` 接口与同步 WebSocket）、聊天室、ASR、OCR 所需接口；普通用户可连接的 WebSocket 仅限 `/api/chat-lobby/ws`；普通用户仅能启动已注册的 ASR/OCR 服务，服务和进程列表隐藏命令等管理信息；用户列表保存在根目录 `settings.json` 的 `auth.users`
+- 支持多用户，仅 `lihan` 是管理员；普通用户登录后默认进入聊天大厅（整页游戏模式），可访问聊天大厅、聊天室、ASR、OCR 和工位待办（`/todo`、`/todo/settings` 页面与 `/api/todos` 接口，按账号隔离），访问其他统一前端页面时跳转到聊天大厅。后端默认拒绝普通用户访问管理页面和接口，仅放行聊天大厅（页面、`/chat-lobby/` 场景素材、`/api/chat-lobby/` 接口与同步 WebSocket）、聊天室、ASR、OCR 所需接口；普通用户可连接的 WebSocket 仅限 `/api/chat-lobby/ws`；普通用户仅能启动已注册的 ASR/OCR 服务，服务和进程列表隐藏命令等管理信息；用户列表保存在根目录 `settings.json` 的 `auth.users`。`/api/todos` 业务接口（不含 `/api/todos/api-key*`）额外支持个人待办 Bearer 密钥（`Authorization: Bearer htodo_...` 或 `X-Todo-Api-Key`）供个人 PA / Skill 直接调用，密钥仅作用于所属账号的待办接口，不开放其他 Hub 接口
 - 旧版单管理员字段 `auth.username` / `auth.password_hash` 在启动时自动迁移为第一个用户
 - 登录失败按 IP 和账号分别限速：5 分钟内失败 5 次后暂时拒绝，计数保存在进程内，重启后清空。反向代理须正确配置可信代理地址，避免全部请求共用代理 IP；不应信任客户端自行提供的转发头。
 - 写请求必须提供与请求地址同源的 `Origin` 或 `Referer`；开发环境跨源访问可通过 `HANNISHUB_DEV_ORIGINS` 显式配置。HTTPS 部署可设置 `HANNISHUB_HTTPS_ONLY=1` 为会话 Cookie 启用 Secure；代理须保留 Host 并正确传递 HTTPS 协议。

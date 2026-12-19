@@ -174,3 +174,16 @@ export function localDate(offset = 0): string {
 export function newSubtaskId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
+
+export interface TodoApiKeyInfo {
+  api_key: string;
+  username: string;
+}
+
+export function fetchTodoApiKey(): Promise<TodoApiKeyInfo> {
+  return apiFetch<TodoApiKeyInfo>(`${BASE}/api-key`);
+}
+
+export function rotateTodoApiKey(): Promise<TodoApiKeyInfo> {
+  return apiFetch<TodoApiKeyInfo>(`${BASE}/api-key/rotate`, { method: "POST" });
+}

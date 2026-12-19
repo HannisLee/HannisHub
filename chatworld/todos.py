@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 import secrets
@@ -25,7 +26,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from core.database import connect, transaction
+from core.database import connect, set_user_setting, transaction
 
 MAX_TITLE = 200
 MAX_NOTE = 4000
@@ -42,6 +43,8 @@ MAX_SPACE_NAME = 12
 MAX_SPACES = 20
 DEFAULT_SPACE_NAME = "工作"
 FIELDS = ("title", "note", "list", "priority", "due_date", "my_day", "done", "status", "subtasks", "sort", "space")
+API_TOKEN_KEY = "todo_api_token"
+API_TOKEN_PREFIX = "htodo_"
 
 
 def _clean(value: object, limit: int, *, multiline: bool = False) -> str:
@@ -215,6 +218,119 @@ def overview(owner: str) -> dict[str, Any]:
 def list_todos(owner: str) -> list[dict[str, Any]]:
     """当前账号的全部待办，按手动排序、创建时间排列（筛选、分区与分组在前端完成）。"""
     return overview(owner)["todos"]
+
+
+def query_overview(
+    owner: str,
+    *,
+    space: str | None = None,
+    done: bool | None = None,
+    status: str | None = None,
+    list_name: str | None = None,
+    priority: int | None = None,
+    q: str | None = None,
+    today: str | None = None,
+) -> dict[str, Any]:
+    """按条件筛选当前账号的待办，同时返回全部分区列表（供外部 PA / Skill 查询使用）。"""
+    data = overview(owner)
+    spaces = data["spaces"]
+    items = data["todos"]
+
+    if space is not None and space.strip():
+        target = space.strip()
+        matched_ids = {
+            s["id"] for s in spaces
+            if s["id"] == target or s["name"].casefold() == target.casefold()
+        }
+        items = [t for t in items if t["space"] in matched_ids]
+
+    if done is not None:
+        items = [t for t in items if t["done"] is done]
+
+    if status is not None and status.strip():
+        valid_status = _status(status.strip())
+        items = [t for t in items if t["status"] == valid_status]
+
+    if list_name is not None:
+        cleaned_list = _clean(list_name, MAX_LIST)
+        items = [t for t in items if t["list"] == cleaned_list]
+
+    if priority is not None:
+        valid_priority = _priority(priority)
+        items = [t for t in items if t["priority"] == valid_priority]
+
+    if today is not None and today.strip():
+        today_str = _date(today, "今天")
+        items = [
+            t for t in items
+            if not t["done"] and (
+                (t["my_day"] and t["my_day"] <= today_str)
+                or (t["due_date"] and t["due_date"] <= today_str)
+            )
+        ]
+
+    if q is not None and q.strip():
+        needle = q.strip().casefold()
+        def _matches(todo: dict[str, Any]) -> bool:
+            if needle in todo["title"].casefold() or needle in todo["note"].casefold() or needle in todo["list"].casefold():
+                return True
+            if any(needle in str(sub.get("title") or "").casefold() for sub in todo["subtasks"]):
+                return True
+            return any(needle in str(entry.get("text") or "").casefold() for entry in todo["progress"])
+        items = [t for t in items if _matches(t)]
+
+    return {"spaces": spaces, "todos": items}
+
+
+def get_todo(owner: str, todo_id: str) -> dict[str, Any]:
+    """读取当前账号的单条待办详情。"""
+    _check_id(todo_id)
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM todos WHERE id = ? AND owner = ?", (todo_id, owner)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="待办不存在")
+    return _public(row)
+
+
+def _new_api_token() -> str:
+    return f"{API_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+
+
+def get_or_create_api_token(owner: str) -> str:
+    """获取当前账号的待办 API 密钥；尚未生成时自动创建并持久化。"""
+    with transaction() as conn:
+        row = conn.execute(
+            "SELECT value FROM user_settings WHERE owner = ? AND key = ?",
+            (owner, API_TOKEN_KEY),
+        ).fetchone()
+        if row is not None and str(row["value"]).startswith(API_TOKEN_PREFIX):
+            return str(row["value"])
+        token = _new_api_token()
+        conn.execute(
+            "INSERT INTO user_settings(owner, key, value, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(owner, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (owner, API_TOKEN_KEY, token, time.time()),
+        )
+        return token
+
+
+def rotate_api_token(owner: str) -> str:
+    """重新生成当前账号的待办 API 密钥，旧密钥立即失效。"""
+    token = _new_api_token()
+    set_user_setting(owner, API_TOKEN_KEY, token)
+    return token
+
+
+def resolve_api_token(token: str) -> str | None:
+    """校验待办 API 密钥并返回所属账号；无效时返回 None。"""
+    if not isinstance(token, str) or not token.startswith(API_TOKEN_PREFIX):
+        return None
+    with connect() as conn:
+        rows = conn.execute("SELECT owner, value FROM user_settings WHERE key = ?", (API_TOKEN_KEY,)).fetchall()
+    for row in rows:
+        if hmac.compare_digest(str(row["value"]), token):
+            return str(row["owner"])
+    return None
 
 
 def create_todo(owner: str, payload: dict[str, Any]) -> dict[str, Any]:

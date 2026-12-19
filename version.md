@@ -1855,3 +1855,10 @@
   - 后端扩展 `core/llm_relay.py` 与 `app.py`：在 `llm_relay` 配置新增独立开关 `prompts_enabled`，复用中转站 `relay_api_key` 鉴权并直接共享 `prompt_service/settings.json` 与互斥锁；新增 `GET/POST /relay/prompts`、`GET/PUT/PATCH/DELETE /relay/prompts/{id}`、`PUT /relay/prompts/{id}/favorite` 及批量双向幂等同步接口 `POST /relay/prompts/sync`（兼容 `/relay/v1/prompts*` 前缀，支持 `since` / `q` / `limit` 与 `updated_at` 冲突保护）。
   - 前端新增 `frontend/components/settings/relay-prompts-card.tsx` 并集成到 `/settings/relay`「中转站」页面，支持独立启停、云端条目数与同步统计查看、接口地址与 `curl` 复制以及预填当前地址与密钥的「Win32 同步提示词」一键复制。
   - 在 `tests/test_llm_relay.py` 补充提示词中转增删改查与批量同步单元测试（10/10 通过），重新构建前端并同步更新 `spec.md`。
+
+
+### v0.3.73 — 2026-12-20
+- 为工位待办新增面向个人 PA（Agent Skills）的外部 API 鉴权、完整查询接口与二级设置页面：
+  - 后端扩展 `chatworld/todos.py`、`core/auth.py` 与 `app.py`：在 SQLite `user_settings` 中按账号保存 `htodo_` 前缀的待办专属 API 密钥，提供 `GET /api/todos/api-key` 与 `POST /api/todos/api-key/rotate`（仅限浏览器会话访问）；`AuthMiddleware` 对 `/api/todos` 业务接口支持 `Authorization: Bearer <key>` / `X-Todo-Api-Key` 鉴权（跳过浏览器会话与同源校验，且严格限定在所属账号的待办接口范围内）；新增 `GET /api/todos/{id}`、`GET /api/todos/spaces`，并扩展 `GET /api/todos` 支持 `space`、`done`、`status`、`list`、`priority`、`today`、`q` 条件筛选。
+  - 前端在 `/todo` 页面右上角新增小巧的齿轮设置按钮，跳转至二级设置页 `/todo/settings`（`frontend/app/(chatworld)/todo/settings/page.tsx`、`todo-settings-panel.tsx`、`todo-skill-template.ts`），明文展示服务地址（可自定义覆盖并实时联动）与 API 密钥（支持复制与重新生成），提供连通性测试 `curl`、完整即用的 `hannishub-todo` `SKILL.md` 一键复制 / 下载以及「复制给 PA 的安装提示词」。
+  - 新增 `tests/test_todo_skill_api.py` 单元测试，重新构建前端并重启 `hannishub.service`，同步更新 `spec.md`。

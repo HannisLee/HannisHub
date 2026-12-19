@@ -1283,12 +1283,18 @@ button.lobby-machine-link { border: 0; background: transparent; cursor: pointer;
 .note-remove:hover { background: var(--color-surface-hover); color: var(--color-error); }
 
 /* 工位待办：颜色只取 :root 中的 --todo-* 令牌；卡片内不使用描边，红色仅用于阻塞中 */
-html:has(.todo-layout), .private-desk-scroll:has(.todo-layout) { scrollbar-gutter: stable; }
-.app-shell:has(.todo-layout), .private-desk-scroll:has(.todo-layout) { background: var(--todo-bg); }
+html:has(.todo-layout), html:has(.todo-settings-page), .private-desk-scroll:has(.todo-layout) { scrollbar-gutter: stable; }
+.app-shell:has(.todo-layout), .app-shell:has(.todo-settings-page), .private-desk-scroll:has(.todo-layout) { background: var(--todo-bg); }
 .todo-layout { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: var(--space-4); align-items: start; color: var(--todo-text-body); }
 /* 分区切换条：横跨侧栏与主区；当前分区为卡片底色 + 标题色加粗（绿色标记留给下方视图），其余为次要色，不用描边 */
 .todo-spaces { position: relative; grid-column: 1 / -1; display: grid; gap: var(--space-2); min-width: 0; }
-.todo-space-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: -2px; }
+.todo-space-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.todo-space-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-x: auto; scrollbar-width: none; padding: 2px; margin: -2px; }
+.todo-space-actions { flex: 0 0 auto; display: flex; align-items: center; }
+.todo-settings-btn { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-sm); color: var(--todo-text-meta); text-decoration: none; transition: color 160ms ease, background-color 160ms ease; }
+.todo-settings-btn svg { width: 16px; height: 16px; }
+.todo-settings-btn:hover { background: var(--todo-card-hover); color: var(--todo-text-title); }
+.todo-settings-btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--todo-accent) 70%, transparent); outline-offset: -2px; }
 .todo-space-tabs::-webkit-scrollbar { display: none; }
 .todo-space-item { position: relative; flex: 0 0 auto; display: flex; align-items: center; border-radius: var(--radius-sm); transition: background-color 160ms ease; }
 .todo-space-item:hover { background: var(--todo-card-hover); }
@@ -1320,6 +1326,34 @@ html:has(.todo-layout), .private-desk-scroll:has(.todo-layout) { scrollbar-gutte
 .todo-space-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); cursor: pointer; }
 .todo-space-choice input { accent-color: var(--todo-accent); }
 .todo-space-delete-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+/* 待办二级设置页（/todo/settings） */
+.todo-settings-page { display: grid; gap: var(--space-5); max-width: 920px; color: var(--todo-text-body); }
+.todo-settings-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.todo-settings-head-left { display: grid; gap: var(--space-2); }
+.todo-settings-back { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 4px 10px 4px 8px; border-radius: var(--radius-sm); background: var(--todo-card); color: var(--todo-text-body); font-size: 13px; text-decoration: none; transition: background-color 160ms ease, color 160ms ease; }
+.todo-settings-back:hover { background: var(--todo-card-hover); color: var(--todo-text-title); }
+.todo-settings-title { margin: 0; color: var(--todo-text-title); font: 400 28px/1.2 var(--font-display); letter-spacing: -0.3px; }
+.todo-settings-sub { margin: 4px 0 0; color: var(--todo-text-meta); font-size: 13px; }
+.todo-settings-sections { display: grid; gap: var(--space-4); }
+.todo-settings-card { display: grid; gap: var(--space-4); padding: var(--space-5); border-radius: 14px; background: var(--todo-card); }
+.todo-settings-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.todo-settings-card-title { margin: 0; color: var(--todo-text-title); font-size: 16px; font-weight: 600; }
+.todo-settings-hint { margin: 4px 0 0; color: var(--todo-text-meta); font-size: 13px; line-height: 1.5; }
+.todo-settings-hint code { padding: 1px 5px; border-radius: 4px; background: var(--todo-bg); color: var(--todo-text-body); font-size: 12px; }
+.todo-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.todo-settings-field { display: grid; gap: 6px; }
+.todo-settings-label-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.todo-settings-label { color: var(--todo-text-title); font-size: 13px; font-weight: 500; }
+.todo-settings-inline-btn { padding: 2px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--todo-accent); font-size: 12px; cursor: pointer; }
+.todo-settings-inline-btn:hover { background: var(--todo-card-hover); }
+.todo-settings-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.todo-settings-input { flex: 1 1 280px; min-height: 36px; padding: 0 var(--space-3); border: 0; border-radius: 8px; background: var(--todo-bg); color: var(--todo-text-title); font-family: var(--font-mono); font-size: 13px; outline: none; }
+.todo-settings-input:focus { box-shadow: 0 0 0 1px color-mix(in srgb, var(--todo-accent) 55%, transparent); }
+.todo-settings-secret { flex: 1 1 280px; min-height: 36px; display: flex; align-items: center; padding: 6px var(--space-3); border-radius: 8px; background: var(--todo-bg); color: var(--todo-text-title); font-family: var(--font-mono); font-size: 13px; word-break: break-all; user-select: all; }
+.todo-settings-field-tip { margin: 0; color: var(--todo-text-meta); font-size: 12px; }
+.todo-settings-field-tip.is-warn { color: var(--todo-blocked); }
+.todo-settings-code { margin: 0; padding: var(--space-3) var(--space-4); border-radius: 10px; background: var(--todo-bg); color: var(--todo-text-body); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+.todo-settings-code.is-tall { max-height: 520px; overflow-y: auto; white-space: pre; word-break: normal; }
 .todo-nav { position: sticky; top: var(--space-4); display: flex; flex-direction: column; gap: 2px; }
 .todo-nav-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); min-height: 34px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--todo-text-body); font-size: 14px; text-align: left; cursor: pointer; transition: background-color 160ms ease, color 160ms ease; }
 .todo-nav-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
