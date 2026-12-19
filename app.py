@@ -1343,6 +1343,14 @@ def _require_todo_user(request: Request) -> str:
     raise HTTPException(status_code=401, detail="未登录或会话已过期")
 
 
+@app.exception_handler(todos.TodoFieldError)
+async def todo_field_error_handler(_request: Request, exc: todos.TodoFieldError):
+    return JSONResponse(
+        {"detail": exc.detail, "error": exc.message, "field": exc.field},
+        status_code=400,
+    )
+
+
 @app.get("/api/todos/api-key")
 async def todo_api_key_get(request: Request):
     """获取当前账号的待办 API 密钥（仅限浏览器登录会话访问；未生成时自动创建）。"""
@@ -1426,10 +1434,17 @@ async def todo_space_delete(space_id: str, request: Request, move_to: str = "", 
 
 
 @app.post("/api/todos")
-async def todo_create(request: Request, payload: dict[str, Any] = Body(...)):
+async def todo_create(request: Request, payload: dict[str, Any] = Body(...), today: str | None = None):
     """新建待办。"""
     username = _require_todo_user(request)
-    return JSONResponse(await run_in_threadpool(todos.create_todo, username, payload))
+    return JSONResponse(await run_in_threadpool(todos.create_todo, username, payload, today=today))
+
+
+@app.post("/api/todos/batch-update")
+async def todo_batch_update(request: Request, payload: dict[str, Any] = Body(...), today: str | None = None):
+    """原子批量更新待办（最多 50 条，可选同时追加进度记录）；任一条非法整批回滚返回 400。"""
+    username = _require_todo_user(request)
+    return JSONResponse(await run_in_threadpool(todos.batch_update, username, payload, today=today))
 
 
 @app.post("/api/todos/reorder")
@@ -1449,17 +1464,17 @@ async def todo_clear_completed(request: Request, payload: dict[str, Any] = Body(
 
 
 @app.get("/api/todos/{todo_id}")
-async def todo_detail(todo_id: str, request: Request):
+async def todo_detail(todo_id: str, request: Request, today: str | None = None):
     """获取单条待办详情。"""
     username = _require_todo_user(request)
-    return JSONResponse(await run_in_threadpool(todos.get_todo, username, todo_id))
+    return JSONResponse(await run_in_threadpool(todos.get_todo, username, todo_id, today=today))
 
 
 @app.patch("/api/todos/{todo_id}")
-async def todo_update(todo_id: str, request: Request, payload: dict[str, Any] = Body(...)):
+async def todo_update(todo_id: str, request: Request, payload: dict[str, Any] = Body(...), today: str | None = None):
     """修改待办的部分字段（标题、备注、清单、优先级、截止日期、今天、完成、状态、子任务、排序、分区）。"""
     username = _require_todo_user(request)
-    return JSONResponse(await run_in_threadpool(todos.update_todo, username, todo_id, payload))
+    return JSONResponse(await run_in_threadpool(todos.update_todo, username, todo_id, payload, today=today))
 
 
 @app.post("/api/todos/{todo_id}/progress")
@@ -1467,7 +1482,10 @@ async def todo_add_progress(todo_id: str, request: Request, payload: dict[str, A
     """为自己的待办添加一条进度记录，可选同时更新执行状态或标记完成。"""
     username = _require_todo_user(request)
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求格式不正确")
+        raise todos.TodoFieldError("body", "请求格式不正确")
+    unknown = [key for key in payload if key not in {"text", "status", "done"}]
+    if unknown:
+        raise todos.TodoFieldError(unknown[0], f"不支持的字段：{', '.join(unknown)}")
     return JSONResponse(
         await run_in_threadpool(
             todos.add_progress_with_status,
@@ -1478,6 +1496,31 @@ async def todo_add_progress(todo_id: str, request: Request, payload: dict[str, A
             payload.get("done"),
         ),
     )
+
+
+@app.patch("/api/todos/{todo_id}/progress/{progress_id}")
+async def todo_update_progress(
+    todo_id: str,
+    progress_id: str,
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+    today: str | None = None,
+):
+    """编辑指定进度记录的文本，返回更新后的待办。"""
+    username = _require_todo_user(request)
+    return JSONResponse(await run_in_threadpool(todos.update_progress, username, todo_id, progress_id, payload, today=today))
+
+
+@app.delete("/api/todos/{todo_id}/progress/{progress_id}")
+async def todo_delete_progress(
+    todo_id: str,
+    progress_id: str,
+    request: Request,
+    today: str | None = None,
+):
+    """删除指定进度记录，返回更新后的待办。"""
+    username = _require_todo_user(request)
+    return JSONResponse(await run_in_threadpool(todos.delete_progress, username, todo_id, progress_id, today=today))
 
 
 @app.delete("/api/todos/{todo_id}")

@@ -11,23 +11,28 @@ export interface TodoSubtask {
 export interface TodoProgress {
   id: string;
   text: string;
-  created_at: number;
+  created_at: string;
+  updated_at?: string;
 }
 
-/** 优先级：3 P0（高）、2 P1（默认，含兼容旧值 0）、1 P2（低） */
-export type TodoPriority = 0 | 1 | 2 | 3;
+/** 优先级：3 P0（高）、2 P1（默认）、1 P2（低） */
+export type TodoPriority = 1 | 2 | 3;
 
-/** 未完成任务的执行状态（严格只有这三个值，与 done 独立） */
-export type TodoStatus = "not_started" | "in_progress" | "blocked";
+/** 未完成任务的执行状态 */
+export type TodoOpenStatus = "not_started" | "in_progress" | "blocked";
 
-export const TODO_STATUSES: TodoStatus[] = ["not_started", "in_progress", "blocked"];
+/** 任务完整状态：与 done 保持不变量（done=true 当且仅当 status="done"） */
+export type TodoStatus = TodoOpenStatus | "done";
+
+export const TODO_STATUSES: TodoOpenStatus[] = ["not_started", "in_progress", "blocked"];
 export const TODO_STATUS_LABELS: Record<TodoStatus, string> = {
   not_started: "待开始",
   in_progress: "进行中",
   blocked: "阻塞中",
+  done: "已完成",
 };
 
-export function normalizeTodoStatus(value: unknown): TodoStatus {
+export function normalizeTodoStatus(value: unknown): TodoOpenStatus {
   if (value === "in_progress" || value === "blocked" || value === "not_started") return value;
   return "not_started";
 }
@@ -43,16 +48,23 @@ export interface Todo {
   due_date: string;
   /** 加入「今天」的日期 YYYY-MM-DD；不是今天的日期视为未加入 */
   my_day: string;
+  my_day_set_at?: string | null;
   done: boolean;
-  done_at: number | null;
+  done_at: string | null;
+  completed_at?: string | null;
   status: TodoStatus;
   subtasks: TodoSubtask[];
   progress: TodoProgress[];
   sort: number;
   /** 所属分区编号（TodoSpace.id） */
   space: string;
-  created_at: number;
-  updated_at: number;
+  created_at: string;
+  updated_at: string;
+  is_overdue?: boolean;
+  overdue_days?: number;
+  days_until_due?: number | null;
+  carried_days?: number;
+  computed_as_of?: string;
 }
 
 /** 分区：如「工作」「学习」，分区之间的待办互相独立；每个账号至少一个 */
@@ -60,7 +72,7 @@ export interface TodoSpace {
   id: string;
   name: string;
   sort: number;
-  created_at: number;
+  created_at: string;
 }
 
 export type TodoInput = Partial<Pick<Todo, "title" | "note" | "list" | "priority" | "due_date" | "my_day" | "done" | "status" | "subtasks" | "sort" | "space">>;
@@ -80,13 +92,11 @@ export const PRIORITY_TAGS: Record<TodoPriority, string> = {
   3: "P0",
   2: "P1",
   1: "P2",
-  0: "P1",
 };
 export const PRIORITY_LABELS: Record<TodoPriority, string> = {
   3: "P0（高）",
   2: "P1（默认）",
   1: "P2（低）",
-  0: "P1（默认）",
 };
 
 export function fetchTodos(): Promise<{ todos: Todo[]; spaces: TodoSpace[] }> {
@@ -137,7 +147,8 @@ export interface AddProgressOptions {
 export interface AddProgressResult extends TodoProgress {
   status?: TodoStatus;
   done?: boolean;
-  done_at?: number | null;
+  done_at?: string | null;
+  completed_at?: string | null;
 }
 
 export function addTodoProgress(id: string, text: string, options: AddProgressOptions = {}): Promise<AddProgressResult> {
@@ -145,6 +156,17 @@ export function addTodoProgress(id: string, text: string, options: AddProgressOp
   if (options.status !== undefined) payload.status = options.status;
   if (options.done !== undefined) payload.done = options.done;
   return apiFetch<AddProgressResult>(`${BASE}/${encodePath(id)}/progress`, { method: "POST", body: jsonBody(payload) });
+}
+
+export function updateTodoProgress(id: string, progressId: string, text: string): Promise<Todo> {
+  return apiFetch<Todo>(`${BASE}/${encodePath(id)}/progress/${encodePath(progressId)}`, {
+    method: "PATCH",
+    body: jsonBody({ text }),
+  });
+}
+
+export function deleteTodoProgress(id: string, progressId: string): Promise<Todo> {
+  return apiFetch<Todo>(`${BASE}/${encodePath(id)}/progress/${encodePath(progressId)}`, { method: "DELETE" });
 }
 
 export function deleteTodo(id: string): Promise<{ ok: boolean }> {

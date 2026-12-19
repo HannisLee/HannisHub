@@ -227,6 +227,14 @@ _MIGRATIONS: list[str] = [
     );
     CREATE INDEX prompt_lobby_items_owner ON prompt_lobby_items(owner, pinned DESC, updated_at DESC);
     """,
+    # v14：工位待办口径归一（priority 仅 1..3，done=1 同步 status='done' 与 done_at）并新增 my_day_set_at
+    """
+    ALTER TABLE todos ADD COLUMN my_day_set_at REAL;
+    UPDATE todos SET priority = 2 WHERE priority IS NULL OR priority NOT IN (1, 2, 3);
+    UPDATE todos SET status = 'done' WHERE done = 1 AND status != 'done';
+    UPDATE todos SET status = 'not_started' WHERE done = 0 AND status = 'done';
+    UPDATE todos SET done_at = COALESCE(updated_at, created_at, strftime('%s', 'now')) WHERE done = 1 AND done_at IS NULL;
+    """,
 ]
 
 _init_lock = threading.Lock()

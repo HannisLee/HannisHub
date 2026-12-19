@@ -96,10 +96,21 @@ class TodoTest(_TempData):
             with self.subTest(payload=payload), self.assertRaises(HTTPException) as ctx:
                 todos.create_todo("alice", payload)
             self.assertEqual(ctx.exception.status_code, 400)
-        long = todos.create_todo("alice", {"title": "a" * 500, "note": "第一行\n第二行\x00", "list": "清" * 40})
-        self.assertEqual(len(long["title"]), todos.MAX_TITLE)
-        self.assertEqual(long["note"], "第一行\n第二行")
-        self.assertEqual(len(long["list"]), todos.MAX_LIST)
+        for over in (
+            {"title": "a" * (todos.MAX_TITLE + 1)},
+            {"title": "ok", "note": "n" * (todos.MAX_NOTE + 1)},
+            {"title": "ok", "list": "清" * (todos.MAX_LIST + 1)},
+            {"title": "ok", "priority": 0},
+            {"title": "ok", "subtasks": [{"id": "s1", "title": "a"}, {"id": "s1", "title": "b"}]},
+            {"title": "ok", "dueDate": "2026-12-20"},
+        ):
+            with self.subTest(over=over), self.assertRaises(HTTPException) as ctx:
+                todos.create_todo("alice", over)
+            self.assertEqual(ctx.exception.status_code, 400)
+        cleaned = todos.create_todo("alice", {"title": "a" * todos.MAX_TITLE, "note": "第一行\n第二行\x00", "list": "清" * todos.MAX_LIST})
+        self.assertEqual(len(cleaned["title"]), todos.MAX_TITLE)
+        self.assertEqual(cleaned["note"], "第一行\n第二行")
+        self.assertEqual(len(cleaned["list"]), todos.MAX_LIST)
 
     def test_update_done_subtasks(self):
         t = todos.create_todo("alice", {"title": "发版"})
@@ -150,7 +161,10 @@ class TodoTest(_TempData):
         for bad in ({"name": ""}, {"name": "学习"}, {"name": "工作"}):
             with self.assertRaises(HTTPException):
                 todos.create_space("alice", bad)
-        self.assertEqual(len(todos.create_space("alice", {"name": "长" * 30})["name"]), todos.MAX_SPACE_NAME)
+        with self.assertRaises(HTTPException) as ctx:
+            todos.create_space("alice", {"name": "长" * 30})
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertEqual(len(todos.create_space("alice", {"name": "长" * todos.MAX_SPACE_NAME})["name"]), todos.MAX_SPACE_NAME)
 
         # 新建未指定分区时进第一个分区；可指定分区或改到另一个分区；别人的分区不可用
         default = todos.create_todo("alice", {"title": "写周报"})
@@ -246,26 +260,28 @@ class TodoTest(_TempData):
         migrated = todos.list_todos("alice")[0]
         self.assertEqual(migrated["status"], "not_started")
 
-        # 仅允许三个状态
-        for bad in ("waiting", "paused", "done", "", 123):
+        # 仅允许四个状态：not_started / in_progress / blocked / done
+        for bad in ("waiting", "paused", "", 123):
             with self.subTest(bad=bad), self.assertRaises(HTTPException) as ctx:
                 todos.update_todo("alice", todo_id, {"status": bad})
             self.assertEqual(ctx.exception.status_code, 400)
 
-        # 完成与执行状态独立：完成后恢复未完成应保留原有阻塞状态
+        # 不变量：done=true 当且仅当 status="done"
         blocked = todos.update_todo("alice", todo_id, {"status": "blocked"})
         self.assertEqual(blocked["status"], "blocked")
         finished = todos.update_todo("alice", todo_id, {"done": True})
         self.assertTrue(finished["done"])
-        self.assertEqual(finished["status"], "blocked")
+        self.assertEqual(finished["status"], "done")
+        self.assertIsNotNone(finished["completed_at"])
         reopened = todos.update_todo("alice", todo_id, {"done": False})
         self.assertFalse(reopened["done"])
-        self.assertEqual(reopened["status"], "blocked")
+        self.assertEqual(reopened["status"], "not_started")
+        self.assertIsNone(reopened["completed_at"])
 
-        # 仅追加进度文字不自动改变状态；显式传入 status 则原子同步更新
+        # 仅追加进度文字不自动改变状态；显式传入 status 或 done 则原子同步更新
         res1 = todos.add_progress_with_status("alice", todo_id, "等待依赖修复")
-        self.assertEqual(res1["status"], "blocked")
-        self.assertEqual(todos.list_todos("alice")[0]["status"], "blocked")
+        self.assertEqual(res1["status"], "not_started")
+        self.assertEqual(todos.list_todos("alice")[0]["status"], "not_started")
 
         with self.assertRaises(HTTPException) as ctx:
             todos.add_progress_with_status("alice", todo_id, "非法状态", status="invalid")
@@ -278,9 +294,10 @@ class TodoTest(_TempData):
         res3 = todos.add_progress_with_status("alice", todo_id, "实验跑通并归档", done=True)
         self.assertTrue(res3["done"])
         self.assertIsNotNone(res3["done_at"])
-        self.assertEqual(res3["status"], "in_progress")
+        self.assertIsNotNone(res3["completed_at"])
+        self.assertEqual(res3["status"], "done")
         latest = todos.list_todos("alice")[0]
-        self.assertEqual(latest["status"], "in_progress")
+        self.assertEqual(latest["status"], "done")
         self.assertTrue(latest["done"])
         self.assertEqual([p["text"] for p in latest["progress"]], ["等待依赖修复", "依赖就绪，开始运行", "实验跑通并归档"])
 

@@ -1862,3 +1862,10 @@
   - 后端扩展 `chatworld/todos.py`、`core/auth.py` 与 `app.py`：在 SQLite `user_settings` 中按账号保存 `htodo_` 前缀的待办专属 API 密钥，提供 `GET /api/todos/api-key` 与 `POST /api/todos/api-key/rotate`（仅限浏览器会话访问）；`AuthMiddleware` 对 `/api/todos` 业务接口支持 `Authorization: Bearer <key>` / `X-Todo-Api-Key` 鉴权（跳过浏览器会话与同源校验，且严格限定在所属账号的待办接口范围内）；新增 `GET /api/todos/{id}`、`GET /api/todos/spaces`，并扩展 `GET /api/todos` 支持 `space`、`done`、`status`、`list`、`priority`、`today`、`q` 条件筛选。
   - 前端在 `/todo` 页面右上角新增小巧的齿轮设置按钮，跳转至二级设置页 `/todo/settings`（`frontend/app/(chatworld)/todo/settings/page.tsx`、`todo-settings-panel.tsx`、`todo-skill-template.ts`），明文展示服务地址（可自定义覆盖并实时联动）与 API 密钥（支持复制与重新生成），提供连通性测试 `curl`、完整即用的 `hannishub-todo` `SKILL.md` 一键复制 / 下载以及「复制给 PA 的安装提示词」。
   - 新增 `tests/test_todo_skill_api.py` 单元测试，重新构建前端并重启 `hannishub.service`，同步更新 `spec.md`。
+
+
+### v0.3.74 — 2026-12-20
+- 工位待办数据口径归一、严格校验、进度编辑/删除、原子批量更新与汇报只读计算字段：
+  - **P0 数据校验与口径归一**：`priority` 严格限定为整数 `1` / `2` / `3`（默认 `2`）；强制保持 `done=true <=> status="done"` 不变量（`status` 新增 `done`，同步更新 API、筛选参数、前端与文档）；所有时间戳（`created_at`、`updated_at`、`completed_at`、`done_at`、`my_day_set_at` 及进度记录时间）统一以 ISO 8601（`+08:00`）返回；超长字段、非法日期、子任务 `id` 重复、无效分区与未知字段均返回 `400` 并指明 `field`；新增 SQLite 迁移 v14 并完成线上存量数据备份与迁移。
+  - **P1 进度删改与批量更新**：进度记录补齐并维护 `updated_at`，新增 `PATCH /api/todos/{id}/progress/{progress_id}`、`DELETE /api/todos/{id}/progress/{progress_id}` 与原子批量更新 `POST /api/todos/batch-update`（最多 50 条，单事务全量校验、任一条非法整批回滚）。
+  - **P2 汇报计算字段与 Skill 更新**：待办响应新增只读字段 `is_overdue`、`overdue_days`、`days_until_due`、`carried_days`、`computed_as_of`（按 `today` 参数或 `Asia/Shanghai` 当天计算）与 `my_day_set_at`；同步更新前端 `todo-timeline.ts`、`todos.ts`、`todo-panel.tsx` 与 `todo-skill-template.ts`（含 Cloudflare User-Agent 说明），全部 Python / Node 测试通过并已构建部署上线。

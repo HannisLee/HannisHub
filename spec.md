@@ -323,11 +323,14 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 | PUT | `/api/chat-lobby/linkup/settings` | 仅管理员可修改全局连连看开关，接受并返回 `{enabled}`，值必须为布尔值 |
 | POST | `/api/chat-lobby/linkup/scores` | 提交一局连连看成绩：`mode`（`campaign` / `daily`）、`score`（整数，0 至 `关卡数 × 5570`）、`level`（1–999，每日挑战固定为 1）、`cleared`、`day`（每日挑战必填，只接受服务器的今天或昨天）；每人每模式（每日挑战为每天）只保留最高分，`plays` 每次加一；同一账号 3 秒内只能提交一次（429）；返回 `{record, previous, rank, board}` |
 | DELETE | `/api/chat-lobby/desks/mine` | 退还自己的工位（没有工位时不报错），广播 `{"type":"desks"}` 并返回最新归属 |
-| GET | `/api/todos` | 当前账号的分区与工位待办 `{spaces: [{id, name, sort, created_at}], todos: [{id, title, note, list, priority, due_date, my_day, done, done_at, status, subtasks, progress, sort, space, created_at, updated_at}]}`，分区按 `sort` 排列，待办按 `sort`、创建时间排列；账号没有分区时自动创建「工作」，没有分区或分区已失效的待办归入第一个分区；支持可选查询参数 `space`（分区 ID 或名称）、`done`（布尔）、`status`、`list`、`priority`（0–3）、`today`（`YYYY-MM-DD`，筛选未完成且 `my_day <= today` 或 `due_date <= today`）与 `q`（模糊搜索标题、备注、清单、子任务、进度） |
-| GET | `/api/todos/{id}` | 读取当前账号的单条待办详情；别人的或不存在的待办返回 404 |
-| POST | `/api/todos` | 新建待办：`title` 必填（去控制字符、合并空白，最多 200 字），可选 `note`（最多 4,000 字，保留换行）、`list`（最多 24 字）、`priority`（0–3）、`due_date` / `my_day`（`YYYY-MM-DD` 或空）、`done`、`status`（`not_started` / `in_progress` / `blocked`，默认 `not_started`）、`subtasks`（最多 50 个 `{id, title, done}`，`id` 为 1–16 位字母数字下划线连字符）、`sort`、`space`（自己的分区编号，不填为第一个分区；别人的或不存在的分区返回 400）；默认排在最后；每个账号最多 2,000 条 |
-| PATCH | `/api/todos/{id}` | 修改待办的部分字段（字段与校验同新建，改 `space` 即移到另一个分区）；完成状态变化时记录或清除 `done_at`（不改动 `status`）；别人的或不存在的待办返回 404 |
-| POST | `/api/todos/{id}/progress` | 为自己的待办追加进度记录，可选同时更新执行状态或完成状态。接收 `{text, status?, done?}`（`text` 非空最多 1,000 字，`status` 可选且须为合法三态，`done` 可选布尔值），返回 `{id, text, created_at, status, done, done_at}`，时间为服务端 Unix 秒；别人的或不存在的待办返回 404 |
+| GET | `/api/todos` | 当前账号的分区与工位待办 `{spaces: [{id, name, sort, created_at}], todos: [{id, title, note, list, priority, due_date, my_day, my_day_set_at, done, done_at, completed_at, status, subtasks, progress, sort, space, created_at, updated_at, is_overdue, overdue_days, days_until_due, carried_days, computed_as_of}], computed_as_of}`；时间字段均为带 `+08:00` 偏移的 ISO 8601；支持可选查询参数 `space`（分区 ID 或名称）、`done`（布尔）、`status`（`not_started` / `in_progress` / `blocked` / `done`）、`list`、`priority`（1–3）、`today`（`YYYY-MM-DD`，同时作为只读计算字段基准日，默认 `Asia/Shanghai` 当天）与 `q`（模糊搜索） |
+| GET | `/api/todos/{id}` | 读取当前账号的单条待办详情（支持 `?today=YYYY-MM-DD` 指定只读计算字段基准日）；别人的或不存在的待办返回 404 |
+| POST | `/api/todos` | 新建待办（拒绝未知字段，校验失败返回 400 `{detail, error, field}`）：`title` 必填（去空白后非空，`<= 200` 字），可选 `note`（`<= 4,000` 字）、`list`（`<= 24` 字）、`priority`（严格整数 1–3，默认 2）、`due_date` / `my_day`（合法 `YYYY-MM-DD` 或 `""`）、`done` / `status`（遵守 `done=true <=> status="done"` 不变量）、`subtasks`（`<= 50` 个且 `id` 不重复）、`sort`、`space`（必须为当前账号存在的分区）；每个账号最多 2,000 条 |
+| PATCH | `/api/todos/{id}` | 修改待办的部分字段（拒绝未知字段，字段与校验同新建）；严格保持 `done=true <=> status="done"`，标记完成写入 `completed_at`（已有不覆盖且不改子任务），恢复未完成清空 `completed_at`；任何修改均刷新 `updated_at`；`my_day` 变更/清空同步维护 `my_day_set_at` |
+| POST | `/api/todos/batch-update` | 原子批量更新待办：`{items: [{id, patch?, progress_text?}]}`，最多 50 条且 `id` 不可重复；单事务先全量校验，任一条非法整批回滚返回 400 并指明出错项；成功按传入顺序返回 `{updated, computed_as_of}` |
+| POST | `/api/todos/{id}/progress` | 为自己的待办追加进度记录 `{text, status?, done?}`（拒绝未知字段，`text` 非空 `<= 1,000` 字，可选 `status` / `done` 遵守 `done=true <=> status="done"` 不变量），记录含稳定 `id`、`created_at`、`updated_at`（ISO 8601 `+08:00`），刷新待办 `updated_at` |
+| PATCH | `/api/todos/{id}/progress/{progress_id}` | 修改指定进度记录的文本 `{text}`（非空 `<= 1,000` 字），刷新进度与待办 `updated_at`，返回更新后的完整待办；todo 或 progress 不存在返回 404 |
+| DELETE | `/api/todos/{id}/progress/{progress_id}` | 删除指定进度记录，刷新待办 `updated_at`，返回更新后的完整待办；todo 或 progress 不存在返回 404 |
 | DELETE | `/api/todos/{id}` | 删除自己的待办 |
 | POST | `/api/todos/reorder` | 接收 `ids`（待办编号数组），按给定顺序重排：被列出的条目复用它们原来占据的排序值，未列出的位置不变，别人的编号忽略；返回全部待办 |
 | POST | `/api/todos/clear-completed` | 删除已完成的待办，可选 `list` 只清理该清单、`space` 只清理该分区；返回 `{deleted}` |

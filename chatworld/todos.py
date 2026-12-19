@@ -1,12 +1,14 @@
 """工位待办：每个账号自己的上班待办清单，存入 SQLite（core/database.py 的 todos 表），按 owner 隔离。
 
-字段：
-- title 标题（必填，最多 200 字）、note 备注（最多 4000 字）、list 所属清单（最多 24 字，空为「未分类」）
-- priority 优先级 0 无 / 1 低 / 2 中 / 3 高；due_date 截止日期 YYYY-MM-DD（空为不设）
-- my_day 加入「今天」的日期 YYYY-MM-DD（由浏览器按本地日期给出；未完成时过了这一天仍顺延显示在「今天」，前端标注「昨天加入」等）
-- done 是否完成、done_at 完成时间；status 执行状态（not_started 待开始 / in_progress 进行中 / blocked 阻塞中，与 done 独立）
-- subtasks 子任务 [{id, title, done}]（最多 50 个）
-- progress 进度记录 [{id, text, created_at}]，按添加顺序从旧到新保存
+字段与口径：
+- title 标题（必填，去空白后非空，最多 200 字）、note 备注（最多 4000 字）、list 所属清单（最多 24 字，空为「未分类」）
+- priority 优先级（严格整数 1–3）：3=P0（高）/ 2=P1（默认）/ 1=P2（低）
+- due_date 截止日期 YYYY-MM-DD（空字符串清除）；my_day 加入「今天」的日期 YYYY-MM-DD（空字符串清除）；my_day_set_at 记录 my_day 设定/变更时间
+- done 与 status 保持严格不变量：done=true 当且仅当 status="done"；status 枚举为 not_started / in_progress / blocked / done
+- created_at / updated_at / completed_at（与兼容字段 done_at）/ my_day_set_at 均以 ISO 8601（带 +08:00 时区偏移）返回
+- subtasks 子任务 [{id, title, done}]（最多 50 个且 id 不重复）
+- progress 进度记录 [{id, text, created_at, updated_at}]，按添加顺序从旧到新保存，支持追加、编辑与删除
+- 只读计算字段：is_overdue、overdue_days、days_until_due、carried_days、computed_as_of（基准日取 today 参数，默认 Asia/Shanghai 当天）
 - sort 手动排序值（越小越靠前），新建的排在最后
 - space 所属分区编号（todo_spaces 表）；分区之间的待办互相独立，新建未指定分区时放入第一个分区
 
@@ -21,12 +23,15 @@ import json
 import re
 import secrets
 import time
-from datetime import date
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
 from core.database import connect, set_user_setting, transaction
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 MAX_TITLE = 200
 MAX_NOTE = 4000
@@ -34,99 +39,182 @@ MAX_LIST = 24
 MAX_SUBTASKS = 50
 MAX_PROGRESS_TEXT = 1000
 MAX_TODOS = 2000
+MAX_BATCH_UPDATE = 50
+
+DEFAULT_PRIORITY = 2
+VALID_PRIORITIES = (1, 2, 3)
 DEFAULT_STATUS = "not_started"
-VALID_STATUSES = ("not_started", "in_progress", "blocked")
+OPEN_STATUSES = ("not_started", "in_progress", "blocked")
+VALID_STATUSES = ("not_started", "in_progress", "blocked", "done")
+
 SUBTASK_ID = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 TODO_ID = re.compile(r"^[a-f0-9]{16}$")
+PROGRESS_ID = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 SPACE_ID = re.compile(r"^[a-f0-9]{12}$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
 MAX_SPACE_NAME = 12
 MAX_SPACES = 20
 DEFAULT_SPACE_NAME = "工作"
 FIELDS = ("title", "note", "list", "priority", "due_date", "my_day", "done", "status", "subtasks", "sort", "space")
+VALID_FIELD_SET = frozenset(FIELDS)
 API_TOKEN_KEY = "todo_api_token"
 API_TOKEN_PREFIX = "htodo_"
 
 
-def _clean(value: object, limit: int, *, multiline: bool = False) -> str:
-    """去掉控制字符（备注保留换行与制表符）并截断首尾空白。"""
-    text = str(value if value is not None else "")
+class TodoFieldError(HTTPException):
+    """字段级 400 校验错误：兼容 HTTPException，同时携带 field / error 供客户端定位。"""
+
+    def __init__(self, field: str, message: str):
+        self.field = field
+        self.message = message
+        super().__init__(status_code=400, detail=f"{field}: {message}")
+
+
+def _iso_time(value: Any) -> str | None:
+    """将 Unix 时间戳或 ISO 字符串格式化为带 +08:00 偏移的 ISO 8601 字符串。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=SHANGHAI_TZ).isoformat(timespec="seconds")
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=SHANGHAI_TZ)
+            else:
+                dt = dt.astimezone(SHANGHAI_TZ)
+            return dt.isoformat(timespec="seconds")
+        except ValueError:
+            try:
+                return datetime.fromtimestamp(float(text), tz=SHANGHAI_TZ).isoformat(timespec="seconds")
+            except ValueError:
+                return text
+    return None
+
+
+def _shanghai_today() -> date:
+    return datetime.now(SHANGHAI_TZ).date()
+
+
+def _parse_as_of(today: str | None = None) -> date:
+    if today is None or not str(today).strip():
+        return _shanghai_today()
+    iso = _date(today, "today")
+    return date.fromisoformat(iso)
+
+
+def _clean_text(value: object, field: str, limit: int, *, multiline: bool = False) -> str:
+    """校验字符串类型、去除控制字符（备注/进度保留换行与制表符），超长一律 400 不静默截断。"""
+    if not isinstance(value, str):
+        raise TodoFieldError(field, "必须为字符串")
     allowed = "\n\t" if multiline else ""
-    text = "".join(ch for ch in text if ch.isprintable() or ch in allowed)
+    text = "".join(ch for ch in value if ch.isprintable() or ch in allowed)
     if not multiline:
         text = " ".join(text.split())
-    return text.strip()[:limit]
+    text = text.strip()
+    if len(text) > limit:
+        raise TodoFieldError(field, f"长度不能超过 {limit} 字（当前 {len(text)} 字）")
+    return text
 
 
-def _title(value: object) -> str:
-    title = _clean(value, MAX_TITLE)
+def _title(value: object, field: str = "title") -> str:
+    title = _clean_text(value, field, MAX_TITLE)
     if not title:
-        raise HTTPException(status_code=400, detail="请填写待办内容")
+        raise TodoFieldError(field, "请填写待办内容")
     return title
 
 
 def _date(value: object, field: str) -> str:
-    text = str(value or "").strip()
+    if not isinstance(value, str):
+        raise TodoFieldError(field, "日期必须为 YYYY-MM-DD 字符串或空字符串")
+    text = value.strip()
     if not text:
         return ""
+    if not ISO_DATE_RE.match(text):
+        raise TodoFieldError(field, "日期格式应为 YYYY-MM-DD")
     try:
         return date.fromisoformat(text).isoformat()
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"{field} 日期格式应为 YYYY-MM-DD") from exc
+        raise TodoFieldError(field, "日期格式应为 YYYY-MM-DD") from exc
 
 
 def _priority(value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3:
-        raise HTTPException(status_code=400, detail="优先级应为 0–3")
+    if isinstance(value, bool) or not isinstance(value, int) or value not in VALID_PRIORITIES:
+        raise TodoFieldError("priority", "优先级应为整数 1、2 或 3（3=P0 高，2=P1 默认，1=P2 低）")
     return value
 
 
 def _status(value: object) -> str:
     if not isinstance(value, str) or value not in VALID_STATUSES:
-        raise HTTPException(status_code=400, detail="执行状态应为待开始、进行中或阻塞中")
+        raise TodoFieldError("status", "执行状态应为 not_started、in_progress、blocked 或 done")
     return value
 
 
 def _subtasks(value: object) -> str:
-    if not isinstance(value, list) or len(value) > MAX_SUBTASKS:
-        raise HTTPException(status_code=400, detail=f"子任务最多 {MAX_SUBTASKS} 个")
+    if not isinstance(value, list):
+        raise TodoFieldError("subtasks", "子任务必须为数组")
+    if len(value) > MAX_SUBTASKS:
+        raise TodoFieldError("subtasks", f"子任务最多 {MAX_SUBTASKS} 个")
     items = []
-    for raw in value:
+    seen_ids: set[str] = set()
+    for idx, raw in enumerate(value):
         if not isinstance(raw, dict):
-            raise HTTPException(status_code=400, detail="子任务格式不正确")
-        sid = str(raw.get("id") or "")
-        if not SUBTASK_ID.match(sid):
-            raise HTTPException(status_code=400, detail="子任务编号不正确")
-        items.append({"id": sid, "title": _title(raw.get("title")), "done": raw.get("done") is True})
+            raise TodoFieldError(f"subtasks[{idx}]", "子任务格式不正确")
+        sid = raw.get("id")
+        if not isinstance(sid, str) or not SUBTASK_ID.match(sid):
+            raise TodoFieldError(f"subtasks[{idx}].id", "子任务编号不正确")
+        if sid in seen_ids:
+            raise TodoFieldError(f"subtasks[{idx}].id", f"子任务编号重复：{sid}")
+        seen_ids.add(sid)
+        done_val = raw.get("done", False)
+        if not isinstance(done_val, bool):
+            raise TodoFieldError(f"subtasks[{idx}].done", "子任务完成状态应为布尔值")
+        items.append({"id": sid, "title": _title(raw.get("title"), f"subtasks[{idx}].title"), "done": done_val})
     return json.dumps(items, ensure_ascii=False)
 
 
 def _sort(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or abs(value) > 1e12:
-        raise HTTPException(status_code=400, detail="排序值不正确")
+        raise TodoFieldError("sort", "排序值不正确")
     return float(value)
 
 
+def _progress_text(value: object, field: str = "text") -> str:
+    text = _clean_text(value, field, MAX_PROGRESS_TEXT, multiline=True)
+    if not text:
+        raise TodoFieldError(field, "请填写进度内容")
+    return text
+
+
 def _normalize(payload: dict[str, Any]) -> dict[str, Any]:
-    """只处理请求中出现的字段，返回要写入数据库的列。"""
+    """校验请求中出现的字段（拒绝未知字段），返回要写入数据库的列。"""
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求格式不正确")
+        raise TodoFieldError("body", "请求格式不正确")
+    unknown = [key for key in payload if key not in VALID_FIELD_SET]
+    if unknown:
+        first = unknown[0]
+        raise TodoFieldError(first, f"不支持的字段：{', '.join(unknown)}")
     columns: dict[str, Any] = {}
     if "title" in payload:
         columns["title"] = _title(payload["title"])
     if "note" in payload:
-        columns["note"] = _clean(payload["note"], MAX_NOTE, multiline=True)
+        columns["note"] = _clean_text(payload["note"], "note", MAX_NOTE, multiline=True)
     if "list" in payload:
-        columns["list"] = _clean(payload["list"], MAX_LIST)
+        columns["list"] = _clean_text(payload["list"], "list", MAX_LIST)
     if "priority" in payload:
         columns["priority"] = _priority(payload["priority"])
     if "due_date" in payload:
-        columns["due_date"] = _date(payload["due_date"], "截止日期")
+        columns["due_date"] = _date(payload["due_date"], "due_date")
     if "my_day" in payload:
-        columns["my_day"] = _date(payload["my_day"], "今天")
+        columns["my_day"] = _date(payload["my_day"], "my_day")
     if "done" in payload:
         if not isinstance(payload["done"], bool):
-            raise HTTPException(status_code=400, detail="完成状态应为布尔值")
-        columns["done"] = int(payload["done"])
+            raise TodoFieldError("done", "完成状态应为布尔值")
+        columns["done"] = payload["done"]
     if "status" in payload:
         columns["status"] = _status(payload["status"])
     if "subtasks" in payload:
@@ -136,31 +224,132 @@ def _normalize(payload: dict[str, Any]) -> dict[str, Any]:
     if "space" in payload:
         # 是否属于当前账号在写入前由 _check_space 校验
         if not isinstance(payload["space"], str) or not SPACE_ID.match(payload["space"]):
-            raise HTTPException(status_code=400, detail="分区不存在")
+            raise TodoFieldError("space", "分区不存在")
         columns["space"] = payload["space"]
     return columns
 
 
-def _public(row: Any) -> dict[str, Any]:
-    raw_status = row["status"] if "status" in row.keys() else DEFAULT_STATUS
-    status = raw_status if raw_status in VALID_STATUSES else DEFAULT_STATUS
+def _resolve_done_status(
+    *,
+    cur_done: bool,
+    cur_status: str,
+    cur_done_at: Any,
+    done_arg: bool | None,
+    status_arg: str | None,
+    now: float,
+) -> tuple[bool, str, Any]:
+    """统一计算 done、status、done_at，严格保持不变量：done=True 当且仅当 status='done'。"""
+    if done_arg is not None and status_arg is not None:
+        if done_arg and status_arg != "done":
+            raise TodoFieldError("status", "done 为 true 时 status 必须为 done")
+        if not done_arg and status_arg == "done":
+            raise TodoFieldError("status", "done 为 false 时 status 不能为 done")
+
+    if done_arg is True or status_arg == "done":
+        return True, "done", (cur_done_at if cur_done_at is not None else now)
+
+    if done_arg is False:
+        next_status = status_arg if status_arg is not None else DEFAULT_STATUS
+        return False, next_status, None
+
+    if status_arg is not None:
+        # status_arg 为 not_started / in_progress / blocked：若原为已完成则恢复为未完成并清空 completed_at
+        return False, status_arg, None
+
+    # 未传入 done 与 status：保持现状并兜底不变量
+    if cur_done:
+        return True, "done", (cur_done_at if cur_done_at is not None else now)
+    safe_status = cur_status if cur_status in OPEN_STATUSES else DEFAULT_STATUS
+    return False, safe_status, None
+
+
+def _normalize_progress_entries(raw_json: Any) -> list[dict[str, Any]]:
+    try:
+        items = json.loads(raw_json or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return []
+    if not isinstance(items, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        created_raw = entry.get("created_at")
+        updated_raw = entry.get("updated_at", created_raw)
+        normalized.append({
+            "id": str(entry.get("id") or ""),
+            "text": str(entry.get("text") or ""),
+            "created_at": _iso_time(created_raw),
+            "updated_at": _iso_time(updated_raw),
+        })
+    return normalized
+
+
+def _public(row: Any, *, as_of: date | None = None) -> dict[str, Any]:
+    ref_day = as_of or _shanghai_today()
+    ref_str = ref_day.isoformat()
+    keys = row.keys()
+    done = bool(row["done"])
+    raw_status = row["status"] if "status" in keys else DEFAULT_STATUS
+    if done:
+        status = "done"
+    else:
+        status = raw_status if raw_status in OPEN_STATUSES else DEFAULT_STATUS
+    raw_priority = row["priority"]
+    priority = raw_priority if raw_priority in VALID_PRIORITIES else DEFAULT_PRIORITY
+
+    due_date = str(row["due_date"] or "")
+    my_day = str(row["my_day"] or "")
+    is_overdue = False
+    overdue_days = 0
+    days_until_due: int | None = None
+    if due_date:
+        try:
+            due_d = date.fromisoformat(due_date)
+            delta = (due_d - ref_day).days
+            days_until_due = delta
+            if not done and delta < 0:
+                is_overdue = True
+                overdue_days = -delta
+        except ValueError:
+            days_until_due = None
+
+    carried_days = 0
+    if not done and my_day:
+        try:
+            my_day_d = date.fromisoformat(my_day)
+            if my_day_d < ref_day:
+                carried_days = (ref_day - my_day_d).days
+        except ValueError:
+            carried_days = 0
+
+    completed_iso = _iso_time(row["done_at"]) if done else None
+    my_day_set_at = _iso_time(row["my_day_set_at"]) if "my_day_set_at" in keys else None
+
     return {
         "id": row["id"],
         "title": row["title"],
         "note": row["note"],
         "list": row["list"],
-        "priority": row["priority"],
-        "due_date": row["due_date"],
-        "my_day": row["my_day"],
-        "done": bool(row["done"]),
-        "done_at": row["done_at"],
+        "priority": priority,
+        "due_date": due_date,
+        "my_day": my_day,
+        "my_day_set_at": my_day_set_at,
+        "done": done,
+        "done_at": completed_iso,
+        "completed_at": completed_iso,
         "status": status,
         "subtasks": json.loads(row["subtasks"] or "[]"),
-        "progress": json.loads(row["progress"]),
+        "progress": _normalize_progress_entries(row["progress"] if "progress" in keys else "[]"),
         "sort": row["sort"],
         "space": row["space"],
-        "created_at": row["created_at"],
-        "updated_at": row["updated_at"],
+        "created_at": _iso_time(row["created_at"]),
+        "updated_at": _iso_time(row["updated_at"]),
+        "is_overdue": is_overdue,
+        "overdue_days": overdue_days,
+        "days_until_due": days_until_due,
+        "carried_days": carried_days,
+        "computed_as_of": ref_str,
     }
 
 
@@ -170,7 +359,12 @@ def _check_id(todo_id: str) -> None:
 
 
 def _space_public(row: Any) -> dict[str, Any]:
-    return {"id": row["id"], "name": row["name"], "sort": row["sort"], "created_at": row["created_at"]}
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "sort": row["sort"],
+        "created_at": _iso_time(row["created_at"]),
+    }
 
 
 def _ensure_spaces(conn: Any, owner: str) -> list[Any]:
@@ -198,7 +392,7 @@ def _ensure_spaces(conn: Any, owner: str) -> list[Any]:
 
 def _check_space(conn: Any, owner: str, space_id: str) -> None:
     if not conn.execute("SELECT 1 FROM todo_spaces WHERE id = ? AND owner = ?", (space_id, owner)).fetchone():
-        raise HTTPException(status_code=400, detail="分区不存在")
+        raise TodoFieldError("space", "分区不存在")
 
 
 def list_spaces(owner: str) -> list[dict[str, Any]]:
@@ -207,17 +401,22 @@ def list_spaces(owner: str) -> list[dict[str, Any]]:
         return [_space_public(row) for row in _ensure_spaces(conn, owner)]
 
 
-def overview(owner: str) -> dict[str, Any]:
+def overview(owner: str, *, today: str | None = None) -> dict[str, Any]:
     """待办页面加载：分区与全部待办在同一事务中读取，保证每条待办的分区都存在。"""
+    as_of = _parse_as_of(today)
     with transaction() as conn:
         spaces = _ensure_spaces(conn, owner)
         rows = conn.execute("SELECT * FROM todos WHERE owner = ? ORDER BY sort, created_at", (owner,)).fetchall()
-    return {"spaces": [_space_public(row) for row in spaces], "todos": [_public(row) for row in rows]}
+    return {
+        "spaces": [_space_public(row) for row in spaces],
+        "todos": [_public(row, as_of=as_of) for row in rows],
+        "computed_as_of": as_of.isoformat(),
+    }
 
 
-def list_todos(owner: str) -> list[dict[str, Any]]:
+def list_todos(owner: str, *, today: str | None = None) -> list[dict[str, Any]]:
     """当前账号的全部待办，按手动排序、创建时间排列（筛选、分区与分组在前端完成）。"""
-    return overview(owner)["todos"]
+    return overview(owner, today=today)["todos"]
 
 
 def query_overview(
@@ -231,8 +430,9 @@ def query_overview(
     q: str | None = None,
     today: str | None = None,
 ) -> dict[str, Any]:
-    """按条件筛选当前账号的待办，同时返回全部分区列表（供外部 PA / Skill 查询使用）。"""
-    data = overview(owner)
+    """按条件筛选当前账号的待办，同时返回全部分区列表与计算基准日（供外部 PA / Skill 查询使用）。"""
+    as_of = _parse_as_of(today)
+    data = overview(owner, today=as_of.isoformat())
     spaces = data["spaces"]
     items = data["todos"]
 
@@ -252,7 +452,7 @@ def query_overview(
         items = [t for t in items if t["status"] == valid_status]
 
     if list_name is not None:
-        cleaned_list = _clean(list_name, MAX_LIST)
+        cleaned_list = _clean_text(list_name, "list", MAX_LIST)
         items = [t for t in items if t["list"] == cleaned_list]
 
     if priority is not None:
@@ -260,7 +460,7 @@ def query_overview(
         items = [t for t in items if t["priority"] == valid_priority]
 
     if today is not None and today.strip():
-        today_str = _date(today, "今天")
+        today_str = as_of.isoformat()
         items = [
             t for t in items
             if not t["done"] and (
@@ -279,17 +479,18 @@ def query_overview(
             return any(needle in str(entry.get("text") or "").casefold() for entry in todo["progress"])
         items = [t for t in items if _matches(t)]
 
-    return {"spaces": spaces, "todos": items}
+    return {"spaces": spaces, "todos": items, "computed_as_of": as_of.isoformat()}
 
 
-def get_todo(owner: str, todo_id: str) -> dict[str, Any]:
+def get_todo(owner: str, todo_id: str, *, today: str | None = None) -> dict[str, Any]:
     """读取当前账号的单条待办详情。"""
     _check_id(todo_id)
+    as_of = _parse_as_of(today)
     with connect() as conn:
         row = conn.execute("SELECT * FROM todos WHERE id = ? AND owner = ?", (todo_id, owner)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="待办不存在")
-    return _public(row)
+    return _public(row, as_of=as_of)
 
 
 def _new_api_token() -> str:
@@ -333,13 +534,23 @@ def resolve_api_token(token: str) -> str | None:
     return None
 
 
-def create_todo(owner: str, payload: dict[str, Any]) -> dict[str, Any]:
+def create_todo(owner: str, payload: dict[str, Any], *, today: str | None = None) -> dict[str, Any]:
+    as_of = _parse_as_of(today)
     columns = _normalize(payload)
     if "title" not in columns:
-        raise HTTPException(status_code=400, detail="请填写待办内容")
+        raise TodoFieldError("title", "请填写待办内容")
     now = time.time()
+    done_bool, status_val, done_at_val = _resolve_done_status(
+        cur_done=False,
+        cur_status=DEFAULT_STATUS,
+        cur_done_at=None,
+        done_arg=columns.get("done"),
+        status_arg=columns.get("status"),
+        now=now,
+    )
+    my_day_val = columns.get("my_day", "")
+    my_day_set_at = now if my_day_val else None
     todo_id = secrets.token_hex(8)
-    done = columns.get("done", 0)
     with transaction() as conn:
         spaces = _ensure_spaces(conn, owner)
         if "space" in columns:
@@ -350,38 +561,100 @@ def create_todo(owner: str, payload: dict[str, Any]) -> dict[str, Any]:
         if count >= MAX_TODOS:
             raise HTTPException(status_code=400, detail=f"待办最多 {MAX_TODOS} 条，请先清理已完成的待办")
         row = {
-            "id": todo_id, "owner": owner, "title": columns["title"], "note": columns.get("note", ""),
-            "list": columns.get("list", ""), "priority": columns.get("priority", 0),
-            "due_date": columns.get("due_date", ""), "my_day": columns.get("my_day", ""), "done": done,
-            "done_at": now if done else None, "status": columns.get("status", DEFAULT_STATUS),
-            "subtasks": columns.get("subtasks", "[]"), "space": columns.get("space", spaces[0]["id"]),
-            "sort": columns.get("sort", float(last) + 1), "created_at": now, "updated_at": now,
+            "id": todo_id,
+            "owner": owner,
+            "title": columns["title"],
+            "note": columns.get("note", ""),
+            "list": columns.get("list", ""),
+            "priority": columns.get("priority", DEFAULT_PRIORITY),
+            "due_date": columns.get("due_date", ""),
+            "my_day": my_day_val,
+            "my_day_set_at": my_day_set_at,
+            "done": int(done_bool),
+            "done_at": done_at_val,
+            "status": status_val,
+            "subtasks": columns.get("subtasks", "[]"),
+            "space": columns.get("space", spaces[0]["id"]),
+            "sort": columns.get("sort", float(last) + 1),
+            "created_at": now,
+            "updated_at": now,
         }
         conn.execute(
             f"INSERT INTO todos({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()),
         )
         saved = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
-    return _public(saved)
+    return _public(saved, as_of=as_of)
 
 
-def update_todo(owner: str, todo_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """修改待办的部分字段；完成状态变化时记录或清除完成时间。"""
+def _apply_update_on_conn(
+    conn: Any,
+    owner: str,
+    row: Any,
+    columns: dict[str, Any],
+    *,
+    progress_text: str | None = None,
+    now: float,
+) -> Any:
+    """在已有事务内对单条已校验记录执行更新，返回更新后的行。"""
+    if "space" in columns:
+        _check_space(conn, owner, columns["space"])
+
+    updates: dict[str, Any] = {
+        key: value for key, value in columns.items() if key not in {"done", "status"}
+    }
+
+    if "done" in columns or "status" in columns:
+        done_bool, status_val, done_at_val = _resolve_done_status(
+            cur_done=bool(row["done"]),
+            cur_status=str(row["status"] or DEFAULT_STATUS),
+            cur_done_at=row["done_at"],
+            done_arg=columns.get("done"),
+            status_arg=columns.get("status"),
+            now=now,
+        )
+        updates["done"] = int(done_bool)
+        updates["status"] = status_val
+        updates["done_at"] = done_at_val
+
+    if "my_day" in columns:
+        next_my_day = columns["my_day"]
+        if not next_my_day:
+            updates["my_day_set_at"] = None
+        elif next_my_day != row["my_day"] or row["my_day_set_at"] is None:
+            updates["my_day_set_at"] = now
+
+    if progress_text is not None:
+        progress = json.loads(row["progress"] or "[]")
+        progress.append({
+            "id": secrets.token_hex(8),
+            "text": progress_text,
+            "created_at": now,
+            "updated_at": now,
+        })
+        updates["progress"] = json.dumps(progress, ensure_ascii=False)
+
+    if updates:
+        updates["updated_at"] = now
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        conn.execute(
+            f"UPDATE todos SET {assignments} WHERE id = ? AND owner = ?",
+            (*updates.values(), row["id"], owner),
+        )
+    return conn.execute("SELECT * FROM todos WHERE id = ?", (row["id"],)).fetchone()
+
+
+def update_todo(owner: str, todo_id: str, payload: dict[str, Any], *, today: str | None = None) -> dict[str, Any]:
+    """修改待办的部分字段；保持 done 与 status 一致并刷新 updated_at。"""
     _check_id(todo_id)
+    as_of = _parse_as_of(today)
     columns = _normalize(payload)
+    now = time.time()
     with transaction() as conn:
         row = conn.execute("SELECT * FROM todos WHERE id = ? AND owner = ?", (todo_id, owner)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="待办不存在")
-        if "space" in columns:
-            _check_space(conn, owner, columns["space"])
-        if "done" in columns and bool(columns["done"]) != bool(row["done"]):
-            columns["done_at"] = time.time() if columns["done"] else None
-        if columns:
-            columns["updated_at"] = time.time()
-            assignments = ", ".join(f"{key} = ?" for key in columns)
-            conn.execute(f"UPDATE todos SET {assignments} WHERE id = ? AND owner = ?", (*columns.values(), todo_id, owner))
-        saved = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
-    return _public(saved)
+        saved = _apply_update_on_conn(conn, owner, row, columns, now=now)
+    return _public(saved, as_of=as_of)
 
 
 def add_progress_with_status(
@@ -395,10 +668,9 @@ def add_progress_with_status(
     _check_id(todo_id)
     next_status = _status(status) if status is not None else None
     if done is not None and not isinstance(done, bool):
-        raise HTTPException(status_code=400, detail="完成状态应为布尔值")
-    cleaned = _clean(text, MAX_PROGRESS_TEXT, multiline=True) if isinstance(text, str) else ""
-    if not cleaned:
-        raise HTTPException(status_code=400, detail="请填写进度内容")
+        raise TodoFieldError("done", "完成状态应为布尔值")
+    cleaned = _progress_text(text, "text")
+    now = time.time()
     with transaction() as conn:
         row = conn.execute(
             "SELECT progress, status, done, done_at FROM todos WHERE id = ? AND owner = ?",
@@ -406,29 +678,210 @@ def add_progress_with_status(
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="待办不存在")
-        now = time.time()
-        entry = {"id": secrets.token_hex(8), "text": cleaned, "created_at": now}
-        progress = json.loads(row["progress"])
-        progress.append(entry)
-        saved_status = next_status if next_status is not None else (row["status"] if row["status"] in VALID_STATUSES else DEFAULT_STATUS)
-        saved_done = bool(row["done"]) if done is None else done
-        if done is None:
-            saved_done_at = row["done_at"]
-        elif saved_done != bool(row["done"]):
-            saved_done_at = now if saved_done else None
-        else:
-            saved_done_at = row["done_at"]
+        saved_done, saved_status, saved_done_at = _resolve_done_status(
+            cur_done=bool(row["done"]),
+            cur_status=str(row["status"] or DEFAULT_STATUS),
+            cur_done_at=row["done_at"],
+            done_arg=done,
+            status_arg=next_status,
+            now=now,
+        )
+        entry_raw = {"id": secrets.token_hex(8), "text": cleaned, "created_at": now, "updated_at": now}
+        progress = json.loads(row["progress"] or "[]")
+        progress.append(entry_raw)
         conn.execute(
             "UPDATE todos SET progress = ?, status = ?, done = ?, done_at = ?, updated_at = ? WHERE id = ? AND owner = ?",
             (json.dumps(progress, ensure_ascii=False), saved_status, int(saved_done), saved_done_at, now, todo_id, owner),
         )
-    return {**entry, "status": saved_status, "done": saved_done, "done_at": saved_done_at}
+    completed_iso = _iso_time(saved_done_at) if saved_done else None
+    created_iso = _iso_time(now)
+    return {
+        "id": entry_raw["id"],
+        "text": cleaned,
+        "created_at": created_iso,
+        "updated_at": created_iso,
+        "status": saved_status,
+        "done": saved_done,
+        "done_at": completed_iso,
+        "completed_at": completed_iso,
+    }
 
 
 def add_progress(owner: str, todo_id: str, text: object) -> dict[str, Any]:
     """追加进度记录，由服务端记录时间。"""
     result = add_progress_with_status(owner, todo_id, text)
-    return {"id": result["id"], "text": result["text"], "created_at": result["created_at"]}
+    return {
+        "id": result["id"],
+        "text": result["text"],
+        "created_at": result["created_at"],
+        "updated_at": result["updated_at"],
+    }
+
+
+def update_progress(
+    owner: str,
+    todo_id: str,
+    progress_id: str,
+    payload: dict[str, Any],
+    *,
+    today: str | None = None,
+) -> dict[str, Any]:
+    """编辑指定进度记录的文本，刷新该条进度的 updated_at 与待办的 updated_at，返回更新后的待办。"""
+    _check_id(todo_id)
+    if not PROGRESS_ID.match(progress_id or ""):
+        raise HTTPException(status_code=404, detail="进度记录不存在")
+    if not isinstance(payload, dict):
+        raise TodoFieldError("body", "请求格式不正确")
+    unknown = [k for k in payload if k != "text"]
+    if unknown:
+        raise TodoFieldError(unknown[0], f"不支持的字段：{', '.join(unknown)}")
+    cleaned = _progress_text(payload.get("text"), "text")
+    as_of = _parse_as_of(today)
+    now = time.time()
+    with transaction() as conn:
+        row = conn.execute("SELECT * FROM todos WHERE id = ? AND owner = ?", (todo_id, owner)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="待办不存在")
+        progress = json.loads(row["progress"] or "[]")
+        found = False
+        for entry in progress:
+            if isinstance(entry, dict) and str(entry.get("id") or "") == progress_id:
+                entry["text"] = cleaned
+                entry["updated_at"] = now
+                if "created_at" not in entry:
+                    entry["created_at"] = now
+                found = True
+                break
+        if not found:
+            raise HTTPException(status_code=404, detail="进度记录不存在")
+        conn.execute(
+            "UPDATE todos SET progress = ?, updated_at = ? WHERE id = ? AND owner = ?",
+            (json.dumps(progress, ensure_ascii=False), now, todo_id, owner),
+        )
+        saved = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+    return _public(saved, as_of=as_of)
+
+
+def delete_progress(
+    owner: str,
+    todo_id: str,
+    progress_id: str,
+    *,
+    today: str | None = None,
+) -> dict[str, Any]:
+    """删除指定进度记录，刷新待办 updated_at，返回更新后的待办。"""
+    _check_id(todo_id)
+    if not PROGRESS_ID.match(progress_id or ""):
+        raise HTTPException(status_code=404, detail="进度记录不存在")
+    as_of = _parse_as_of(today)
+    now = time.time()
+    with transaction() as conn:
+        row = conn.execute("SELECT * FROM todos WHERE id = ? AND owner = ?", (todo_id, owner)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="待办不存在")
+        progress = json.loads(row["progress"] or "[]")
+        remaining = [e for e in progress if not (isinstance(e, dict) and str(e.get("id") or "") == progress_id)]
+        if len(remaining) == len(progress):
+            raise HTTPException(status_code=404, detail="进度记录不存在")
+        conn.execute(
+            "UPDATE todos SET progress = ?, updated_at = ? WHERE id = ? AND owner = ?",
+            (json.dumps(remaining, ensure_ascii=False), now, todo_id, owner),
+        )
+        saved = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+    return _public(saved, as_of=as_of)
+
+
+def batch_update(owner: str, payload: dict[str, Any], *, today: str | None = None) -> dict[str, Any]:
+    """原子批量更新待办：先全量校验，任一条非法则整批回滚返回 400；成功按传入顺序返回 updated。"""
+    as_of = _parse_as_of(today)
+    if not isinstance(payload, dict):
+        raise TodoFieldError("body", "请求格式不正确")
+    unknown_top = [k for k in payload if k != "items"]
+    if unknown_top:
+        raise TodoFieldError(unknown_top[0], f"不支持的字段：{', '.join(unknown_top)}")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) == 0:
+        raise TodoFieldError("items", "items 必须为非空数组")
+    if len(items) > MAX_BATCH_UPDATE:
+        raise TodoFieldError("items", f"单次最多批量更新 {MAX_BATCH_UPDATE} 条")
+
+    # 阶段 1：结构与字段级全量校验（不写库）
+    prepared: list[tuple[str, dict[str, Any], str | None]] = []
+    seen_ids: set[str] = set()
+    allowed_item_keys = {"id", "patch", "progress_text"}
+    for idx, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            raise TodoFieldError(f"items[{idx}]", "每项必须为对象")
+        unknown_keys = [k for k in raw if k not in allowed_item_keys]
+        if unknown_keys:
+            raise TodoFieldError(f"items[{idx}].{unknown_keys[0]}", f"不支持的字段：{', '.join(unknown_keys)}")
+        todo_id = raw.get("id")
+        if not isinstance(todo_id, str) or not TODO_ID.match(todo_id):
+            raise TodoFieldError(f"items[{idx}].id", f"第 {idx + 1} 条待办编号无效")
+        if todo_id in seen_ids:
+            raise TodoFieldError(f"items[{idx}].id", f"第 {idx + 1} 条待办编号重复：{todo_id}")
+        seen_ids.add(todo_id)
+
+        patch_raw = raw.get("patch")
+        if patch_raw is None:
+            columns: dict[str, Any] = {}
+        elif not isinstance(patch_raw, dict):
+            raise TodoFieldError(f"items[{idx}].patch", "patch 必须为对象")
+        else:
+            try:
+                columns = _normalize(patch_raw)
+            except TodoFieldError as exc:
+                raise TodoFieldError(f"items[{idx}].patch.{exc.field}", f"第 {idx + 1} 条（{todo_id}）{exc.message}") from exc
+
+        progress_text: str | None = None
+        if "progress_text" in raw and raw["progress_text"] is not None:
+            try:
+                progress_text = _progress_text(raw["progress_text"], "progress_text")
+            except TodoFieldError as exc:
+                raise TodoFieldError(f"items[{idx}].progress_text", f"第 {idx + 1} 条（{todo_id}）{exc.message}") from exc
+
+        prepared.append((todo_id, columns, progress_text))
+
+    # 阶段 2：在单个事务中校验数据库存在性、分区与 done/status 一致性，再统一写入
+    now = time.time()
+    updated_items: list[dict[str, Any]] = []
+    with transaction() as conn:
+        rows_by_id: dict[str, Any] = {}
+        for idx, (todo_id, columns, _) in enumerate(prepared):
+            row = conn.execute("SELECT * FROM todos WHERE id = ? AND owner = ?", (todo_id, owner)).fetchone()
+            if row is None:
+                raise TodoFieldError(f"items[{idx}].id", f"第 {idx + 1} 条待办不存在：{todo_id}")
+            if "space" in columns:
+                try:
+                    _check_space(conn, owner, columns["space"])
+                except TodoFieldError as exc:
+                    raise TodoFieldError(f"items[{idx}].patch.space", f"第 {idx + 1} 条（{todo_id}）{exc.message}") from exc
+            if "done" in columns or "status" in columns:
+                try:
+                    _resolve_done_status(
+                        cur_done=bool(row["done"]),
+                        cur_status=str(row["status"] or DEFAULT_STATUS),
+                        cur_done_at=row["done_at"],
+                        done_arg=columns.get("done"),
+                        status_arg=columns.get("status"),
+                        now=now,
+                    )
+                except TodoFieldError as exc:
+                    raise TodoFieldError(f"items[{idx}].patch.{exc.field}", f"第 {idx + 1} 条（{todo_id}）{exc.message}") from exc
+            rows_by_id[todo_id] = row
+
+        for todo_id, columns, progress_text in prepared:
+            saved = _apply_update_on_conn(
+                conn,
+                owner,
+                rows_by_id[todo_id],
+                columns,
+                progress_text=progress_text,
+                now=now,
+            )
+            updated_items.append(_public(saved, as_of=as_of))
+
+    return {"updated": updated_items, "computed_as_of": as_of.isoformat()}
 
 
 def delete_todo(owner: str, todo_id: str) -> None:
@@ -445,7 +898,7 @@ def clear_completed(owner: str, list_name: str | None = None, space: str | None 
     params: list[Any] = [owner]
     if list_name is not None:
         sql += " AND list = ?"
-        params.append(_clean(list_name, MAX_LIST))
+        params.append(_clean_text(list_name, "list", MAX_LIST))
     if space is not None:
         sql += " AND space = ?"
         params.append(space)
@@ -457,7 +910,7 @@ def clear_completed(owner: str, list_name: str | None = None, space: str | None 
 def reorder(owner: str, ids: object) -> list[dict[str, Any]]:
     """按给定顺序重排（只重排列出的、属于自己的待办），返回全部待办。"""
     if not isinstance(ids, list) or len(ids) > MAX_TODOS or not all(isinstance(i, str) and TODO_ID.match(i) for i in ids):
-        raise HTTPException(status_code=400, detail="排序列表不正确")
+        raise TodoFieldError("ids", "排序列表不正确")
     with transaction() as conn:
         mine = {row["id"]: row["sort"] for row in conn.execute("SELECT id, sort FROM todos WHERE owner = ?", (owner,))}
         listed = [i for i in dict.fromkeys(ids) if i in mine]
@@ -470,9 +923,9 @@ def reorder(owner: str, ids: object) -> list[dict[str, Any]]:
 
 
 def _space_name(value: object) -> str:
-    name = _clean(value, MAX_SPACE_NAME)
+    name = _clean_text(value, "name", MAX_SPACE_NAME)
     if not name:
-        raise HTTPException(status_code=400, detail="请填写分区名称")
+        raise TodoFieldError("name", "请填写分区名称")
     return name
 
 
@@ -484,13 +937,13 @@ def _check_space_id(space_id: str) -> None:
 def _ensure_unique_name(conn: Any, owner: str, name: str, exclude: str = "") -> None:
     rows = conn.execute("SELECT id, name FROM todo_spaces WHERE owner = ?", (owner,)).fetchall()
     if any(row["id"] != exclude and row["name"].casefold() == name.casefold() for row in rows):
-        raise HTTPException(status_code=400, detail=f"已有名为「{name}」的分区")
+        raise TodoFieldError("name", f"已有名为「{name}」的分区")
 
 
 def create_space(owner: str, payload: dict[str, Any]) -> dict[str, Any]:
     """新建分区，排在最后。"""
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求格式不正确")
+        raise TodoFieldError("body", "请求格式不正确")
     name = _space_name(payload.get("name"))
     with transaction() as conn:
         spaces = _ensure_spaces(conn, owner)
@@ -510,7 +963,7 @@ def create_space(owner: str, payload: dict[str, Any]) -> dict[str, Any]:
 def rename_space(owner: str, space_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     _check_space_id(space_id)
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求格式不正确")
+        raise TodoFieldError("body", "请求格式不正确")
     name = _space_name(payload.get("name"))
     with transaction() as conn:
         if not conn.execute("SELECT 1 FROM todo_spaces WHERE id = ? AND owner = ?", (space_id, owner)).fetchone():
@@ -526,7 +979,7 @@ def rename_space(owner: str, space_id: str, payload: dict[str, Any]) -> dict[str
 def reorder_spaces(owner: str, ids: object) -> list[dict[str, Any]]:
     """按给定顺序排列分区；未列出的分区保持相对顺序排在后面。"""
     if not isinstance(ids, list) or len(ids) > MAX_SPACES or not all(isinstance(i, str) and SPACE_ID.match(i) for i in ids):
-        raise HTTPException(status_code=400, detail="分区排序列表不正确")
+        raise TodoFieldError("ids", "分区排序列表不正确")
     with transaction() as conn:
         spaces = _ensure_spaces(conn, owner)
         mine = [row["id"] for row in spaces]
@@ -553,7 +1006,7 @@ def delete_space(owner: str, space_id: str, move_to: str | None = None, delete_t
         moved = deleted = 0
         if count and move_to:
             if move_to == space_id or not SPACE_ID.match(move_to):
-                raise HTTPException(status_code=400, detail="请选择另一个分区")
+                raise TodoFieldError("move_to", "请选择另一个分区")
             _check_space(conn, owner, move_to)
             moved = conn.execute(
                 "UPDATE todos SET space = ?, updated_at = ? WHERE owner = ? AND space = ?", (move_to, time.time(), owner, space_id),
@@ -565,6 +1018,49 @@ def delete_space(owner: str, space_id: str, move_to: str | None = None, delete_t
         conn.execute("DELETE FROM todo_spaces WHERE id = ? AND owner = ?", (space_id, owner))
         rows = conn.execute("SELECT * FROM todo_spaces WHERE owner = ? ORDER BY sort, created_at", (owner,)).fetchall()
     return {"spaces": [_space_public(row) for row in rows], "moved": moved, "deleted": deleted}
+
+
+def migrate_progress_records() -> dict[str, int]:
+    """为存量进度记录补齐稳定的 id 与 updated_at（保持原有顺序与 created_at），幂等可重复执行。"""
+    now = time.time()
+    id_filled = 0
+    updated_at_filled = 0
+    todos_touched = 0
+    with transaction() as conn:
+        rows = conn.execute("SELECT id, progress, created_at FROM todos").fetchall()
+        for row in rows:
+            try:
+                entries = json.loads(row["progress"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(entries, list) or not entries:
+                continue
+            changed = False
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if not entry.get("id"):
+                    entry["id"] = secrets.token_hex(8)
+                    id_filled += 1
+                    changed = True
+                if "created_at" not in entry or entry["created_at"] is None:
+                    entry["created_at"] = row["created_at"] or now
+                    changed = True
+                if "updated_at" not in entry or entry["updated_at"] is None:
+                    entry["updated_at"] = entry["created_at"]
+                    updated_at_filled += 1
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE todos SET progress = ? WHERE id = ?",
+                    (json.dumps(entries, ensure_ascii=False), row["id"]),
+                )
+                todos_touched += 1
+    return {
+        "todos_touched": todos_touched,
+        "progress_id_filled": id_filled,
+        "progress_updated_at_filled": updated_at_filled,
+    }
 
 
 def purge_user(owner: str) -> None:

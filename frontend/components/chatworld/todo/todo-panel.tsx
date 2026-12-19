@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { errorMessage } from "../../../lib/format";
 import {
   belongsToToday, blockedFirst, buildProgressTimeline, mergeProgressEntries, progressTimeLabel, sortTodoItems,
-  type TimelineItem, type TodoSortMode,
+  toEpochSeconds, type TimelineItem, type TodoSortMode,
 } from "../../../lib/todo-timeline";
 import {
   addTodoProgress, createTodo, createTodoSpace, deleteTodo, deleteTodoSpace, fetchTodos, localDate, newSubtaskId,
@@ -97,17 +97,24 @@ function assignedDayLabel(day: string, today: string): string {
   return days > 0 ? `${days}天前` : `${-days}天后`;
 }
 
-function sameLocalDay(timestamp: number | null, day: string): boolean {
-  if (!timestamp) return false;
-  const d = new Date(timestamp * 1000);
+function sameLocalDay(timestamp: number | string | null | undefined, day: string): boolean {
+  const ts = toEpochSeconds(timestamp);
+  if (!ts) return false;
+  const d = new Date(ts * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` === day;
+}
+
+function formatLocalDateTime(timestamp: number | string | null | undefined): string {
+  const ts = toEpochSeconds(timestamp);
+  if (!ts) return "";
+  return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
 }
 
 function normalizeTodo(raw: Todo): Todo {
   return {
     ...raw,
-    status: normalizeTodoStatus(raw.status),
+    status: raw.done ? "done" : normalizeTodoStatus(raw.status),
   };
 }
 
@@ -257,14 +264,17 @@ export function TodoPanel() {
 
   const addProgress = useCallback(async (id: string, text: string, options: AddProgressOptions = {}) => {
     const saved = await addTodoProgress(id, text, options);
-    const entry = { id: saved.id, text: saved.text, created_at: saved.created_at };
+    const entry = { id: saved.id, text: saved.text, created_at: saved.created_at, updated_at: saved.updated_at ?? saved.created_at };
     setTodos(current => current?.map(todo => {
       if (todo.id !== id) return todo;
+      const nextDone = saved.done !== undefined ? saved.done : todo.done;
+      const nextCompleted = saved.completed_at !== undefined ? saved.completed_at : (saved.done_at !== undefined ? saved.done_at : todo.done_at);
       return {
         ...todo,
-        status: saved.status ? normalizeTodoStatus(saved.status) : todo.status,
-        done: saved.done !== undefined ? saved.done : todo.done,
-        done_at: saved.done_at !== undefined ? saved.done_at : todo.done_at,
+        status: nextDone ? "done" : (saved.status ? normalizeTodoStatus(saved.status) : normalizeTodoStatus(todo.status)),
+        done: nextDone,
+        done_at: nextCompleted,
+        completed_at: nextCompleted,
         updated_at: saved.created_at,
         progress: mergeProgressEntries(todo.progress, [entry]),
       };
@@ -411,12 +421,14 @@ export function TodoPanel() {
     done: all.filter(todo => todo.done).length,
   };
   const overdue = open.filter(todo => todo.due_date && todo.due_date < today).length;
-  const doneToday = all.filter(todo => todo.done && sameLocalDay(todo.done_at, today)).length;
+  const doneToday = all.filter(todo => todo.done && sameLocalDay(todo.completed_at ?? todo.done_at, today)).length;
   const todayTotal = counts.today + doneToday;
 
   const groups = useMemo<Group[]>(() => {
     const pending = all.filter(todo => !todo.done);
-    const finished = all.filter(todo => todo.done).sort((a, b) => (b.done_at ?? 0) - (a.done_at ?? 0));
+    const finished = all.filter(todo => todo.done).sort(
+      (a, b) => (toEpochSeconds(b.completed_at ?? b.done_at) ?? 0) - (toEpochSeconds(a.completed_at ?? a.done_at) ?? 0),
+    );
     const sorted = (items: Todo[]) => sortTodoItems(items, sortMode);
     const doneGroup = (items: Todo[], titleText = "已完成"): Group[] => (
       items.length ? [{ key: "done", title: titleText, items, collapsible: true }] : []
@@ -429,7 +441,7 @@ export function TodoPanel() {
         ...(late.length ? [{ key: "late", title: "已逾期", items: sorted(late) }] : []),
         // 阻塞中的任务置顶，其余保持当前排序（默认手动顺序）
         { key: "today", title: "待完成", items: blockedFirst(sorted(now)) },
-        ...doneGroup(finished.filter(todo => sameLocalDay(todo.done_at, today)), "今天完成"),
+        ...doneGroup(finished.filter(todo => sameLocalDay(todo.completed_at ?? todo.done_at, today)), "今天完成"),
       ];
     }
     if (view === "planned") {
@@ -1113,8 +1125,7 @@ function TodoRow({
       return;
     }
     if (todo.done) {
-      const input: TodoInput = nextStatus === currentStatus ? { done: false } : { done: false, status: nextStatus };
-      void onPatch(input, `已恢复为「${TODO_STATUS_LABELS[nextStatus]}」`);
+      void onPatch({ done: false, status: nextStatus }, `已恢复为「${TODO_STATUS_LABELS[nextStatus]}」`);
       return;
     }
     if (nextStatus === currentStatus) return;
@@ -1484,8 +1495,7 @@ function TodoDetail({
               }
               const nextStatus = normalizeTodoStatus(raw);
               if (todo.done) {
-                const input: TodoInput = nextStatus === currentStatus ? { done: false } : { done: false, status: nextStatus };
-                void onPatch(input, `已恢复为「${TODO_STATUS_LABELS[nextStatus]}」`);
+                void onPatch({ done: false, status: nextStatus }, `已恢复为「${TODO_STATUS_LABELS[nextStatus]}」`);
               } else if (nextStatus !== currentStatus) {
                 void onPatch({ status: nextStatus }, `状态已更新为「${TODO_STATUS_LABELS[nextStatus]}」`);
               }
@@ -1620,8 +1630,8 @@ function TodoDetail({
       </label>
       <div className="todo-detail-foot">
         <span>
-          创建于 {new Date(todo.created_at * 1000).toLocaleString("zh-CN", { hour12: false })}
-          {todo.done && todo.done_at ? ` · 完成于 ${new Date(todo.done_at * 1000).toLocaleString("zh-CN", { hour12: false })}` : ""}
+          创建于 {formatLocalDateTime(todo.created_at)}
+          {todo.done && (todo.completed_at ?? todo.done_at) ? ` · 完成于 ${formatLocalDateTime(todo.completed_at ?? todo.done_at)}` : ""}
         </span>
         <button type="button" className="todo-detail-delete" onClick={onDelete}>删除待办</button>
       </div>

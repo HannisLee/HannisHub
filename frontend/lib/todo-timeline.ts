@@ -1,9 +1,12 @@
 /** 待办进度时间轴与排序纯函数（无浏览器副作用，便于单元测试）。 */
 
+export type TimestampValue = number | string;
+
 export interface ProgressRecord {
   id: string;
   text: string;
-  created_at: number;
+  created_at: TimestampValue;
+  updated_at?: TimestampValue;
 }
 
 export interface TimelineItem {
@@ -24,20 +27,31 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-function isValidTimestamp(value: unknown): value is number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return false;
-  return !Number.isNaN(new Date(value * 1000).getTime());
+/** 将 Unix 秒数或 ISO 8601 时间字符串统一转换为 Unix 秒数，无效值返回 null。 */
+export function toEpochSeconds(value: unknown): number | null {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return Number.isNaN(new Date(value * 1000).getTime()) ? null : value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms) || ms <= 0) return null;
+    return ms / 1000;
+  }
+  return null;
 }
 
 /** 将进度记录按真实时间戳从早到晚排序；相同时间戳保持原有相对顺序。 */
 export function sortProgressEntries<T extends ProgressRecord>(entries: readonly T[]): T[] {
   return entries
-    .map((entry, index) => ({ entry, index, valid: isValidTimestamp(entry.created_at) }))
+    .map((entry, index) => ({ entry, index, ts: toEpochSeconds(entry.created_at) }))
     .sort((a, b) => {
-      if (a.valid && b.valid) {
-        return a.entry.created_at - b.entry.created_at || a.index - b.index;
+      if (a.ts !== null && b.ts !== null) {
+        return a.ts - b.ts || a.index - b.index;
       }
-      if (a.valid !== b.valid) return a.valid ? -1 : 1;
+      if ((a.ts !== null) !== (b.ts !== null)) return a.ts !== null ? -1 : 1;
       return a.index - b.index;
     })
     .map(item => item.entry);
@@ -69,7 +83,8 @@ export function buildProgressTimeline(entries: readonly ProgressRecord[]): Timel
   let prevValid: { createdAt: number; dayKey: string } | null = null;
 
   return sorted.map(entry => {
-    if (!isValidTimestamp(entry.created_at)) {
+    const ts = toEpochSeconds(entry.created_at);
+    if (ts === null) {
       prevValid = null;
       return {
         id: entry.id,
@@ -84,20 +99,20 @@ export function buildProgressTimeline(entries: readonly ProgressRecord[]): Timel
       };
     }
 
-    const date = new Date(entry.created_at * 1000);
+    const date = new Date(ts * 1000);
     const dayKey = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
     const timeText = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
     const dateTimeText = `${dayKey} ${timeText}`;
     const isoTime = date.toISOString();
 
     if (prevValid !== null && prevValid.dayKey === dayKey) {
-      const diffSeconds = Math.max(0, entry.created_at - prevValid.createdAt);
+      const diffSeconds = Math.max(0, ts - prevValid.createdAt);
       const deltaText = formatDurationShort(diffSeconds);
-      prevValid = { createdAt: entry.created_at, dayKey };
+      prevValid = { createdAt: ts, dayKey };
       return {
         id: entry.id,
         text: entry.text,
-        createdAt: entry.created_at,
+        createdAt: ts,
         isoTime,
         kind: "same-day",
         dateText: "",
@@ -107,11 +122,11 @@ export function buildProgressTimeline(entries: readonly ProgressRecord[]): Timel
       };
     }
 
-    prevValid = { createdAt: entry.created_at, dayKey };
+    prevValid = { createdAt: ts, dayKey };
     return {
       id: entry.id,
       text: entry.text,
-      createdAt: entry.created_at,
+      createdAt: ts,
       isoTime,
       kind: "anchor",
       dateText: dayKey,
@@ -126,20 +141,22 @@ export interface SortableTodo {
   priority: number;
   due_date: string;
   sort: number;
-  created_at: number;
-  updated_at: number;
+  created_at: TimestampValue;
+  updated_at: TimestampValue;
 }
 
 /** 按指定模式稳定排序待办。 */
 export function sortTodoItems<T extends SortableTodo>(items: readonly T[], mode: TodoSortMode = "manual"): T[] {
   const copy = [...items];
-  const byManual = (a: T, b: T) => a.sort - b.sort || a.created_at - b.created_at;
+  const createdTs = (item: T) => toEpochSeconds(item.created_at) ?? 0;
+  const updatedTs = (item: T) => toEpochSeconds(item.updated_at) ?? createdTs(item);
+  const byManual = (a: T, b: T) => a.sort - b.sort || createdTs(a) - createdTs(b);
   if (mode === "due") {
     copy.sort((a, b) => (a.due_date || "9999").localeCompare(b.due_date || "9999") || byManual(a, b));
   } else if (mode === "priority") {
     copy.sort((a, b) => (b.priority || 2) - (a.priority || 2) || byManual(a, b));
   } else if (mode === "updated") {
-    copy.sort((a, b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at) || byManual(a, b));
+    copy.sort((a, b) => updatedTs(b) - updatedTs(a) || byManual(a, b));
   } else {
     copy.sort(byManual);
   }
