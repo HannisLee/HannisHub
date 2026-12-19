@@ -2,7 +2,7 @@
 
 - 会话与浏览器连接解耦：WebSocket 断开不结束 shell，重新连接时回放输出缓冲。
 - 多个连接可同时接入同一会话，输出同步广播，任意连接都能输入。
-- 生命周期：键盘输入、调整尺寸、新连接接入视为“操作”；超过空闲时限无操作即释放。
+- 生命周期：默认不自动空闲回收，会话长期保留直到手动关闭、shell 自行退出或终端后台重启；若配置正数空闲时限，则键盘输入、调整尺寸、新连接接入视为“操作”，超时后自动释放。
 - 会话只保存在内存，独立终端后台重启时全部结束，Hub 重启不影响。
 """
 
@@ -32,7 +32,7 @@ SETTINGS_PATH = ROOT_DIR / "settings.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "admins": None,  # None 表示最早创建的用户
-    "idle_timeout_hours": 15,
+    "idle_timeout_hours": 0,  # 0 或 None 表示关闭空闲自动回收，会话长期保留
     "max_sessions": 10,
     "shell": None,  # None 表示使用 $SHELL，回退 /bin/bash
     "scrollback_kb": 512,
@@ -68,10 +68,16 @@ def load_config() -> dict[str, Any]:
 
 
 def idle_timeout_seconds() -> float:
+    raw = load_config().get("idle_timeout_hours")
+    if raw is None:
+        return 0.0
     try:
-        return max(1.0, float(load_config()["idle_timeout_hours"]) * 3600)
+        hours = float(raw)
     except (TypeError, ValueError):
-        return float(DEFAULT_CONFIG["idle_timeout_hours"]) * 3600
+        return 0.0
+    if hours <= 0:
+        return 0.0
+    return max(1.0, hours * 3600)
 
 
 def _shell_command() -> list[str]:
@@ -145,7 +151,7 @@ class TerminalSession:
             "pid": self.process.pid,
             "created_at": self.created_at,
             "last_active": self.last_active,
-            "expires_in": max(0, int(self.last_active + timeout - time.time())),
+            "expires_in": max(0, int(self.last_active + timeout - time.time())) if timeout > 0 else None,
             "clients": len(self.clients),
         }
 
@@ -351,6 +357,8 @@ class TerminalManager:
 
     async def reap_idle(self) -> int:
         timeout = idle_timeout_seconds()
+        if timeout <= 0:
+            return 0
         now = time.time()
         expired = [sid for sid, session in self.sessions.items() if now - session.last_active > timeout]
         for session_id in expired:

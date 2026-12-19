@@ -126,3 +126,35 @@ class TerminalRestartTest(unittest.TestCase):
                         except subprocess.TimeoutExpired:
                             process.kill()
                             process.wait()
+
+    def test_no_idle_reap_by_default(self):
+        from server import terminal_manager
+
+        with tempfile.TemporaryDirectory() as directory:
+            settings_file = Path(directory) / "settings.json"
+            settings_file.write_text("{}", encoding="utf-8")
+            old_path = terminal_manager.SETTINGS_PATH
+            old_override = os.environ.pop("HANNISHUB_TERMINAL_IDLE_SECONDS", None)
+            try:
+                terminal_manager.SETTINGS_PATH = settings_file
+                self.assertEqual(terminal_manager.idle_timeout_seconds(), 0.0)
+
+                async def verify():
+                    mgr = terminal_manager.TerminalManager()
+                    info = mgr.create("lihan", "长期会话")
+                    try:
+                        self.assertIsNone(info["expires_in"])
+                        session = mgr.get(info["id"])
+                        # 模拟 48 小时无操作，默认配置下仍不应被回收
+                        session.last_active -= 48 * 3600
+                        reaped = await mgr.reap_idle()
+                        self.assertEqual(reaped, 0)
+                        self.assertIn(info["id"], mgr.sessions)
+                    finally:
+                        await mgr.shutdown_all()
+
+                asyncio.run(verify())
+            finally:
+                terminal_manager.SETTINGS_PATH = old_path
+                if old_override is not None:
+                    os.environ["HANNISHUB_TERMINAL_IDLE_SECONDS"] = old_override

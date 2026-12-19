@@ -218,7 +218,7 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 
 - 后端 `server/terminal_manager.py` 在独立终端后台进程内维护会话表：每个终端为 `os.openpty()` + 登录 shell（`$SHELL -l`，工作目录为家目录，`TERM=xterm-256color`，独立进程组），以 Hub 运行用户身份执行。PTY 输出通过 `loop.add_reader` 读取，追加到每会话的环形回滚缓冲（默认 512 KB），并经每个连接独立的有序队列广播；连接积压超过 4096 块时断开该连接，由浏览器重连回放。
 - WebSocket 协议：服务端→客户端二进制帧为终端原始输出（连接后先发送回滚缓冲），文本帧为 JSON 控制消息 `{"type":"exit"|"released"|"closed"}`；客户端→服务端为 JSON `{"type":"input","data"}` 与 `{"type":"resize","cols","rows"}`。多端连接时 PTY 尺寸取最近一次调整的客户端。关闭码：4000 已释放、4401 未登录、4403 无权限或 Origin 不符、4404 终端不存在。
-- 生命周期：键盘输入、调整尺寸、新连接接入视为“操作”；纯输出不算操作。后台每 60 秒检查，超过空闲时限（默认 15 小时）无操作即发送 SIGHUP、3 秒后仍存活则 SIGKILL 结束整个进程组，并通知已连接的页面。shell 自行退出时会话自动删除。会话只存在独立后台内存，Hub 停止时保留；终端后台停止时全部结束；同时最多 10 个。
+- 生命周期：默认关闭空闲自动回收（`idle_timeout_hours: 0`），会话长期保留，直到用户手动关闭、shell 自行退出或独立终端后台停止；如需启用自动回收，可在配置中将 `idle_timeout_hours` 设为正数（键盘输入、调整尺寸、新连接接入视为“操作”，纯输出不算操作，后台每 60 秒检查，超时发送 SIGHUP、3 秒后仍存活则 SIGKILL 结束整个进程组并通知页面）。会话只存在独立后台内存，Hub 停止时保留；同时最多 10 个。
 - 权限：仅管理员可用——固定用户名 `lihan`。`/api/auth/status` 返回 `terminal` 布尔值，侧栏「设置」分组据此显示「终端」入口。WebSocket 额外校验 `Origin` 与 `Host` 一致，开发模式可用环境变量 `HANNISHUB_DEV_ORIGINS`（逗号分隔）放行来源，前端用 `NEXT_PUBLIC_HANNISHUB_WS_ORIGIN` 直连后端。
 - `AuthMiddleware` 对 WebSocket 握手同样校验会话，未登录直接拒绝（此前 WebSocket 请求不经过登录校验）。
 - 输入写入：`input` 先追加到会话的待写缓冲，以 4 KB 为块非阻塞写入 PTY；PTY 输入缓冲写满时注册 `loop.add_writer`，等可写时继续，绝不在事件循环里等待。大段粘贴期间 Hub 其他请求与终端输出照常处理；待写积压超过 16 MB（shell 长时间不读输入）时丢弃新输入。
@@ -232,7 +232,7 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 - 终端同时观察外框和 xterm 绘制区域，在浏览器尺寸变化、恢复焦点、页面重新可见、页面恢复、全屏切换与字体加载完成时，于下一动画帧重新适配并刷新绘制；即使本地行列数未变化，也同步当前尺寸到 PTY，纠正其他连接留下的小尺寸。隐藏页面或非活动终端不发送尺寸，重连后等待可见再校准，避免覆盖正在使用的终端尺寸。
 - 剪贴板（`frontend/lib/terminal-clipboard.ts` + xterm `attachCustomKeyEventHandler`）：Ctrl+V、Ctrl+Shift+V、Shift+Insert 交给浏览器原生粘贴，兼容 HTTP 局域网访问；Ctrl+C 始终发送中断信号，选中文本后可用 Ctrl+Shift+C 或右键菜单复制，Ctrl+Insert 与 macOS Cmd+C 也可复制。右键菜单在右键按下时保存选区。粘贴遵循 bracketed paste，Windows 剪贴板的 CRLF 换行由 xterm 转为回车；输入法组字与 AltGr 组合不拦截。
 - 端到端测试：`scripts/e2e/launch_test_hub.py` 以临时 settings、临时数据库、关闭 lifespan 启动测试 Hub，`scripts/e2e/terminal_paste.test.cjs` 用 Playwright 模拟 Windows 浏览器（`navigator.platform = Win32`）验证上述快捷键、多行 CRLF / 中文 / emoji 粘贴逐字一致、bracketed paste、2 MB 大段粘贴完整且 Hub 保持响应，以及非安全上下文下的粘贴；`scripts/e2e/terminal_layout.test.cjs` 验证分组网格切换、跨组拖动不重连、分隔条调整、最大化、提示词停靠与粘贴到终端、刷新后布局保留与缩减合并
-- 配置（根 `settings.json`，均可省略）：`"terminal": {"idle_timeout_hours": 15, "max_sessions": 10, "shell": null, "scrollback_kb": 512}`；`shell` 支持 `~`。测试时可用环境变量 `HANNISHUB_TERMINAL_IDLE_SECONDS` 覆盖空闲时限（同时回收检查改为每秒一次）。
+- 配置（根 `settings.json`，均可省略）：`"terminal": {"idle_timeout_hours": 0, "max_sessions": 10, "shell": null, "scrollback_kb": 512}`；`idle_timeout_hours` 为 `0` 或 `null` 表示不自动空闲回收（长期保留）；`shell` 支持 `~`。测试时可用环境变量 `HANNISHUB_TERMINAL_IDLE_SECONDS` 覆盖空闲时限（同时回收检查改为每秒一次）。
 
 ### 远程浏览器
 
@@ -1091,7 +1091,7 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 
 ## 独立终端后台（v0.3.1）
 
-网页终端的 PTY、输出缓冲和空闲回收由 `server.terminal_service` 独立进程管理；Hub 仅负责现有登录、管理员权限、来源校验以及 HTTP/WebSocket 转发。Hub 重启不结束 shell，前端保留原标签并自动重连、回放输出。15 小时无操作回收规则不变；终端后台自身或服务器重启仍结束会话。后台不可用返回 503，不在 Hub 内创建替代会话。提示词浮窗仍使用 Hub 的归档接口，重启期间归档可暂时失败，草稿与复制不受影响。
+网页终端的 PTY、输出缓冲和生命周期由 `server.terminal_service` 独立进程管理；Hub 仅负责现有登录、管理员权限、来源校验以及 HTTP/WebSocket 转发。Hub 重启不结束 shell，前端保留原标签并自动重连、回放输出。默认不自动空闲回收（会话长期保留直到手动关闭）；终端后台自身或服务器重启仍结束会话。后台不可用返回 503，不在 Hub 内创建替代会话。提示词浮窗仍使用 Hub 的归档接口，重启期间归档可暂时失败，草稿与复制不受影响。
 
 配置仍在根 `settings.json`：`terminal.backend_port` 默认 `18082`，后台固定绑定 `127.0.0.1`。内部 Bearer 服务密钥通过现有 `auth.session_secret` 按专用用途 HMAC 派生，不写入浏览器、URL 或日志；密钥变化需重启 Hub 使登录配置一致。内部接口全部校验服务密钥，不对浏览器开放，不接受浏览器提交的内部身份头。现有 `/api/terminal/*` 外部接口与协议不变。
 

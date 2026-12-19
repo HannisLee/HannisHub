@@ -533,13 +533,14 @@ export interface TerminalSession {
   pid: number;
   created_at: number;
   last_active: number;
-  /** 距离因无操作被释放的剩余秒数 */
-  expires_in: number;
+  /** 距离因无操作被释放的剩余秒数；null 表示不自动释放，长期保留 */
+  expires_in: number | null;
   clients: number;
 }
 
 export interface TerminalSessionList {
   sessions: TerminalSession[];
+  /** 空闲自动释放时限（秒）；0 表示关闭自动释放 */
   idle_timeout_seconds: number;
 }
 

@@ -47,11 +47,11 @@ import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
 import type { TerminalEndReason } from "./terminal-view";
 
-/** 本地会话：expiresAt 为按服务端剩余秒数换算的本地释放时刻（毫秒） */
-type LocalSession = TerminalSession & { expiresAt: number };
+/** 本地会话：expiresAt 为按服务端剩余秒数换算的本地释放时刻（毫秒）；null 表示长期保留不自动释放 */
+type LocalSession = TerminalSession & { expiresAt: number | null };
 
 function withDeadline(session: TerminalSession): LocalSession {
-  return { ...session, expiresAt: Date.now() + session.expires_in * 1000 };
+  return { ...session, expiresAt: session.expires_in != null ? Date.now() + session.expires_in * 1000 : null };
 }
 
 const TerminalView = dynamic(() => import("./terminal-view"), { ssr: false });
@@ -79,7 +79,7 @@ interface TouchTabDrag {
 
 const END_NOTICE: Record<TerminalEndReason, string> = {
   exit: "已退出",
-  released: "因长时间无操作已被释放",
+  released: "已被释放",
   closed: "已在其他页面关闭",
   missing: "已不存在（可能 Hub 已重启）",
   forbidden: "无权访问",
@@ -228,7 +228,7 @@ export function TerminalWorkspace() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
-  const [timeoutSeconds, setTimeoutSeconds] = useState(6 * 3600);
+  const [timeoutSeconds, setTimeoutSeconds] = useState(0);
   const [now, setNow] = useState(0);
   const [commandGroups, setCommandGroups] = useState<TerminalCommandGroup[]>([]);
   const [commandsLoaded, setCommandsLoaded] = useState(false);
@@ -399,7 +399,9 @@ export function TerminalWorkspace() {
   function adoptSession(session: TerminalSession, groupIndex?: number) {
     const local = withDeadline(session);
     setSessions(current => [...current.filter(item => item.id !== local.id), local]);
-    setNow(local.expiresAt - session.expires_in * 1000);
+    if (local.expiresAt !== null && session.expires_in !== null) {
+      setNow(local.expiresAt - session.expires_in * 1000);
+    }
     updateLayout(current => addTab(current, local.id, groupIndex ?? current.focused));
     setLastTerminalId(local.id);
   }
@@ -547,9 +549,10 @@ export function TerminalWorkspace() {
   }, [removeLocal]);
 
   const onActivity = useCallback((id: string) => {
+    if (timeoutSeconds <= 0) return;
     // 本地估算：有输入即视为重新计时，定时刷新时以服务端为准
     const deadline = Date.now() + timeoutSeconds * 1000;
-    setSessions(current => current.map(item => (item.id === id && item.expiresAt < deadline - 60_000 ? { ...item, expiresAt: deadline } : item)));
+    setSessions(current => current.map(item => (item.id === id && item.expiresAt !== null && item.expiresAt < deadline - 60_000 ? { ...item, expiresAt: deadline } : item)));
   }, [timeoutSeconds]);
 
   const onStatus = useCallback((id: string, value: boolean) => {
@@ -768,7 +771,9 @@ export function TerminalWorkspace() {
     setSplitDrag(null);
   }
 
-  const remainingOf = (session: LocalSession) => Math.max(0, (session.expiresAt - now) / 1000);
+  const remainingOf = (session: LocalSession): number | null => (
+    session.expiresAt !== null ? Math.max(0, (session.expiresAt - now) / 1000) : null
+  );
   const sessionById = new Map(sessions.map(item => [item.id, item]));
   const promptDocked = layout ? groupOfTab(layout, PROMPT_TAB) >= 0 : false;
   const docsTabs = layout ? listDocsTabs(layout) : [];
@@ -788,7 +793,7 @@ export function TerminalWorkspace() {
     ?? (lastTerminalId && isShown(lastTerminalId) ? sessionById.get(lastTerminalId) ?? null : null)
     ?? sessions.find(item => isShown(item.id))
     ?? null;
-  const remaining = targetSession ? remainingOf(targetSession) : 0;
+  const remaining = targetSession ? remainingOf(targetSession) : null;
   const storageStatus = commandError
     ? "存储读取失败"
     : !commandsLoaded
@@ -873,7 +878,7 @@ export function TerminalWorkspace() {
           ? "提示词 · 拖动可移到其他分组 · × 收回为浮动按钮"
           : isDocs
             ? `${title} · 拖动可移到其他分组 · × 关闭此文档标签`
-            : `${alert ? `[${alert.event === "attention" ? "需要确认" : "已完成"}] ${alert.summary}\n` : ""}${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名 · 约 ${formatRemaining(remainingOf(session!))}后因无操作释放`}
+            : `${alert ? `[${alert.event === "attention" ? "需要确认" : "已完成"}] ${alert.summary}\n` : ""}${title} · 拖动排序或拖到其他分组，Alt + 方向键组内排序，Alt + Shift + 方向键移到相邻分组 · 双击重命名${remainingOf(session!) !== null ? ` · 约 ${formatRemaining(remainingOf(session!)!)}后因无操作释放` : ""}`}
       >
         {isPrompt
           ? <Icon name="prompts" className="terminal-tab-icon" />
@@ -1042,7 +1047,11 @@ export function TerminalWorkspace() {
                   {!group.tabs.length ? (
                     <div className="terminal-empty">
                       {loaded && sessions.length === 0 && !promptDocked ? (
-                        <p>还没有终端。终端在关闭网页后继续运行，{formatRemaining(timeoutSeconds)}无操作后自动释放。</p>
+                        timeoutSeconds > 0 ? (
+                          <p>还没有终端。终端在关闭网页后继续运行，{formatRemaining(timeoutSeconds)}无操作后自动释放。</p>
+                        ) : (
+                          <p>还没有终端。终端在关闭网页后继续运行，会长期保留直到手动关闭或终端后台重启。</p>
+                        )
                       ) : (
                         <p>{multiGroup ? `空分组 ${index + 1}：把上方的标签拖到这里，或新建一个终端。` : "把标签拖到这里，或新建一个终端。"}</p>
                       )}
@@ -1214,7 +1223,7 @@ export function TerminalWorkspace() {
           {multiGroup ? <span className="terminal-statusbar-title">{targetSession.title}</span> : null}
           <span>PID {targetSession.pid}</span>
           <span>{connected[targetSession.id] ? "已连接" : "连接中…"}</span>
-          <span>约 {formatRemaining(remaining)}后因无操作释放</span>
+          {remaining !== null ? <span>约 {formatRemaining(remaining)}后因无操作释放</span> : null}
           <button type="button" className="terminal-selection-toggle" aria-pressed={!!selectionModes[targetSession.id]} title="开启后可跨行拖选，拖到上下边缘或滚动滚轮可延长选区" onClick={() => setSelectionModes(current => ({ ...current, [targetSession.id]: !current[targetSession.id] }))}>文字选择 {selectionModes[targetSession.id] ? "开" : "关"}</button>
         </div>
       ) : null}

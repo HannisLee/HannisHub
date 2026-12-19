@@ -1869,3 +1869,10 @@
   - **P0 数据校验与口径归一**：`priority` 严格限定为整数 `1` / `2` / `3`（默认 `2`）；强制保持 `done=true <=> status="done"` 不变量（`status` 新增 `done`，同步更新 API、筛选参数、前端与文档）；所有时间戳（`created_at`、`updated_at`、`completed_at`、`done_at`、`my_day_set_at` 及进度记录时间）统一以 ISO 8601（`+08:00`）返回；超长字段、非法日期、子任务 `id` 重复、无效分区与未知字段均返回 `400` 并指明 `field`；新增 SQLite 迁移 v14 并完成线上存量数据备份与迁移。
   - **P1 进度删改与批量更新**：进度记录补齐并维护 `updated_at`，新增 `PATCH /api/todos/{id}/progress/{progress_id}`、`DELETE /api/todos/{id}/progress/{progress_id}` 与原子批量更新 `POST /api/todos/batch-update`（最多 50 条，单事务全量校验、任一条非法整批回滚）。
   - **P2 汇报计算字段与 Skill 更新**：待办响应新增只读字段 `is_overdue`、`overdue_days`、`days_until_due`、`carried_days`、`computed_as_of`（按 `today` 参数或 `Asia/Shanghai` 当天计算）与 `my_day_set_at`；同步更新前端 `todo-timeline.ts`、`todos.ts`、`todo-panel.tsx` 与 `todo-skill-template.ts`（含 Cloudflare User-Agent 说明），全部 Python / Node 测试通过并已构建部署上线。
+
+
+### v0.3.75 — 2026-12-20
+- 取消网页终端默认的 15 小时无操作自动释放逻辑，改为长期保留由用户手动管理：
+  - 后端 `server/terminal_manager.py` 将 `DEFAULT_CONFIG["idle_timeout_hours"]` 调整为 `0`（`0` / `None` 表示关闭空闲自动回收，`reap_idle()` 直接跳过，`expires_in` 返回 `null`，`idle_timeout_seconds` 返回 `0`）；仍兼容在 `settings.json` 或环境变量中配置正数时限。
+  - 前端 `frontend/lib/types.ts` 与 `frontend/components/terminal/terminal-workspace.tsx` 适配无倒计时模式：隐藏状态栏与标签提示中的“无操作后释放”倒计时，更新空状态说明文案，并重新构建 `frontend/out/`。
+  - 在 `tests/test_terminal_restart.py` 补充默认不回收单元测试，同步更新 `spec.md` 与 `CLAUDE.md`。
