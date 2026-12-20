@@ -198,8 +198,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
             onNavigate={closeDrawer}
           />
           <div className="sidebar-footer">
-            <div className="sidebar-status"><span className="status-dot" />FastAPI 在线</div>
-            <span className="sidebar-version">HannisHub workspace</span>
+            <span className="sidebar-version">LIHAN WorkSpace</span>
           </div>
         </aside>
         <div className="shell-content">

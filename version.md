@@ -1876,3 +1876,9 @@
   - 后端 `server/terminal_manager.py` 将 `DEFAULT_CONFIG["idle_timeout_hours"]` 调整为 `0`（`0` / `None` 表示关闭空闲自动回收，`reap_idle()` 直接跳过，`expires_in` 返回 `null`，`idle_timeout_seconds` 返回 `0`）；仍兼容在 `settings.json` 或环境变量中配置正数时限。
   - 前端 `frontend/lib/types.ts` 与 `frontend/components/terminal/terminal-workspace.tsx` 适配无倒计时模式：隐藏状态栏与标签提示中的“无操作后释放”倒计时，更新空状态说明文案，并重新构建 `frontend/out/`。
   - 在 `tests/test_terminal_restart.py` 补充默认不回收单元测试，同步更新 `spec.md` 与 `CLAUDE.md`。
+
+
+### v0.3.76 — 2026-12-21
+- 精简侧栏底部信息：
+  - `frontend/components/layout/app-shell.tsx` 移除「FastAPI 在线」状态，并将「HannisHub workspace」改为「LIHAN WorkSpace」。
+  - `frontend/app/globals.css` 清理对应的失效样式，桌面端侧栏收起时隐藏底部区域，避免残留空分隔线。
