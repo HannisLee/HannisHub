@@ -18,6 +18,7 @@ import pwd
 import signal
 import struct
 import subprocess
+import sys
 import termios
 import time
 import uuid
@@ -83,6 +84,11 @@ def idle_timeout_seconds() -> float:
     return max(1.0, hours * 3600)
 
 
+# sudo 会另起子进程运行 shell，子 shell 不是会话首进程，无法自行取得控制终端，作业控制与 Ctrl+C 会失效；
+# 因此先由会话首进程把 PTY 设为控制终端，再原地替换为 sudo（不用 preexec_fn，避免多线程进程 fork 后死锁）
+ACQUIRE_TTY = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execvp(sys.argv[1], sys.argv[1:])"
+
+
 def _current_user() -> str:
     try:
         return pwd.getpwuid(os.getuid()).pw_name
@@ -93,7 +99,7 @@ def _current_user() -> str:
 def _shell_command(linux_user: str | None = None) -> list[str]:
     if linux_user and linux_user != _current_user():
         # 以目标用户的登录 shell 运行：sudo -i 会重置环境并进入其家目录；-n 保证缺少免密规则时立即失败而不是卡在密码提示
-        return ["sudo", "-n", "-u", linux_user, "-i"]
+        return [sys.executable, "-I", "-c", ACQUIRE_TTY, "sudo", "-n", "-u", linux_user, "-i"]
     configured = load_config().get("shell")
     shell = str(Path(str(configured)).expanduser()) if configured else os.environ.get("SHELL") or "/bin/bash"
     if not os.access(shell, os.X_OK):

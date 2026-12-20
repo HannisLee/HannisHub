@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import httpx
 from websockets.asyncio.client import connect
@@ -23,6 +24,31 @@ PASSWORD = "e2e-test-pass-123"
 
 
 class TerminalAccountTest(unittest.TestCase):
+    def test_sudo_shell_has_job_control(self):
+        """用会另起子进程的假 sudo 验证：子 shell 有作业控制，Ctrl+C 能中断前台命令。"""
+        from server import terminal_manager
+
+        async def scenario():
+            session = terminal_manager.TerminalSession("测试", "mate", "not-a-real-user")
+            try:
+                session.write("sleep 60\n")
+                await asyncio.sleep(1)
+                session.write("\x03")
+                session.write("printf 'AFTER_%s' INT\n")
+                async with asyncio.timeout(10):
+                    while b"AFTER_INT" not in session.scrollback:
+                        await asyncio.sleep(.05)
+                self.assertNotIn(b"job control", session.scrollback)
+            finally:
+                await session.terminate("closed")
+
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "sudo"
+            fake.write_text("#!/bin/bash\n/bin/bash --norc -i\nexit 0\n")
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": f"{directory}:{os.environ['PATH']}", "LC_ALL": "C"}):
+                asyncio.run(scenario())
+
     def test_terminal_account_isolation(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

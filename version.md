@@ -1892,3 +1892,7 @@
   - 新增 `server/user_files.py` 与 `/api/my-files/*`：终端账号只读浏览家目录、读取 Markdown 与原始文件，读取经 sudo 以其 Linux 用户身份执行，路径限定在家目录内，HTML / SVG 附带沙箱 CSP。
   - 前端：导航按角色判定可访问页面与默认首页；文档查看器对终端账号改用 `/api/my-files`、隐藏服务器连接栏、HTML 静态沙箱预览；提示词浮窗对终端账号隐藏归档与语音；用户管理新增「账号 / 终端账号」标签，非管理员只显示修改密码；终端账号不启动聊天相关后台轮询。
   - 新增 `tests/test_terminal_accounts.py`（临时 Hub + 临时终端后台验证隔离、权限边界与解绑），同步更新 `spec.md`；重新构建前端，重启 Hub 与终端后台。
+
+
+### v0.3.77 — 2026-12-21
+- 修复终端账号的 shell 缺少作业控制、Ctrl+C / Ctrl+Z 失效：`server/terminal_manager.py` 启动 sudo 前先由会话首进程把 PTY 设为控制终端；`tests/test_terminal_accounts.py` 补充用假 sudo 验证 Ctrl+C 的回归测试，同步更新 `spec.md`。该修改需重启独立终端后台后生效。
