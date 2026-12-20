@@ -3,27 +3,29 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { apiFetch } from "../../lib/api";
-import { ADMIN_HOME, canVisitPage, isAdmin, REGULAR_HOME } from "../../lib/navigation";
+import { canVisitPage, homeFor, type AccountRole } from "../../lib/navigation";
 import { DocumentTitle } from "../../components/layout/document-title";
 
 interface AuthStatus {
   authenticated: boolean;
   configured: boolean;
   username?: string | null;
+  role?: AccountRole | null;
 }
 
 interface AuthResponse {
   ok: boolean;
   username: string;
+  role?: AccountRole | null;
 }
 
-function nextPath(username: string | null | undefined): string {
-  const home = isAdmin(username) ? ADMIN_HOME : REGULAR_HOME;
+function nextPath(username: string | null | undefined, role?: AccountRole | null): string {
+  const home = homeFor(username, role);
   const value = new URLSearchParams(window.location.search).get("next");
   if (!value?.startsWith("/") || value.startsWith("//") || value.includes("\\")) return home;
   const next = new URL(value, window.location.origin);
   if (next.origin !== window.location.origin || next.pathname === "/" || next.pathname.replace(/\/$/, "") === "/login") return home;
-  return canVisitPage(username, next.pathname) ? next.pathname + next.search + next.hash : home;
+  return canVisitPage(username, next.pathname, role) ? next.pathname + next.search + next.hash : home;
 }
 
 export default function LoginPage() {
@@ -39,7 +41,7 @@ export default function LoginPage() {
     void apiFetch<AuthStatus>("/api/auth/status")
       .then(value => {
         setStatus(value);
-        if (value.authenticated) router.replace(nextPath(value.username));
+        if (value.authenticated) router.replace(nextPath(value.username, value.role));
       })
       .catch(reason => setError(reason instanceof Error ? reason.message : "无法读取登录状态"));
   }, [router]);
@@ -58,7 +60,7 @@ export default function LoginPage() {
         method: "POST",
         body: JSON.stringify({ username, password }),
       });
-      router.replace(nextPath(result.username));
+      router.replace(nextPath(result.username, result.role));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "操作失败，请稍后重试");
       setBusy(false);

@@ -5,11 +5,88 @@ import { API_PATHS, apiFetch, encodePath, jsonBody } from "../../lib/api";
 import { errorMessage, formatDate } from "../../lib/format";
 import type { HubUser } from "../../lib/types";
 import { Badge, Button, Card, CardHeader, ErrorState, Field, LoadingState } from "../ui/primitives";
+import { useShell } from "../layout/shell-context";
+
+type UsersTab = "accounts" | "terminal";
 
 const MIN_PASSWORD = 8;
 
-/** 用户管理：所有用户权限相同，可新增用户、重置他人密码、删除用户与修改自己的密码 */
+/** 用户管理：管理员可新增、重置、删除用户并在「终端账号」标签绑定 Linux 用户；其他账号只能修改自己的密码 */
 export function UsersPanel() {
+  const shell = useShell();
+  if (shell && !shell.admin) return <OwnPasswordOnly />;
+  return <AdminUsersPanel />;
+}
+
+/** 非管理员（如终端账号）只显示修改密码 */
+function OwnPasswordOnly() {
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [ownPassword, setOwnPassword] = useState({ current: "", next: "", confirm: "" });
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setNotice("");
+    if (ownPassword.next !== ownPassword.confirm) {
+      setError("两次输入的新密码不一致");
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiFetch("/api/auth/password", {
+        method: "POST",
+        body: jsonBody({ current_password: ownPassword.current, new_password: ownPassword.next }),
+      });
+      setOwnPassword({ current: "", next: "", confirm: "" });
+      setError("");
+      setNotice("密码已修改，其他设备上的登录已失效");
+    } catch (value) {
+      setError(errorMessage(value));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack-grid">
+      {error ? <ErrorState message={error} /> : null}
+      {notice ? <p className="inline-message">{notice}</p> : null}
+      <OwnPasswordCard value={ownPassword} onChange={setOwnPassword} busy={busy} onSubmit={submit} />
+    </div>
+  );
+}
+
+function OwnPasswordCard({ value, onChange, busy, onSubmit }: {
+  value: { current: string; next: string; confirm: string };
+  onChange: (value: { current: string; next: string; confirm: string }) => void;
+  busy: boolean;
+  onSubmit: (event: FormEvent) => void | Promise<void>;
+}) {
+  return (
+    <Card>
+      <CardHeader title="修改我的密码" description="修改后当前页面保持登录，其他设备需要用新密码重新登录。" />
+      <form className="stack-form" onSubmit={event => void onSubmit(event)}>
+        <Field label="当前密码">
+          <input type="password" autoComplete="current-password" value={value.current} onChange={event => onChange({ ...value, current: event.target.value })} required />
+        </Field>
+        <Field label="新密码">
+          <input type="password" autoComplete="new-password" value={value.next} onChange={event => onChange({ ...value, next: event.target.value })} minLength={MIN_PASSWORD} required />
+        </Field>
+        <Field label="确认新密码">
+          <input type="password" autoComplete="new-password" value={value.confirm} onChange={event => onChange({ ...value, confirm: event.target.value })} minLength={MIN_PASSWORD} required />
+        </Field>
+        <div className="form-actions">
+          <Button type="submit" disabled={busy}>{busy ? "保存中…" : "修改密码"}</Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function AdminUsersPanel() {
+  const [tab, setTab] = useState<UsersTab>("accounts");
+  const [terminalDrafts, setTerminalDrafts] = useState<Record<string, string>>({});
   const [users, setUsers] = useState<HubUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -79,6 +156,18 @@ export function UsersPanel() {
     }, `已删除用户 ${username}`);
   }
 
+  async function saveTerminalUser(username: string, linuxUser: string) {
+    await run(`terminal-${username}`, async () => {
+      await apiFetch(`${API_PATHS.users}/${encodePath(username)}/terminal`, { method: "PUT", body: jsonBody({ linux_user: linuxUser }) });
+      setTerminalDrafts(prev => {
+        const next = { ...prev };
+        delete next[username];
+        return next;
+      });
+      await load();
+    }, linuxUser ? `已将 ${username} 设为终端账号（Linux 用户 ${linuxUser}），该用户需要重新登录` : `已取消 ${username} 的终端账号，其终端会话已结束`);
+  }
+
   async function changeOwnPassword(event: FormEvent) {
     event.preventDefault();
     if (ownPassword.next !== ownPassword.confirm) {
@@ -99,8 +188,53 @@ export function UsersPanel() {
       {error ? <ErrorState message={error} /> : null}
       {notice ? <p className="inline-message">{notice}</p> : null}
 
+      <div className="segmented" role="tablist" aria-label="用户管理">
+        <button type="button" role="tab" aria-selected={tab === "accounts"} onClick={() => setTab("accounts")}>账号</button>
+        <button type="button" role="tab" aria-selected={tab === "terminal"} onClick={() => setTab("terminal")}>终端账号</button>
+      </div>
+
+      {tab === "terminal" ? (
+        <Card>
+          <CardHeader
+            title="终端账号"
+            description="绑定本机 Linux 用户后，该账号登录只能使用网页终端（以绑定的 Linux 用户身份运行）、其家目录内的只读文档 / 文件浏览、集群 GPU 监控与修改自己的密码。绑定前需在服务器上创建该 Linux 用户，并在 sudoers 中允许 Hub 用户免密切换到它。绑定变更后该账号需重新登录，原有终端会被结束。"
+          />
+          {loading ? <LoadingState /> : (
+            <div className="stack-list">
+              {users.filter(user => user.role !== "admin").map(user => {
+                const current = user.terminal_linux_user || "";
+                const draft = terminalDrafts[user.username] ?? current;
+                const key = `terminal-${user.username}`;
+                return (
+                  <article className="user-row" key={user.username}>
+                    <div className="user-row-main">
+                      <div className="connection-title">
+                        <strong>{user.username}</strong>
+                        {current ? <Badge tone="info">终端账号 · {current}</Badge> : <Badge>普通账号</Badge>}
+                      </div>
+                      <span className="muted-line">{current ? `终端以 Linux 用户 ${current} 运行` : "未绑定 Linux 用户，使用聊天大厅等普通功能"}</span>
+                    </div>
+                    <form className="inline-form row-actions" onSubmit={event => { event.preventDefault(); void saveTerminalUser(user.username, draft.trim()); }}>
+                      <input
+                        aria-label={`${user.username} 绑定的 Linux 用户`}
+                        placeholder="Linux 用户名"
+                        value={draft}
+                        onChange={event => setTerminalDrafts(prev => ({ ...prev, [user.username]: event.target.value }))}
+                        autoComplete="off"
+                        maxLength={32}
+                      />
+                      <Button size="sm" type="submit" disabled={busy === key || draft.trim() === current}>保存</Button>
+                      {current ? <Button size="sm" variant="quiet" type="button" disabled={busy === key} onClick={() => void saveTerminalUser(user.username, "")}>解除</Button> : null}
+                    </form>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </Card>
+      ) : <>
       <Card>
-        <CardHeader title={`用户 · ${users.length}`} description="所有用户权限相同，都可以访问全部功能并管理其他用户。重置密码或删除后，该用户已有的登录会立即失效。" />
+        <CardHeader title={`用户 · ${users.length}`} description="管理员可管理全部用户；普通账号使用聊天大厅等功能，终端账号在「终端账号」标签中设置。重置密码或删除后，该用户已有的登录会立即失效。" />
         {loading ? <LoadingState /> : (
           <div className="stack-list">
             {users.map(user => (
@@ -109,6 +243,7 @@ export function UsersPanel() {
                   <div className="connection-title">
                     <strong>{user.username}</strong>
                     {user.is_self ? <Badge tone="info">当前账号</Badge> : null}
+                    {user.terminal_linux_user ? <Badge>终端账号 · {user.terminal_linux_user}</Badge> : null}
                   </div>
                   <span className="muted-line">创建于 {formatDate(user.created_at)}</span>
                 </div>
@@ -165,24 +300,9 @@ export function UsersPanel() {
           </form>
         </Card>
 
-        <Card>
-          <CardHeader title="修改我的密码" description="修改后当前页面保持登录，其他设备需要用新密码重新登录。" />
-          <form className="stack-form" onSubmit={event => void changeOwnPassword(event)}>
-            <Field label="当前密码">
-              <input type="password" autoComplete="current-password" value={ownPassword.current} onChange={event => setOwnPassword({ ...ownPassword, current: event.target.value })} required />
-            </Field>
-            <Field label="新密码">
-              <input type="password" autoComplete="new-password" value={ownPassword.next} onChange={event => setOwnPassword({ ...ownPassword, next: event.target.value })} minLength={MIN_PASSWORD} required />
-            </Field>
-            <Field label="确认新密码">
-              <input type="password" autoComplete="new-password" value={ownPassword.confirm} onChange={event => setOwnPassword({ ...ownPassword, confirm: event.target.value })} minLength={MIN_PASSWORD} required />
-            </Field>
-            <div className="form-actions">
-              <Button type="submit" disabled={busy === "own"}>{busy === "own" ? "保存中…" : "修改密码"}</Button>
-            </div>
-          </form>
-        </Card>
+        <OwnPasswordCard value={ownPassword} onChange={setOwnPassword} busy={busy === "own"} onSubmit={changeOwnPassword} />
       </div>
+      </>}
     </div>
   );
 }

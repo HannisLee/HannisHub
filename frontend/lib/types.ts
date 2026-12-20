@@ -523,8 +523,10 @@ export interface AuthStatus {
   authenticated: boolean;
   configured: boolean;
   username?: string | null;
-  /** 是否可使用网页终端（仅管理员） */
+  /** 是否可使用网页终端（管理员与终端账号） */
   terminal?: boolean;
+  /** 账号角色：admin 管理员、terminal 终端账号、regular 普通账号 */
+  role?: "admin" | "terminal" | "regular" | null;
 }
 
 export interface TerminalSession {
@@ -561,6 +563,9 @@ export interface HubUser {
   created_at: number;
   /** 是否为当前登录账号 */
   is_self: boolean;
+  role?: "admin" | "terminal" | "regular";
+  /** 终端账号绑定的本机 Linux 用户 */
+  terminal_linux_user?: string | null;
 }
 
 export type OcrTask = "document" | "kie" | "vqa";

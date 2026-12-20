@@ -1882,3 +1882,13 @@
 - 精简侧栏底部信息：
   - `frontend/components/layout/app-shell.tsx` 移除「FastAPI 在线」状态，并将「HannisHub workspace」改为「LIHAN WorkSpace」。
   - `frontend/app/globals.css` 清理对应的失效样式，桌面端侧栏收起时隐藏底部区域，避免残留空分隔线。
+
+
+### v0.3.76 — 2026-12-21
+- 新增「终端账号」：为师姐等协作者开放网页终端，shell 以其本机 Linux 用户身份运行，不接触管理员家目录：
+  - 后端 `core/auth.py`：用户记录新增 `terminal_linux_user`，新增 `account_role` / `terminal_account` / `set_terminal_linux_user`（校验 Linux 用户存在、uid ≥ 1000、不是 Hub 自身用户）；`AuthMiddleware` 为终端账号单独放行 `/terminal`、`/gpu-monitor`、`/settings/users` 页面，终端会话 / 命令组接口、`/api/my-files/*` 只读接口、Grafana 代理与修改密码，其余页面重定向到 `/terminal`。
+  - 独立终端后台 `server/terminal_manager.py` / `terminal_service.py` / `terminal_client.py`：会话记录 `owner` 与 `linux_user`，列表、重命名、关闭与 WebSocket 接入全部按归属账号校验，会话上限按账号计算；终端账号的 shell 通过 `sudo -n -u <用户> -i` 启动，其 OSC 任务通知不上报给管理员；新增 `DELETE /internal/sessions?owner=` 结束某账号全部会话。
+  - `app.py`：终端接口改为管理员与终端账号共用并按账号隔离；新增 `PUT /api/users/{username}/terminal` 绑定 / 解除（变更后结束其终端、旧会话失效），删除账号时同样结束其终端；集群 GPU 监控对终端账号开放（仅 GET / HEAD / POST / OPTIONS）；`/api/auth/status` 与登录接口返回 `role`。
+  - 新增 `server/user_files.py` 与 `/api/my-files/*`：终端账号只读浏览家目录、读取 Markdown 与原始文件，读取经 sudo 以其 Linux 用户身份执行，路径限定在家目录内，HTML / SVG 附带沙箱 CSP。
+  - 前端：导航按角色判定可访问页面与默认首页；文档查看器对终端账号改用 `/api/my-files`、隐藏服务器连接栏、HTML 静态沙箱预览；提示词浮窗对终端账号隐藏归档与语音；用户管理新增「账号 / 终端账号」标签，非管理员只显示修改密码；终端账号不启动聊天相关后台轮询。
+  - 新增 `tests/test_terminal_accounts.py`（临时 Hub + 临时终端后台验证隔离、权限边界与解绑），同步更新 `spec.md`；重新构建前端，重启 Hub 与终端后台。

@@ -4,6 +4,8 @@
 - 多个连接可同时接入同一会话，输出同步广播，任意连接都能输入。
 - 生命周期：默认不自动空闲回收，会话长期保留直到手动关闭、shell 自行退出或终端后台重启；若配置正数空闲时限，则键盘输入、调整尺寸、新连接接入视为“操作”，超时后自动释放。
 - 会话只保存在内存，独立终端后台重启时全部结束，Hub 重启不影响。
+- 会话按归属账号（owner）隔离；终端账号的 shell 通过 `sudo -n -u <Linux 用户> -i` 以其绑定的 Linux 用户身份运行，
+  需要 sudoers 中存在「后台用户可免密切换到该用户」的定向规则。
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import asyncio
 import fcntl
 import json
 import os
+import pwd
 import signal
 import struct
 import subprocess
@@ -80,7 +83,17 @@ def idle_timeout_seconds() -> float:
     return max(1.0, hours * 3600)
 
 
-def _shell_command() -> list[str]:
+def _current_user() -> str:
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ""
+
+
+def _shell_command(linux_user: str | None = None) -> list[str]:
+    if linux_user and linux_user != _current_user():
+        # 以目标用户的登录 shell 运行：sudo -i 会重置环境并进入其家目录；-n 保证缺少免密规则时立即失败而不是卡在密码提示
+        return ["sudo", "-n", "-u", linux_user, "-i"]
     configured = load_config().get("shell")
     shell = str(Path(str(configured)).expanduser()) if configured else os.environ.get("SHELL") or "/bin/bash"
     if not os.access(shell, os.X_OK):
@@ -91,10 +104,11 @@ def _shell_command() -> list[str]:
 class TerminalSession:
     """一个 PTY shell 会话及其所有接入的 WebSocket 连接。"""
 
-    def __init__(self, title: str, owner: str):
+    def __init__(self, title: str, owner: str, linux_user: str | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.title = title
         self.owner = owner
+        self.linux_user = linux_user or None
         self.created_at = time.time()
         self.last_active = self.created_at
         self.cols = 120
@@ -118,7 +132,7 @@ class TerminalSession:
         env.update({"TERM": "xterm-256color", "COLORTERM": "truecolor", "HANNISHUB_TERMINAL": self.id})
         try:
             self.process = subprocess.Popen(
-                _shell_command(),
+                _shell_command(self.linux_user),
                 stdin=slave_fd,
                 stdout=slave_fd,
                 stderr=slave_fd,
@@ -178,6 +192,9 @@ class TerminalSession:
                 queue.put_nowait(None)
                 continue
             queue.put_nowait(data)
+        if self.linux_user:
+            # 终端账号的任务通知会广播给管理员，暂不上报
+            return
         events = self._osc_parser.feed(data)
         for item in events:
             task = self._loop.create_task(self._report_osc_notification(item))
@@ -310,50 +327,61 @@ class TerminalManager:
         self.sessions: dict[str, TerminalSession] = {}
         self._counter = 0
 
-    def list(self) -> list[dict[str, Any]]:
-        return [session.info() for session in sorted(self.sessions.values(), key=lambda item: item.created_at)]
+    def list(self, owner: str | None = None) -> list[dict[str, Any]]:
+        """列出会话；指定 owner 时只返回该账号的会话（不指定仅供内部通知解析使用）。"""
+        items = [session for session in self.sessions.values() if owner is None or session.owner == owner]
+        return [session.info() for session in sorted(items, key=lambda item: item.created_at)]
 
-    def get(self, session_id: str) -> TerminalSession:
+    def get(self, session_id: str, owner: str | None = None) -> TerminalSession:
         session = self.sessions.get(session_id)
-        if not session or session.closed:
+        if not session or session.closed or (owner is not None and session.owner != owner):
             raise HTTPException(status_code=404, detail="终端不存在或已释放")
         return session
 
-    def create(self, owner: str, title: str | None = None) -> dict[str, Any]:
+    def create(self, owner: str, title: str | None = None, linux_user: str | None = None) -> dict[str, Any]:
+        # 会话上限按账号计算，避免终端账号占满管理员的名额
         limit = int(load_config().get("max_sessions") or 10)
-        if len(self.sessions) >= limit:
+        if sum(1 for session in self.sessions.values() if session.owner == owner) >= limit:
             raise HTTPException(status_code=409, detail=f"最多同时保留 {limit} 个终端，请先关闭不用的终端")
         self._counter += 1
         name = _clean_title(title) or f"终端 {self._counter}"
         try:
-            session = TerminalSession(name, owner)
+            session = TerminalSession(name, owner, linux_user)
         except OSError as error:
             raise HTTPException(status_code=500, detail=f"无法启动 shell：{error}") from error
         self.sessions[session.id] = session
         return session.info()
 
-    def run(self, owner: str, title: str, commands: list[str]) -> dict[str, Any]:
+    def run(self, owner: str, title: str, commands: list[str], linux_user: str | None = None) -> dict[str, Any]:
         """新建一个终端并立即把命令序列排入 PTY 输入。"""
-        info = self.create(owner, title)
+        info = self.create(owner, title, linux_user)
         session = self.get(info["id"])
         # shell 尚未完成登录初始化时，内核 PTY 输入缓冲会保留这些字节；使用统一的非阻塞写入路径
         session.write("".join(f"{command}\n" for command in commands))
         return info
 
-    def rename(self, session_id: str, title: Any) -> dict[str, Any]:
-        session = self.get(session_id)
+    def rename(self, session_id: str, title: Any, owner: str | None = None) -> dict[str, Any]:
+        session = self.get(session_id, owner)
         name = _clean_title(title)
         if not name:
             raise HTTPException(status_code=400, detail="名称不能为空")
         session.title = name
         return session.info()
 
-    async def close(self, session_id: str, reason: str = "closed") -> bool:
-        session = self.sessions.pop(session_id, None)
-        if not session:
+    async def close(self, session_id: str, reason: str = "closed", owner: str | None = None) -> bool:
+        session = self.sessions.get(session_id)
+        if not session or (owner is not None and session.owner != owner):
             return False
+        self.sessions.pop(session_id, None)
         await session.terminate(reason)
         return True
+
+    async def close_owner(self, owner: str) -> int:
+        """结束某账号的全部会话（账号删除或终端绑定变更时调用）。"""
+        targets = [sid for sid, session in self.sessions.items() if session.owner == owner]
+        for session_id in targets:
+            await self.close(session_id, reason="closed")
+        return len(targets)
 
     async def reap_idle(self) -> int:
         timeout = idle_timeout_seconds()
@@ -380,10 +408,10 @@ class TerminalManager:
         for session_id in list(self.sessions):
             await self.close(session_id, reason="released")
 
-    async def attach(self, session_id: str, websocket: WebSocket) -> None:
+    async def attach(self, session_id: str, websocket: WebSocket, owner: str | None = None) -> None:
         """接入一个 WebSocket：回放缓冲，然后循环处理输入，断开时只移除连接。"""
         session = self.sessions.get(session_id)
-        if not session or session.closed:
+        if not session or session.closed or (owner is not None and session.owner != owner):
             await websocket.close(code=CLOSE_NOT_FOUND, reason="not_found")
             return
         await websocket.accept()

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type R
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { apiFetch } from "../../lib/api";
-import { ADMIN_HOME, canVisitPage, isActivePath, isAdmin, navigation, navTitle, REGULAR_HOME } from "../../lib/navigation";
+import { canVisitPage, homeFor, isActivePath, isAdmin, navigation, navTitle } from "../../lib/navigation";
 import type { AuthStatus } from "../../lib/types";
 import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
@@ -88,10 +88,12 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
   // 聊天室新消息提醒：聊天室页面与内嵌聊天面板由聊天组件自己处理，其他情况在后台检查
   const onChatPage = pathname === "/chat" || pathname === "/chat/";
   const admin = isAdmin(auth?.username);
-  const adminMessages = useAdminMessages(!!auth?.authenticated, pathname === "/chat-lobby" || pathname === "/chat-lobby/", admin);
+  // 终端账号没有聊天权限，不启动聊天相关的后台轮询
+  const chatEnabled = !!auth?.authenticated && auth.role !== "terminal";
+  const adminMessages = useAdminMessages(chatEnabled, pathname === "/chat-lobby" || pathname === "/chat-lobby/", admin);
   const { unread, embedded } = useChatNotify();
   const totalUnread = Number(unread > 0) + adminMessages.unread;
-  useChatWatcher(!!auth?.authenticated && !onChatPage && !embedded);
+  useChatWatcher(chatEnabled && !onChatPage && !embedded);
   useChatNotifyEffects(totalUnread);
 
   useEffect(() => {
@@ -117,7 +119,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
   }, [router]);
 
   useEffect(() => {
-    if (auth?.authenticated && !canVisitPage(auth.username, pathname)) router.replace(REGULAR_HOME);
+    if (auth?.authenticated && !canVisitPage(auth.username, pathname, auth.role)) router.replace(homeFor(auth.username, auth.role));
   }, [auth, pathname, router]);
 
   /** 桌面端切换侧栏的展开/收起，移动端切换抽屉 */
@@ -138,8 +140,8 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
 
   const immersive = immersiveForRegular && !!auth?.authenticated && !admin;
   const shellInfo = useMemo<ShellInfo>(
-    () => ({ username: auth?.username ?? "", admin, immersive, logout }),
-    [auth?.username, admin, immersive, logout],
+    () => ({ username: auth?.username ?? "", admin, role: auth?.role ?? null, immersive, logout }),
+    [auth?.username, admin, auth?.role, immersive, logout],
   );
 
   if (authError) return <div className="app-error-screen"><DocumentTitle title="无法连接" />{authError}</div>;
@@ -147,8 +149,8 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
     return <div className="app-loading-screen"><DocumentTitle title="载入中" /><span className="loading-line" />正在载入 HannisHub…</div>;
   }
 
-  if (!canVisitPage(auth.username, pathname)) {
-    return <div className="app-loading-screen"><DocumentTitle title="载入中" />正在前往聊天大厅…</div>;
+  if (!canVisitPage(auth.username, pathname, auth.role)) {
+    return <div className="app-loading-screen"><DocumentTitle title="载入中" />{auth.role === "terminal" ? "正在前往终端…" : "正在前往聊天大厅…"}</div>;
   }
 
   if (immersive) {
@@ -175,7 +177,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
         <aside className={`sidebar${collapsed ? " is-collapsed" : ""}${mobileDrawerOpen ? " is-open" : ""}`} id="main-sidebar">
           <div className="sidebar-head">
             <div className="brand-lockup">
-              <Link href={admin ? ADMIN_HOME : REGULAR_HOME} className="brand-mark" aria-label="返回 HannisHub 首页" title="返回 HannisHub 首页"><img src="/icon-192.png" alt="" width={38} height={38} /></Link>
+              <Link href={homeFor(auth.username, auth.role)} className="brand-mark" aria-label="返回 HannisHub 首页" title="返回 HannisHub 首页"><img src="/icon-192.png" alt="" width={38} height={38} /></Link>
               <div><strong>HannisHub</strong><span>本地管理工作台</span></div>
             </div>
             <button
@@ -193,6 +195,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
           <SidebarNav
             pathname={pathname}
             username={auth.username}
+            role={auth.role}
             unread={unread}
             iconMode={collapsed}
             onNavigate={closeDrawer}

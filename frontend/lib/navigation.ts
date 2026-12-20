@@ -20,6 +20,12 @@ export interface NavGroup {
 /** 管理员与普通账号登录后的默认页面 */
 export const ADMIN_HOME = "/terminal";
 export const REGULAR_HOME = "/chat-lobby";
+/** 终端账号（绑定了本机 Linux 用户）只能使用终端、集群 GPU 监控与修改自己的密码 */
+export const TERMINAL_HOME = "/terminal";
+const TERMINAL_PAGES = [TERMINAL_HOME, "/settings/users", "/gpu-monitor"];
+
+/** 账号角色：与后端 /api/auth/status 的 role 一致 */
+export type AccountRole = "admin" | "terminal" | "regular";
 
 export const navigation: NavGroup[] = [
   {
@@ -103,8 +109,15 @@ export function isAdmin(username: string | null | undefined): boolean {
   return username === "lihan";
 }
 
-/** 普通用户只能使用聊天大厅、聊天室、ASR、OCR 和工位待办页面。 */
-export function canVisitPage(username: string | null | undefined, pathname: string): boolean {
-  return isAdmin(username)
-    || [REGULAR_HOME, "/chat", "/llama/asr", "/llama/ocr", "/todo"].some(path => pathname === path || pathname === `${path}/`);
+/** 账号登录后的默认页面 */
+export function homeFor(username: string | null | undefined, role?: AccountRole | null): string {
+  if (isAdmin(username)) return ADMIN_HOME;
+  return role === "terminal" ? TERMINAL_HOME : REGULAR_HOME;
+}
+
+/** 普通用户只能使用聊天大厅、聊天室、ASR、OCR 和工位待办页面；终端账号只能使用终端和用户管理中的修改密码。 */
+export function canVisitPage(username: string | null | undefined, pathname: string, role?: AccountRole | null): boolean {
+  if (isAdmin(username)) return true;
+  const pages = role === "terminal" ? TERMINAL_PAGES : [REGULAR_HOME, "/chat", "/llama/asr", "/llama/ocr", "/todo"];
+  return pages.some(path => pathname === path || pathname === `${path}/`);
 }

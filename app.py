@@ -1,12 +1,13 @@
 """HannisHub：综合管理站入口与登录网关。"""
 
 import asyncio
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote
+from urllib.parse import quote, unquote, urlencode
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -28,8 +29,11 @@ from core.auth import (
     get_settings_section,
     is_configured,
     is_login_allowed,
+    account_role,
     is_terminal_admin,
     list_users,
+    set_terminal_linux_user,
+    terminal_account,
     login_session,
     login_account_key,
     migrate_legacy_admin,
@@ -43,7 +47,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import desk_browser, grafana_proxy, remote_browser, t3code_proxy, terminal_commands, terminal_client, terminal_notify
+from server import desk_browser, grafana_proxy, remote_browser, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
@@ -166,6 +170,8 @@ async def lifespan(_: FastAPI):
         await prompt_service_app.audio_service.stop()
         await server_manager_app.stop_scheduler()
 
+
+LOGGER = logging.getLogger("hannishub")
 
 app = FastAPI(title="HannisHub", lifespan=lifespan)
 
@@ -474,9 +480,14 @@ async def gpu_monitor_page():
     return await _new_frontend_route("gpu-monitor")
 
 
+def _can_view_gpu_monitor(username: str | None) -> bool:
+    """集群 GPU 监控对管理员与终端账号开放；Grafana 代理不注入凭据，权限等同匿名查看。"""
+    return account_role(username) in {"admin", "terminal"} if username else False
+
+
 @app.get("/api/gpu-monitor/config")
 async def gpu_monitor_config(request: Request):
-    if not is_terminal_admin(current_username(request.session)):
+    if not _can_view_gpu_monitor(current_username(request.session)):
         raise HTTPException(403, "集群 GPU 监控仅对管理员开放")
     return {
         "embed_url": grafana_proxy.get_embed_url(),
@@ -486,7 +497,7 @@ async def gpu_monitor_config(request: Request):
 
 @app.get(grafana_proxy.PREFIX_NO_SLASH, include_in_schema=False)
 async def gpu_monitor_proxy_root(request: Request):
-    if not is_terminal_admin(current_username(request.session)):
+    if not _can_view_gpu_monitor(current_username(request.session)):
         raise HTTPException(403, "集群 GPU 监控仅对管理员开放")
     return RedirectResponse(url=grafana_proxy.get_embed_url(), status_code=307)
 
@@ -497,8 +508,12 @@ async def gpu_monitor_proxy_root(request: Request):
     include_in_schema=False,
 )
 async def gpu_monitor_resource(request: Request):
-    if not is_terminal_admin(current_username(request.session)):
+    username = current_username(request.session)
+    if not _can_view_gpu_monitor(username):
         raise HTTPException(403, "集群 GPU 监控仅对管理员开放")
+    # 终端账号只读：放行页面、资源与面板查询（Grafana 的 /api/ds/query 使用 POST）
+    if not is_terminal_admin(username) and request.method not in {"GET", "HEAD", "POST", "OPTIONS"}:
+        raise HTTPException(403, "集群 GPU 监控仅可查看")
     if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
         raise HTTPException(403, "请求来源不受信任")
     return await grafana_proxy.resource(request)
@@ -506,7 +521,7 @@ async def gpu_monitor_resource(request: Request):
 
 @app.websocket(grafana_proxy.PREFIX + "{path:path}")
 async def gpu_monitor_socket(websocket: WebSocket):
-    if (not is_terminal_admin(current_username(websocket.session))
+    if (not _can_view_gpu_monitor(current_username(websocket.session))
             or not websocket.headers.get("origin") or not _websocket_origin_allowed(websocket)):
         await websocket.close(code=4403)
         return
@@ -1560,7 +1575,8 @@ async def auth_status(request: Request):
             "authenticated": bool(username),
             "configured": is_configured(),
             "username": username,
-            "terminal": is_terminal_admin(username),
+            "terminal": terminal_account(username) is not None,
+            "role": account_role(username) if username else None,
         }
     )
 
@@ -1911,13 +1927,22 @@ async def broadcast_test_notification(request: Request):
     return {"accounts": len(set(sent)), "connections": len(sent)}
 
 
-# ---------- 网页终端（仅管理员） ----------
+# ---------- 网页终端（管理员与终端账号） ----------
+# 管理员的 shell 以终端后台自身用户运行；终端账号的 shell 以绑定的 Linux 用户运行。
+# 会话按归属账号隔离：列表、改名、关闭与 WebSocket 接入都由后台校验 owner。
 
 def _require_terminal_admin(session: dict[str, Any]) -> str:
     username = current_username(session)
     if not is_terminal_admin(username):
-        raise HTTPException(status_code=403, detail="终端仅对管理员开放")
+        raise HTTPException(status_code=403, detail="仅管理员可访问")
     return str(username)
+
+
+def _require_terminal_account(session: dict[str, Any]) -> tuple[str, str | None]:
+    account = terminal_account(current_username(session))
+    if not account:
+        raise HTTPException(status_code=403, detail="当前账号没有终端权限")
+    return account
 
 
 def _websocket_origin_allowed(websocket: WebSocket) -> bool:
@@ -1931,43 +1956,47 @@ def _websocket_origin_allowed(websocket: WebSocket) -> bool:
     return origin in allowed
 
 
+def _owner_query(owner: str) -> str:
+    return "?" + urlencode({"owner": owner})
+
+
 @app.get("/api/terminal/sessions")
 async def terminal_list(request: Request):
-    _require_terminal_admin(request.session)
-    return JSONResponse(await terminal_client.request("GET", "/sessions"))
+    owner, _ = _require_terminal_account(request.session)
+    return JSONResponse(await terminal_client.request("GET", "/sessions" + _owner_query(owner)))
 
 
 @app.post("/api/terminal/sessions")
 async def terminal_create(request: Request, payload: dict[str, Any] = Body(default_factory=dict)):
-    username = _require_terminal_admin(request.session)
-    return JSONResponse(await terminal_client.request("POST", "/sessions", {"owner": username, "title": payload.get("title")}))
+    owner, linux_user = _require_terminal_account(request.session)
+    return JSONResponse(await terminal_client.request("POST", "/sessions", {"owner": owner, "linux_user": linux_user, "title": payload.get("title")}))
 
 
 @app.get("/api/terminal/commands")
 async def terminal_command_list(request: Request):
     """列出当前账号保存的终端命令组。"""
-    username = _require_terminal_admin(request.session)
+    username, _ = _require_terminal_account(request.session)
     return JSONResponse({"commands": await run_in_threadpool(terminal_commands.list_groups, username)})
 
 
 @app.post("/api/terminal/commands")
 async def terminal_command_create(request: Request, payload: dict[str, Any] = Body(...)):
     """保存一组可一键执行的终端命令。"""
-    username = _require_terminal_admin(request.session)
+    username, _ = _require_terminal_account(request.session)
     return JSONResponse({"command": await run_in_threadpool(terminal_commands.create_group, username, payload)})
 
 
 @app.patch("/api/terminal/commands/{command_id}")
 async def terminal_command_update(command_id: str, request: Request, payload: dict[str, Any] = Body(...)):
     """修改自己的终端命令组。"""
-    username = _require_terminal_admin(request.session)
+    username, _ = _require_terminal_account(request.session)
     return JSONResponse({"command": await run_in_threadpool(terminal_commands.update_group, username, command_id, payload)})
 
 
 @app.delete("/api/terminal/commands/{command_id}")
 async def terminal_command_delete(command_id: str, request: Request):
     """删除自己的终端命令组。"""
-    username = _require_terminal_admin(request.session)
+    username, _ = _require_terminal_account(request.session)
     await run_in_threadpool(terminal_commands.delete_group, username, command_id)
     return JSONResponse({"ok": True})
 
@@ -1975,29 +2004,82 @@ async def terminal_command_delete(command_id: str, request: Request):
 @app.post("/api/terminal/commands/{command_id}/run")
 async def terminal_command_run(command_id: str, request: Request):
     """一键新建终端并按顺序执行已保存命令。"""
-    username = _require_terminal_admin(request.session)
-    group = await run_in_threadpool(terminal_commands.get_group, username, command_id)
-    return JSONResponse(await terminal_client.request("POST", "/run", {"owner": username, "title": group["name"], "commands": group["commands"]}))
+    owner, linux_user = _require_terminal_account(request.session)
+    group = await run_in_threadpool(terminal_commands.get_group, owner, command_id)
+    return JSONResponse(await terminal_client.request("POST", "/run", {"owner": owner, "linux_user": linux_user, "title": group["name"], "commands": group["commands"]}))
 
 
 @app.patch("/api/terminal/sessions/{session_id}")
 async def terminal_rename(session_id: str, request: Request, payload: dict[str, Any] = Body(...)):
-    _require_terminal_admin(request.session)
-    return JSONResponse(await terminal_client.request("PATCH", f"/sessions/{session_id}", {"title": payload.get("title")}))
+    owner, _ = _require_terminal_account(request.session)
+    return JSONResponse(await terminal_client.request("PATCH", f"/sessions/{quote(session_id, safe='')}" + _owner_query(owner), {"title": payload.get("title")}))
 
 
 @app.delete("/api/terminal/sessions/{session_id}")
 async def terminal_delete(session_id: str, request: Request):
-    _require_terminal_admin(request.session)
-    return JSONResponse(await terminal_client.request("DELETE", f"/sessions/{session_id}"))
+    owner, _ = _require_terminal_account(request.session)
+    return JSONResponse(await terminal_client.request("DELETE", f"/sessions/{quote(session_id, safe='')}" + _owner_query(owner)))
 
 
 @app.websocket("/api/terminal/sessions/{session_id}/ws")
 async def terminal_socket(websocket: WebSocket, session_id: str):
-    if not is_terminal_admin(current_username(websocket.session)) or not _websocket_origin_allowed(websocket):
+    account = terminal_account(current_username(websocket.session))
+    if not account or not _websocket_origin_allowed(websocket):
         await websocket.close(code=4403)
         return
-    await terminal_client.attach(websocket, session_id)
+    await terminal_client.attach(websocket, session_id, account[0])
+
+
+# ---------- 终端账号的只读文件接口（文档查看与文件浏览） ----------
+# 仅限终端账号；读取经 sudo 以绑定的 Linux 用户身份执行，范围限定在其家目录内。
+
+def _require_file_account(session: dict[str, Any]) -> str:
+    account = terminal_account(current_username(session))
+    if not account or not account[1]:
+        raise HTTPException(status_code=403, detail="仅终端账号可用")
+    return account[1]
+
+
+@app.get("/api/my-files/settings")
+async def my_files_settings(request: Request):
+    linux_user = _require_file_account(request.session)
+    return JSONResponse(await run_in_threadpool(user_files.settings_payload, linux_user))
+
+
+@app.get("/api/my-files/connections")
+async def my_files_connections(request: Request):
+    _require_file_account(request.session)
+    return JSONResponse({"connections": [{"id": "local", "name": "本机", "type": "local"}]})
+
+
+@app.get("/api/my-files/common-directories")
+async def my_files_common_directories(request: Request):
+    _require_file_account(request.session)
+    return JSONResponse({"directories": []})
+
+
+@app.get("/api/my-files/directory")
+async def my_files_directory(request: Request, root: int = Query(0, ge=0, le=0), path: str = Query("", max_length=4_096)):
+    linux_user = _require_file_account(request.session)
+    return JSONResponse(await run_in_threadpool(user_files.list_directory, linux_user, path))
+
+
+@app.get("/api/my-files/markdown")
+async def my_files_markdown(request: Request, root: int = Query(0, ge=0, le=0), path: str = Query(..., min_length=1, max_length=4_096)):
+    linux_user = _require_file_account(request.session)
+    return JSONResponse(await run_in_threadpool(user_files.read_markdown, linux_user, path))
+
+
+@app.get("/api/my-files/resource")
+async def my_files_resource(request: Request, root: int = Query(0, ge=0, le=0), path: str = Query(..., min_length=1, max_length=4_096)):
+    linux_user = _require_file_account(request.session)
+    return await run_in_threadpool(user_files.resource_response, linux_user, path, False)
+
+
+@app.get("/api/my-files/download")
+async def my_files_download(request: Request, root: int = Query(0, ge=0, le=0), path: str = Query(..., min_length=1, max_length=4_096)):
+    linux_user = _require_file_account(request.session)
+    return await run_in_threadpool(user_files.resource_response, linux_user, path, True)
 
 
 async def _broadcast_terminal_notice(payload: dict[str, Any]) -> int:
@@ -2135,7 +2217,7 @@ async def login(request: Request):
     clear_login_failures(account_key)
     desk_browser.browsers.revoke_session(request.session)
     login_session(request.session, username)
-    return JSONResponse({"ok": True, "username": username})
+    return JSONResponse({"ok": True, "username": username, "role": account_role(username)})
 
 
 @app.post("/api/auth/setup")
@@ -2213,6 +2295,29 @@ async def users_reset_password(username: str, request: Request, payload: dict[st
     return JSONResponse({"ok": True})
 
 
+async def _close_owner_terminals(owner: str) -> None:
+    """结束某账号名下的全部终端会话；后台不可用时只记录，不阻塞账号操作。"""
+    try:
+        await terminal_client.request("DELETE", "/sessions" + _owner_query(owner))
+    except HTTPException as error:
+        LOGGER.warning("结束账号 %s 的终端会话失败：%s", owner, error.detail)
+
+
+@app.put("/api/users/{username}/terminal")
+async def users_set_terminal(username: str, payload: dict[str, Any] = Body(...)):
+    """绑定或解除账号的终端 Linux 用户（空字符串解除）；仅管理员可用，变更后该账号需重新登录。"""
+    linux_user = str(payload.get("linux_user") or "").strip()
+    try:
+        await run_in_threadpool(set_terminal_linux_user, username, linux_user or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    # 绑定变更后旧 shell 的身份不再对应，结束该账号的全部终端会话
+    await _close_owner_terminals(username)
+    return JSONResponse({"ok": True, "username": username, "terminal_linux_user": linux_user or None, "role": account_role(username)})
+
+
 @app.delete("/api/users/{username}")
 async def users_delete(username: str, request: Request):
     """删除用户；不能删除自己或最后一个用户，被删用户的会话立即失效。"""
@@ -2224,6 +2329,7 @@ async def users_delete(username: str, request: Request):
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     # 账号删除后清理其按账号保存的数据，避免以后同名新账号继承旧记录
+    await _close_owner_terminals(username)
     await run_in_threadpool(model_manager_app.purge_asr_user, username)
     await run_in_threadpool(ocr_records.purge_user, username)
     await run_in_threadpool(todos.purge_user, username)

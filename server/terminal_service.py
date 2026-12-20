@@ -3,7 +3,7 @@ import asyncio
 import hmac
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import Body, FastAPI, HTTPException, WebSocket
+from fastapi import Body, FastAPI, HTTPException, Query, WebSocket
 
 from server import terminal_manager
 from server.terminal_backend import connection, settings_path
@@ -54,40 +54,58 @@ async def health():
     return {"ok": True}
 
 
+def _owner(value: str | None) -> str | None:
+    """owner 为空字符串视为缺失；会话操作由 Hub 始终携带归属账号。"""
+    return value or None
+
+
+def _linux_user(payload: dict) -> str | None:
+    value = payload.get("linux_user")
+    if value is not None and not isinstance(value, str):
+        raise HTTPException(422, "linux_user 必须是字符串")
+    return value or None
+
+
 @app.get("/internal/sessions")
-async def sessions():
-    return {"sessions": terminal_manager.manager.list(), "idle_timeout_seconds": int(terminal_manager.idle_timeout_seconds())}
+async def sessions(owner: str | None = Query(None)):
+    return {"sessions": terminal_manager.manager.list(_owner(owner)), "idle_timeout_seconds": int(terminal_manager.idle_timeout_seconds())}
 
 
 @app.post("/internal/sessions")
 async def create(payload: dict = Body(...)):
-    return {"session": terminal_manager.manager.create(payload["owner"], payload.get("title"))}
+    return {"session": terminal_manager.manager.create(payload["owner"], payload.get("title"), _linux_user(payload))}
 
 
 @app.post("/internal/run")
 async def run(payload: dict = Body(...)):
-    return {"session": terminal_manager.manager.run(payload["owner"], payload["title"], payload["commands"])}
+    return {"session": terminal_manager.manager.run(payload["owner"], payload["title"], payload["commands"], _linux_user(payload))}
 
 
 @app.patch("/internal/sessions/{session_id}")
-async def rename(session_id: str, payload: dict = Body(...)):
-    return {"session": terminal_manager.manager.rename(session_id, payload.get("title"))}
+async def rename(session_id: str, payload: dict = Body(...), owner: str | None = Query(None)):
+    return {"session": terminal_manager.manager.rename(session_id, payload.get("title"), _owner(owner))}
+
+
+@app.delete("/internal/sessions")
+async def close_owner(owner: str = Query(..., min_length=1)):
+    return {"closed": await terminal_manager.manager.close_owner(owner)}
 
 
 @app.delete("/internal/sessions/{session_id}")
-async def close(session_id: str):
-    if not await terminal_manager.manager.close(session_id, reason="closed"):
+async def close(session_id: str, owner: str | None = Query(None)):
+    if not await terminal_manager.manager.close(session_id, reason="closed", owner=_owner(owner)):
         raise HTTPException(404, "终端不存在或已释放")
     return {"ok": True}
 
 
 @app.websocket("/internal/sessions/{session_id}/ws")
-async def attach(websocket: WebSocket, session_id: str):
-    if session_id not in terminal_manager.manager.sessions:
+async def attach(websocket: WebSocket, session_id: str, owner: str | None = Query(None)):
+    session = terminal_manager.manager.sessions.get(session_id)
+    if not session or (owner and session.owner != owner):
         await websocket.accept()
         await websocket.close(code=4404)
         return
-    await terminal_manager.manager.attach(session_id, websocket)
+    await terminal_manager.manager.attach(session_id, websocket, _owner(owner))
 
 
 if __name__ == "__main__":

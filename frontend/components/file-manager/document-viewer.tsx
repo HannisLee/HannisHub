@@ -12,6 +12,7 @@ import type {
 } from "../../lib/types";
 import { Button, EmptyState, ErrorState, LoadingState } from "../ui/primitives";
 import { FileConnectionBar } from "./file-connection-bar";
+import { useShell } from "../layout/shell-context";
 import { GaussianSplatPreview, SPLAT_EXTENSIONS } from "./gaussian-splat-preview";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -152,11 +153,21 @@ function compareDocumentEntries(left: FileManagerEntry, right: FileManagerEntry)
   return left.name.localeCompare(right.name, "zh-CN", { numeric: true });
 }
 
+/**
+ * 文件接口前缀：管理员走文件管理接口；终端账号走只限其家目录的只读接口 /api/my-files。
+ * 同一页面内账号固定不变，由 DocumentViewer 渲染时设定，Markdown 渲染等模块函数共用。
+ */
+const MY_FILES_API = "/api/my-files";
+const fileApiState: { base: string } = { base: API_PATHS.fileManager };
+function fileApi(): string {
+  return fileApiState.base;
+}
+
 function resourceUrl(rootIndex: number, path: string, connectionId?: string): string {
   if (connectionId && connectionId !== "local") {
-    return `${API_PATHS.fileManager}/remote/${encodeURIComponent(connectionId)}/resource?${new URLSearchParams({ path })}`;
+    return `${fileApi()}/remote/${encodeURIComponent(connectionId)}/resource?${new URLSearchParams({ path })}`;
   }
-  return `${API_PATHS.fileManager}/resource?${new URLSearchParams({ root: String(rootIndex), path })}`;
+  return `${fileApi()}/resource?${new URLSearchParams({ root: String(rootIndex), path })}`;
 }
 
 function normalizeLocalReference(reference: string, sourcePath: string): string | null {
@@ -538,6 +549,12 @@ function ImageLightbox({ src, name, onClose }: { src: string; name: string; onCl
 }
 
 export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleChange?: (title: string) => void; multiTab?: boolean } = {}) {
+  // 终端账号：仅本机家目录、只读，不显示服务器连接栏，HTML 以静态沙箱方式预览
+  const limited = useShell()?.role === "terminal";
+  // 布局 effect 先于下方各读取 effect 执行，保证首次请求即使用正确的接口前缀
+  useLayoutEffect(() => {
+    fileApiState.base = limited ? MY_FILES_API : API_PATHS.fileManager;
+  }, [limited]);
   // 连接与常用目录
   const [connections, setConnections] = useState<FileConnection[]>([
     { id: "local", name: "本机", type: "local" },
@@ -602,17 +619,17 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
   const activeTabKey = selectedPath ? documentTabKey({ connectionId: activeConnectionId, rootIndex: currentTabRoot, path: selectedPath }) : "";
   const htmlPreviewKey = `${activeConnectionId}:${rootIndex}:${selectedPath}`;
   const currentHtmlPreview = htmlPreview?.key === htmlPreviewKey ? htmlPreview : null;
-  const previewUrl = selectedKind === "html" ? currentHtmlPreview?.url || "" : resourceUrl(rootIndex, selectedPath, activeConnectionId);
+  const previewUrl = selectedKind === "html" && !limited ? currentHtmlPreview?.url || "" : resourceUrl(rootIndex, selectedPath, activeConnectionId);
 
   useLayoutEffect(() => {
     if (selectedKind === "html" && previewUrl) htmlFrameRef.current?.contentWindow?.focus();
   }, [pdfExpanded, selectedKind, previewUrl]);
 
   useEffect(() => {
-    if (selectedKind !== "html") return;
+    if (selectedKind !== "html" || limited) return;
     let active = true;
     const controller = new AbortController();
-    apiFetch<{ url: string }>(`${API_PATHS.fileManager}/html-preview-ticket`, {
+    apiFetch<{ url: string }>(`${fileApi()}/html-preview-ticket`, {
       method: "POST", body: jsonBody({ root: rootIndex, path: selectedPath, connection_id: activeConnectionId }), signal: controller.signal,
     }).then(value => {
       if (active) setHtmlPreview({ key: htmlPreviewKey, url: value.url, error: "" });
@@ -620,7 +637,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
       if (active) setHtmlPreview({ key: htmlPreviewKey, url: "", error: errorMessage(reason) });
     });
     return () => { active = false; controller.abort(); };
-  }, [selectedKind, selectedPath, rootIndex, activeConnectionId, htmlPreviewKey]);
+  }, [selectedKind, selectedPath, rootIndex, activeConnectionId, htmlPreviewKey, limited]);
 
   useEffect(() => {
     function handleMessage(event: MessageEvent) {
@@ -673,7 +690,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
   // 载入可用连接
   const loadConnections = useCallback(async () => {
     try {
-      const data = await apiFetch<{ connections: FileConnection[] }>(`${API_PATHS.fileManager}/connections`);
+      const data = await apiFetch<{ connections: FileConnection[] }>(`${fileApi()}/connections`);
       if (data.connections?.length) {
         setConnections(data.connections);
       }
@@ -685,7 +702,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
   // 载入常用目录
   const loadCommonDirectories = useCallback(async () => {
     try {
-      const data = await apiFetch<{ directories: string[] }>(`${API_PATHS.fileManager}/common-directories`);
+      const data = await apiFetch<{ directories: string[] }>(`${fileApi()}/common-directories`);
       if (Array.isArray(data.directories)) {
         setCommonDirectories(data.directories);
       }
@@ -696,7 +713,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
 
   // 保存常用目录
   const handleSaveCommonDirectories = useCallback(async (dirs: string[]) => {
-    const res = await apiFetch<{ directories: string[] }>(`${API_PATHS.fileManager}/common-directories`, {
+    const res = await apiFetch<{ directories: string[] }>(`${fileApi()}/common-directories`, {
       method: "PUT",
       body: jsonBody({ directories: dirs }),
     });
@@ -711,7 +728,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
   // 本机 settings 载入
   useEffect(() => {
     let active = true;
-    apiFetch<{ roots: string[]; resolved_roots: string[]; home_dir: string }>(`${API_PATHS.fileManager}/settings`)
+    apiFetch<{ roots: string[]; resolved_roots: string[]; home_dir: string }>(`${fileApi()}/settings`)
       .then(async value => {
         if (!active) return;
         setHomeDir(value.home_dir || "");
@@ -726,7 +743,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
           let savedConn: string | null = window.localStorage.getItem(ACTIVE_CONN_KEY);
           let applyDefault = false;
           try {
-            applyDefault = window.localStorage.getItem(DEFAULT_LOCATION_VERSION_KEY) !== DEFAULT_LOCATION_VERSION;
+            applyDefault = !limited && window.localStorage.getItem(DEFAULT_LOCATION_VERSION_KEY) !== DEFAULT_LOCATION_VERSION;
             if (applyDefault) {
               window.localStorage.setItem(ACTIVE_CONN_KEY, DEFAULT_DOCUMENT_CONNECTION_ID);
               window.localStorage.setItem(DEFAULT_LOCATION_VERSION_KEY, DEFAULT_LOCATION_VERSION);
@@ -735,7 +752,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
           } catch {
             // 存储不可用时使用原有逻辑
           }
-          if (savedConn && savedConn !== "local") {
+          if (savedConn && savedConn !== "local" && !limited) {
             setActiveConnectionId(savedConn);
             const saved = applyDefault
               ? { folder: DEFAULT_REMOTE_DOCUMENT_FOLDER, document: "" }
@@ -761,7 +778,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
         if (saved) {
           try {
             const data = await apiFetch<FileManagerDirectoryResponse>(
-              `${API_PATHS.fileManager}/directory?${new URLSearchParams({
+              `${fileApi()}/directory?${new URLSearchParams({
                 root: String(nextResolvedRoots.indexOf(saved.root)),
                 path: saved.folder,
               })}`
@@ -808,7 +825,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
     return () => {
       active = false;
     };
-  }, []);
+  }, [limited]);
 
   // 读取目录条目（区分本机与远程 SSH）
   useEffect(() => {
@@ -835,8 +852,8 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
     setLoadingFiles(true);
     const directoryUrl =
       activeConnectionId !== "local"
-        ? `${API_PATHS.fileManager}/remote/${encodeURIComponent(activeConnectionId)}/directory?path=${encodeURIComponent(folder)}`
-        : `${API_PATHS.fileManager}/directory?${new URLSearchParams({ root: String(rootIndex), path: folder })}`;
+        ? `${fileApi()}/remote/${encodeURIComponent(activeConnectionId)}/directory?path=${encodeURIComponent(folder)}`
+        : `${fileApi()}/directory?${new URLSearchParams({ root: String(rootIndex), path: folder })}`;
 
     apiFetch<FileManagerDirectoryResponse>(directoryUrl)
       .then(value => {
@@ -871,8 +888,8 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
     let active = true;
     const markdownUrl =
       activeConnectionId !== "local"
-        ? `${API_PATHS.fileManager}/remote/${encodeURIComponent(activeConnectionId)}/markdown?path=${encodeURIComponent(selectedPath)}`
-        : `${API_PATHS.fileManager}/markdown?${new URLSearchParams({ root: String(rootIndex), path: selectedPath })}`;
+        ? `${fileApi()}/remote/${encodeURIComponent(activeConnectionId)}/markdown?path=${encodeURIComponent(selectedPath)}`
+        : `${fileApi()}/markdown?${new URLSearchParams({ root: String(rootIndex), path: selectedPath })}`;
 
     apiFetch<MarkdownDocument>(markdownUrl)
       .then(value => {
@@ -1067,7 +1084,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
         </div>
       ) : null}
       {/* 顶部服务器连接与常用目录切换栏 */}
-      <FileConnectionBar
+      {limited ? null : <FileConnectionBar
         connections={connections}
         activeConnectionId={activeConnectionId}
         onSelectConnection={handleSwitchConnection}
@@ -1075,7 +1092,7 @@ export function DocumentViewer({ onTitleChange, multiTab = false }: { onTitleCha
         onSelectCommonDirectory={dir => openDirectory(dir)}
         onRefreshConnections={loadConnections}
         onSaveCommonDirectories={handleSaveCommonDirectories}
-      />
+      />}
 
       {error ? <ErrorState message={error} /> : null}
       <div className="document-index-head">

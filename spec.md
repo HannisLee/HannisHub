@@ -57,7 +57,8 @@ HannisHub/
 ├── server/                   # Server 子服务与服务器侧组件
 │   ├── app.py                # SSH 与定时任务后端
 │   ├── file_manager.py       # 文件管理组件：受限目录、缓存、浏览与下载
-│   ├── terminal_manager.py   # 网页终端组件：独立后台的常驻 PTY shell 会话、输出回放、多端镜像、命令组一键执行与空闲回收（读取根目录 settings.json）
+│   ├── terminal_manager.py   # 网页终端组件：独立后台的常驻 PTY shell 会话、输出回放、多端镜像、按账号隔离（终端账号经 sudo 以绑定 Linux 用户运行）、命令组一键执行与空闲回收（读取根目录 settings.json）
+│   ├── user_files.py         # 终端账号的只读家目录文件接口：经 sudo 以其 Linux 用户身份浏览目录、读取 Markdown 与原始文件
 │   ├── terminal_commands.py  # 终端命令组：名称与命令序列按账号存 SQLite terminal_command_groups 表
 │   ├── point_cloud.py        # 旧版点云文件读取接口兼容层
 │   ├── gaussian_viewer.py    # 3DGS PLY 查看器：托管 vendor/gaussian-viewer 子仓库与宿主页面
@@ -107,12 +108,13 @@ HannisHub/
 
 ### Hub 页面
 
-- 统一前端的 HTML 与 Next.js 导航数据（`index.txt`、`__next.*.txt`）返回 `Cache-Control: no-store`，避免跨构建混用页面与脚本。普通账号仅可读取已授权页面（聊天大厅、聊天室、工位待办、ASR、OCR）直属的导航数据，管理页面与任意文本文件不因扩展名而开放。
+- 统一前端的 HTML 与 Next.js 导航数据（`index.txt`、`__next.*.txt`）返回 `Cache-Control: no-store`，避免跨构建混用页面与脚本。普通账号仅可读取已授权页面（聊天大厅、聊天室、工位待办、ASR、OCR）直属的导航数据，终端账号仅可读取 `/terminal`、`/gpu-monitor`、`/settings/users` 的导航数据，管理页面与任意文本文件不因扩展名而开放。
 - 在 `frontend/` 执行 `npm run build` 时，通过 `scripts/build.mjs` 在构建前后把哈希静态资源保存到 `frontend/.static-cache/`（不入库），后续构建清理七天内未被当前版本使用的资源。`/_next/static/` 优先读取本次导出，缺失时从保留区读取，兼容更新前已打开的大厅按需加载聊天等面板，也覆盖构建期间的脚本请求；构建完成后仍只重启 Hub，不重启独立终端后台。
 
-- `/`：管理员进入网页终端 `/terminal`，普通账号进入聊天大厅 `/chat-lobby`；侧栏不提供总览入口。没有指定目标的登录同样进入各自默认页，登录后可返回有权访问的原目标。
+- `/`：管理员与终端账号进入网页终端 `/terminal`，普通账号进入聊天大厅 `/chat-lobby`；侧栏不提供总览入口。没有指定目标的登录同样进入各自默认页，登录后可返回有权访问的原目标。
 - `/login`：用户登录页；首次启动且没有任何用户时切换为管理员初始化表单
-- `/settings/users`：用户管理，列出全部用户，可添加用户、重置他人密码、删除他人账号并修改自己的密码；仅管理员 `lihan` 可管理用户
+- `/settings/users`：用户管理，列出全部用户，可添加用户、重置他人密码、删除他人账号并修改自己的密码；仅管理员 `lihan` 可管理用户。页面分「账号」与「终端账号」两个标签：「终端账号」标签为非管理员账号绑定 / 解除本机 Linux 用户（`auth.users[].terminal_linux_user`）。非管理员打开此页只显示「修改我的密码」
+- **终端账号**（`role: "terminal"`，绑定了 Linux 用户的 Hub 账号）：只能使用 `/terminal`（shell 经 `sudo -n -u <Linux 用户> -i` 以绑定用户身份运行，会话、命令组只属于自己）、终端内的「文档」标签（只读浏览、预览其家目录内文件，走 `/api/my-files/*`，不显示服务器连接栏，HTML 以静态沙箱预览）、提示词浮窗（仅草稿、复制与粘贴到终端，无归档与语音）、`/gpu-monitor` 集群 GPU（Grafana 代理仅放行 GET / HEAD / POST / OPTIONS）以及 `/settings/users` 修改自己的密码；其余页面与接口一律拒绝（HTML 导航重定向到 `/terminal`）。服务器侧需先创建该 Linux 用户，并在 `/etc/sudoers.d/` 写入定向规则 `lihan ALL=(<Linux 用户>) NOPASSWD: ALL`
 - `/chat`：公共聊天室，单一共享消息窗口。顶部显示实时在线人数（点击展开在线列表）与个人设置入口；名字与头像以聊天大厅「我的房间」衣柜前的设置为准（设置面板只读展示并引导前往大厅修改，另含提示音开关）；中部为消息流，带头像，自己的消息在右侧；底部为输入框、表情按钮与发送按钮。每个浏览器在 `localStorage` 键 `hannishub_chat_client_id` 生成随机身份，首次进入或资料尚未绑定账号时登记资料，服务端把该浏览器绑定到当前登录账号。每 2 秒携带身份增量拉取消息，同时作为在线心跳，15 秒无心跳视为离线。表情面板使用 frimousse，中文 emojibase 数据（emojibase-data 17.0.0 的 `zh/data.json` 与 `zh/messages.json`）本地托管在 `frontend/public/emojibase/`，不依赖外部 CDN
   - **功能改进建议板**（`feature-board.tsx`）：聊天室右侧默认收起为一条竖向「功能改进建议」标签（显示待处理条数），点击展开为 340px 侧栏，展开状态记在本浏览器 `localStorage` 键 `hannishub_feature_board_open`。可写建议（最多 1000 字，Ctrl+Enter 提交），下方按时间倒序列出所有人的建议及状态（待处理 / 已采纳 / 已完成 / 暂不考虑）；自己提的可以删除，管理员可在每条上直接切换状态、删除任意一条；30 秒自动刷新。窄屏（<1024px）标签改为横条、侧栏移到聊天窗口下方。只挂在 `/chat` 页面，大厅内嵌的聊天室不显示
   - 乐观发送：按回车后消息立即以半透明显示在本地并清空输入框，后台按输入顺序逐条发送；请求携带客户端生成的 `nonce`，成功或被轮询确认后替换为服务端消息；15 秒超时或失败时标红并提供“重试 / 删除”。服务端对同一浏览器的同一 `nonce` 只保存一次，重试不会产生重复消息
@@ -140,7 +142,7 @@ HannisHub/
   - 世界排布：自上而下依次为我的房间、入口厅、大厅（水平居中对齐，与楼上/楼下的进出方向一致），各房间间隔 256px，保证小房间在大屏居中显示时相机视野内看不到相邻房间。玻璃门的开门/关门帧序列由 `layout.json` 中动画的 `door` 字段给出；玻璃门贴图裁掉关门上沿（y=19）以上的像素，开门时门扇不再冒出墙顶；大厅上墙玻璃门背后烘焙幽暗门洞（`Room.door_recess`：门框之间深色填充、门楣投影、底部渐亮暗示门外地面），门打开后看到的是通道而不是墙面与墙顶白边；电梯同样是自动门（帧 0–7 开门、8–13 + 0 关门），门框之间烘焙亮着顶灯的不锈钢轿厢（`Room.elevator_recess`：拉丝后壁、扶手、深色地板），开门后看到的是轿厢而不是墙纸，深度固定为 20，角色走进时画在门上；出生点可设置 `cycleDoor: true`，到达时房间内的自动门立即打开并保持约 1.1 秒，随后按距离判定自然关上（入口厅开场与从我的房间下楼时使用）；只播放一次的帧条（`frames: "once"`）不循环。家具单件自带的不透明灰色默认阴影（RGB 167,151,150）在构建时统一替换为半透明暗色，家具放在地毯上时不再盖出一块灰底。交互键 E / 空格在 keydown 事件中置位，避免按下与抬起落在同一帧时被漏掉。相机边距：房间本身放得下、只是加上 12px 边距才超出时，边距收窄到剩余空间，整个房间静止完整显示（避免为几像素边距滚动而裁掉顶部铭牌）。
   - **素材版本**：构建脚本在 `layout.json` 与 `avatar/parts.json` 中写入 `build`（输出内容的短哈希，内容不变则不变）。前端每次加载都绕过缓存重新获取这两个清单（`layout.json?t=时间戳`、`parts.json` 使用 `cache: "no-cache"`），其余素材地址统一带 `?v=<build>`（`assetUrl()`）。静态文件没有缓存头，浏览器可能复用旧文件；版本号保证图集图片与坐标表总是来自同一次构建，否则家具会显示成错误的贴图（位置错乱）。
   - 「形象与名字」保存遇到 404 / 405（后台进程尚未加载资料接口，请求落到根路径静态文件托管上）时提示「后台服务尚未更新，请重启后台服务后再保存」。
-- `/terminal`：网页终端（仅管理员）。终端页不设宽度上限，外壳固定为一屏高度，顶栏压缩为 32px 细条（面包屑、私聊、提醒、用户名、退出均缩小），终端卡四周仅留 4px，4K 全屏同样铺满，主体全部留给终端。终端卡最上方是 34px 小高度命令条：左侧以红色胶囊完整显示已保存命令组名称，不显示命令数量或行内管理按钮；右侧显示 SQLite 存储状态、白色「新建」按钮与「管理」按钮。点击命令组立即新建终端并按顺序提交命令；新建与管理都是不遮罩、可拖动的浮动框，可在终端实际执行后直接把命令复制进配置框核对保存，管理框集中提供修改与删除。命令条右侧另有布局选择器与「提示词」停靠开关。命令条下方是分组网格：最多横向 3 组 × 竖向 2 组（类似插入表格的 3 × 2 悬停选择），每组有独立标签栏，`+` 在该组新建、双击标签重命名、× 关闭（确认后结束其中的程序）、右侧按钮临时最大化 / 还原该组；标签可在组内拖动排序，也可拖到其他组的标签栏或内容区（Alt + 左右方向键组内排序，Alt + Shift + 方向键移到相邻分组）；组间分隔条可拖动调整宽高，双击均分；缩减网格时被裁掉分组的标签并入同行 / 同列最近的分组。每个终端一个 xterm.js 实例，始终作为网格直接子元素按会话 id 挂载，切换标签或跨组移动只改变网格位置，不重建终端、不断开 WebSocket，尺寸随所在格子自适应。布局（行列数、各列宽行高占比、各组标签与活动标签、聚焦分组、最大化分组）保存在 `localStorage` 键 `hannishub_terminal_layout`，首次载入时从旧键 `hannishub_terminal_order` / `hannishub_terminal_active` 迁移；其他页面或设备新建的终端追加到当前聚焦分组。关闭网页不结束 shell，再次打开自动接回并回放最近输出；多个标签页/设备可同时连接同一终端，输出同步、都能输入；断线指数退避自动重连（最长 10 秒）。标签圆点表示连接状态，底部状态栏显示当前聚焦（或最近使用且可见）终端的标题、PID 与预计释放时间。详见下文「网页终端」。提示词可停靠为分组面板（「提示词」开关或空分组内的「放入提示词」）：停靠时优先放入空分组，无空分组且不足 3 列时向右新增半宽一列，标签同样可拖动，× 收回为浮动按钮（若最右列因此整列为空则顺带收起）；停靠面板额外提供「粘贴到终端」（Ctrl + Enter），按与复制相同的规则合并为单行后经 xterm `paste` 写入聚焦或最近使用的可见终端，不自动回车。未停靠时页面右下角显示可拖动的浮动提示词按钮（位置记忆在 `hannishub_prompt_float_position`），点击展开仅含输入框、复制、归档的面板，不提供润色；草稿暂存在 `hannishub_prompt_float_draft`（与提示词页草稿互不覆盖），点击「复制」会先将换行及紧邻空白合并为单个空格（单行输出）再写入剪贴板，避免粘贴到终端 CLI 时因换行提前提交，归档调用提示词模块既有的 `POST /prompt/api/prompts`，写入 `prompt_service/settings.json`，与提示词页归档列表共用同一份数据
+- `/terminal`：网页终端（管理员与终端账号；终端账号见上文，会话按账号隔离）。终端页不设宽度上限，外壳固定为一屏高度，顶栏压缩为 32px 细条（面包屑、私聊、提醒、用户名、退出均缩小），终端卡四周仅留 4px，4K 全屏同样铺满，主体全部留给终端。终端卡最上方是 34px 小高度命令条：左侧以红色胶囊完整显示已保存命令组名称，不显示命令数量或行内管理按钮；右侧显示 SQLite 存储状态、白色「新建」按钮与「管理」按钮。点击命令组立即新建终端并按顺序提交命令；新建与管理都是不遮罩、可拖动的浮动框，可在终端实际执行后直接把命令复制进配置框核对保存，管理框集中提供修改与删除。命令条右侧另有布局选择器与「提示词」停靠开关。命令条下方是分组网格：最多横向 3 组 × 竖向 2 组（类似插入表格的 3 × 2 悬停选择），每组有独立标签栏，`+` 在该组新建、双击标签重命名、× 关闭（确认后结束其中的程序）、右侧按钮临时最大化 / 还原该组；标签可在组内拖动排序，也可拖到其他组的标签栏或内容区（Alt + 左右方向键组内排序，Alt + Shift + 方向键移到相邻分组）；组间分隔条可拖动调整宽高，双击均分；缩减网格时被裁掉分组的标签并入同行 / 同列最近的分组。每个终端一个 xterm.js 实例，始终作为网格直接子元素按会话 id 挂载，切换标签或跨组移动只改变网格位置，不重建终端、不断开 WebSocket，尺寸随所在格子自适应。布局（行列数、各列宽行高占比、各组标签与活动标签、聚焦分组、最大化分组）保存在 `localStorage` 键 `hannishub_terminal_layout`，首次载入时从旧键 `hannishub_terminal_order` / `hannishub_terminal_active` 迁移；其他页面或设备新建的终端追加到当前聚焦分组。关闭网页不结束 shell，再次打开自动接回并回放最近输出；多个标签页/设备可同时连接同一终端，输出同步、都能输入；断线指数退避自动重连（最长 10 秒）。标签圆点表示连接状态，底部状态栏显示当前聚焦（或最近使用且可见）终端的标题、PID 与预计释放时间。详见下文「网页终端」。提示词可停靠为分组面板（「提示词」开关或空分组内的「放入提示词」）：停靠时优先放入空分组，无空分组且不足 3 列时向右新增半宽一列，标签同样可拖动，× 收回为浮动按钮（若最右列因此整列为空则顺带收起）；停靠面板额外提供「粘贴到终端」（Ctrl + Enter），按与复制相同的规则合并为单行后经 xterm `paste` 写入聚焦或最近使用的可见终端，不自动回车。未停靠时页面右下角显示可拖动的浮动提示词按钮（位置记忆在 `hannishub_prompt_float_position`），点击展开仅含输入框、复制、归档的面板，不提供润色；草稿暂存在 `hannishub_prompt_float_draft`（与提示词页草稿互不覆盖），点击「复制」会先将换行及紧邻空白合并为单个空格（单行输出）再写入剪贴板，避免粘贴到终端 CLI 时因换行提前提交，归档调用提示词模块既有的 `POST /prompt/api/prompts`，写入 `prompt_service/settings.json`，与提示词页归档列表共用同一份数据
 - `/llama/ocr`：OCR 识别页面，自研工作台（文档解析 / 字段提取 / 图像问答），调用受管小米 OCR 服务，识别记录按账号独立保存。原始文档区支持拖入、点击选择，以及在页面任意位置 Ctrl+V 粘贴剪贴板中的图片（截图、复制的图片）或文件；截图类无名图片自动命名为「粘贴图片-YYYYMMDD-HHMMSS.扩展名」，纯文字粘贴不拦截，字段 / 问题输入框照常可用。
 - `/llama/models`：推理服务页面，合并 GPU 状态、服务注册、启动与受管进程日志；`/llama/processes` 作为旧链接兼容入口
 - `/llama/gpu`、`/llama/downloads`、`/llama/asr`、`/llama/settings`：GPU 监控、模型下载、ASR 转写与模型设置页面
@@ -261,13 +263,13 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 
 ### 集群 GPU 监控（Grafana 内网嵌入式代理）
 
-- 管理员可从侧栏「模型管理 → 集群 GPU」进入 `/gpu-monitor`，全高 `iframe` 嵌入内网 Grafana 看板，顶部提供「刷新」与「新标签页打开」按钮；所有流量经 Hub 后端同源反向代理，外网或 HTTPS 访问 Hub 时无需浏览器直连内网地址。
+- 管理员与终端账号可从侧栏「模型管理 → 集群 GPU」进入 `/gpu-monitor`，全高 `iframe` 嵌入内网 Grafana 看板，顶部提供「刷新」与「新标签页打开」按钮；所有流量经 Hub 后端同源反向代理，外网或 HTTPS 访问 Hub 时无需浏览器直连内网地址。
 - 后端代理（`server/grafana_proxy.py`）提供：
-  - `GET /gpu-monitor`、`/gpu-monitor/`：托管统一前端页面，仅管理员可访问。
-  - `GET /api/gpu-monitor/config`：仅管理员可访问，返回当前配置的同源代理嵌入地址 `embed_url` 与 `proxy_prefix`。
+  - `GET /gpu-monitor`、`/gpu-monitor/`：托管统一前端页面，管理员与终端账号可访问。
+  - `GET /api/gpu-monitor/config`：管理员与终端账号可访问，返回当前配置的同源代理嵌入地址 `embed_url` 与 `proxy_prefix`。
   - `GET /gpu-monitor/proxy`：307 重定向至默认看板的代理路径。
-  - `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /gpu-monitor/proxy/{path}`：将路径剥离 `/gpu-monitor/proxy` 前缀后转发至内网 Grafana（默认 `http://frp-cup.com:18013`）；对 `text/html` 响应改写 `<base href>`、`"appSubUrl"` 与根相对资源路径，移除模块脚本上的 `crossorigin="anonymous"`（保证携带 Hub 登录态 Cookie），并注入轻量运行时垫片同步 `window.grafanaBootData` 与请求前缀；将 `X-Frame-Options` 与 `Content-Security-Policy` 调整为允许同源 `iframe` 嵌入并剥离上游 `Set-Cookie`；对 `text/css` 改写根相对 `url(...)`；其余 API 与静态资源流式透传。
-  - `WebSocket /gpu-monitor/proxy/{path}`：校验管理员会话与来源后转发至上游 Grafana Live WebSocket。
+  - `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /gpu-monitor/proxy/{path}`：将路径剥离 `/gpu-monitor/proxy` 前缀后转发至内网 Grafana（默认 `http://frp-cup.com:18013`）；对 `text/html` 响应改写 `<base href>`、`"appSubUrl"` 与根相对资源路径，移除模块脚本上的 `crossorigin="anonymous"`（保证携带 Hub 登录态 Cookie），并注入轻量运行时垫片同步 `window.grafanaBootData` 与请求前缀；将 `X-Frame-Options` 与 `Content-Security-Policy` 调整为允许同源 `iframe` 嵌入并剥离上游 `Set-Cookie`；对 `text/css` 改写根相对 `url(...)`；其余 API 与静态资源流式透传。终端账号只允许 GET / HEAD / POST / OPTIONS（面板查询使用 POST），其他方法返回 403。
+  - `WebSocket /gpu-monitor/proxy/{path}`：校验管理员或终端账号会话与来源后转发至上游 Grafana Live WebSocket。
 - 可选配置（根 `settings.json`）：`"grafana": {"upstream_base_url": "http://frp-cup.com:18013", "default_path": "/d/QGG3e8J4k/gpu-monitor?orgId=1&refresh=5s&from=now-15m&to=now&timezone=browser&var-instance=$__all&var-Filters="}`，未配置时使用上述默认值。
 
 ### Hub API
@@ -281,17 +283,24 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 | POST | `/api/auth/login` | 任一用户登录，会话写入用户名与该用户的会话版本 |
 | POST | `/api/auth/logout` | 退出登录并清空会话 |
 | POST | `/api/auth/password` | 当前用户校验旧密码后修改自己的密码；本会话保持登录，其他设备上的会话失效 |
-| GET | `/api/terminal/sessions` | 列出终端（id、标题、PID、创建时间、最后操作时间、剩余释放秒数 `expires_in`、连接数）与空闲时限，仅管理员 |
-| POST | `/api/terminal/sessions` | 新建终端（可选 `title`，默认「终端 N」），超过上限返回 409，仅管理员 |
-| PATCH | `/api/terminal/sessions/{id}` | 重命名终端（最多 40 字），仅管理员 |
-| DELETE | `/api/terminal/sessions/{id}` | 关闭终端并结束其进程组，仅管理员 |
-| WS | `/api/terminal/sessions/{id}/ws` | 终端交互通道，详见「网页终端」，仅管理员 |
+| GET | `/api/terminal/sessions` | 列出当前账号的终端（id、标题、PID、创建时间、最后操作时间、剩余释放秒数 `expires_in`、连接数）与空闲时限；管理员与终端账号 |
+| POST | `/api/terminal/sessions` | 新建终端（可选 `title`，默认「终端 N」），每个账号超过上限返回 409；终端账号的 shell 以其绑定的 Linux 用户运行 |
+| PATCH | `/api/terminal/sessions/{id}` | 重命名自己的终端（最多 40 字），他人会话返回 404 |
+| DELETE | `/api/terminal/sessions/{id}` | 关闭自己的终端并结束其进程组，他人会话返回 404 |
+| WS | `/api/terminal/sessions/{id}/ws` | 终端交互通道，详见「网页终端」；接入他人会话以 4404 关闭 |
+| GET | `/api/my-files/settings` | 仅终端账号：返回唯一顶层目录（其 Linux 用户家目录），结构同 `/api/file-manager/settings` |
+| GET | `/api/my-files/connections` | 仅终端账号：只返回本机连接 |
+| GET | `/api/my-files/common-directories` | 仅终端账号：返回空列表 |
+| GET | `/api/my-files/directory` | 仅终端账号：列出家目录内目录（`root=0`、`path`，最多 1000 项），结构同文件管理；读取经 sudo 以其 Linux 用户身份执行，路径不得含 `..` 或越出家目录 |
+| GET | `/api/my-files/markdown` | 仅终端账号：读取家目录内 Markdown（≤ 3 MB） |
+| GET | `/api/my-files/resource` / `/api/my-files/download` | 仅终端账号：内联 / 附件方式返回家目录内文件（≤ 200 MB），HTML、SVG、XML 附带沙箱 CSP |
 | GET | `/api/terminal/commands` | 列出当前账号保存的终端命令组（id、名称、命令数组、创建与修改时间），仅管理员 |
 | POST | `/api/terminal/commands` | 新建命令组：`name` 最多 40 字，`commands` 为 1–20 条非空字符串（单条最多 2,000 字），每账号最多 50 组 |
 | PATCH | `/api/terminal/commands/{id}` | 修改自己的命令组名称或命令；不存在或不属于当前账号返回 404 |
 | DELETE | `/api/terminal/commands/{id}` | 删除自己的命令组 |
 | POST | `/api/terminal/commands/{id}/run` | 新建以命令组名命名的终端，并把全部命令按顺序写入 PTY 输入，返回新会话 |
-| GET | `/api/users` | 列出全部用户（用户名、创建时间、是否为当前账号），不返回密码哈希 |
+| GET | `/api/users` | 列出全部用户（用户名、创建时间、是否为当前账号、`role`、`terminal_linux_user`），不返回密码哈希 |
+| PUT | `/api/users/{username}/terminal` | 仅管理员：`linux_user` 绑定终端 Linux 用户（须存在、uid ≥ 1000 且不是 Hub 自身用户），空字符串解除；管理员账号不可绑定。变更后该账号会话失效并结束其全部终端 |
 | POST | `/api/users` | 新增用户：`username` 3-64 位且不含空白，`password` 至少 8 位；最多 100 个用户 |
 | POST | `/api/users/{username}/password` | 重置指定用户密码，该用户已有会话全部失效 |
 | DELETE | `/api/users/{username}` | 删除用户；不能删除当前登录账号或最后一个用户，被删用户的会话立即失效 |
@@ -1098,10 +1107,11 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 | 方法 | 内部路径 | 用途 |
 | --- | --- | --- |
 | GET | `/internal/health` | 服务健康检查（同样要求认证） |
-| GET / POST | `/internal/sessions` | 列表（含空闲回收时限）/ 创建（`owner`、可选 `title`） |
-| PATCH / DELETE | `/internal/sessions/{id}` | 重命名（`title`）/ 关闭 |
-| POST | `/internal/run` | Hub 读取账号命令组后传入 `owner`、`title`、`commands` 创建并执行 |
-| WS | `/internal/sessions/{id}/ws` | 复用现有终端消息协议；断连不释放 PTY，缺失会话关闭码 4404 |
+| GET / POST | `/internal/sessions` | 列表（`?owner=` 只列该账号，缺省列全部供通知解析，含空闲回收时限）/ 创建（`owner`、可选 `title`、可选 `linux_user`） |
+| DELETE | `/internal/sessions?owner=` | 结束某账号的全部会话（账号删除或终端绑定变更时调用） |
+| PATCH / DELETE | `/internal/sessions/{id}` | 重命名（`title`）/ 关闭；带 `?owner=` 时仅作用于该账号的会话 |
+| POST | `/internal/run` | Hub 读取账号命令组后传入 `owner`、`title`、`commands`（终端账号另带 `linux_user`）创建并执行 |
+| WS | `/internal/sessions/{id}/ws` | 复用现有终端消息协议（Hub 携带 `?owner=`）；断连不释放 PTY，缺失或不属于该账号的会话关闭码 4404 |
 
 部署：先初始化现有 Hub 登录配置，再用 `conda activate llama-manager && bash scripts/run_terminal.sh` 启动后台；Hub 继续用原有 `bash run.sh`。常驻部署将 `scripts/systemd/hannishub-terminal.service` 复制到 `~/.config/systemd/user/`，按实际安装目录调整模板，执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now hannishub-terminal.service`。后台和 `hannishub.service` 无停止/重启绑定；可分别维护，不能用同一个自动重载进程运行。可在 Hub 的 systemd 单元中添加 `Wants=hannishub-terminal.service` 与 `After=hannishub-terminal.service`，这两个依赖不会传递停止操作。`run.sh` 的绑定地址和 8081 端口保持不变。
 

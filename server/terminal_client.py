@@ -1,6 +1,7 @@
 """Hub 到独立终端后台的代理；断开代理连接不会释放 PTY。"""
 import asyncio
 from contextlib import suppress
+from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import HTTPException, WebSocket
@@ -25,13 +26,13 @@ async def request(method: str, path: str, payload: dict | None = None):
     return response.json()
 
 
-async def attach(websocket: WebSocket, session_id: str):
+async def attach(websocket: WebSocket, session_id: str, owner: str):
     # 先接受浏览器连接，后台不可用时使用可重试关闭码。
     await websocket.accept()
     tasks = []
     try:
         origin, token = connection()
-        async with connect(origin.replace("http://", "ws://") + f"/internal/sessions/{session_id}/ws", additional_headers={"Authorization": f"Bearer {token}"}, proxy=None, max_size=None) as upstream:
+        async with connect(origin.replace("http://", "ws://") + f"/internal/sessions/{quote(session_id, safe='')}/ws?" + urlencode({"owner": owner}), additional_headers={"Authorization": f"Bearer {token}"}, proxy=None, max_size=None) as upstream:
             async def to_backend():
                 while True:
                     message = await websocket.receive()

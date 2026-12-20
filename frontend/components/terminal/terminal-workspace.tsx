@@ -45,6 +45,7 @@ import type { TerminalCommandGroup, TerminalCommandGroupList, TerminalSession, T
 import { PromptFloat, PromptPad } from "../prompts/prompt-float";
 import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
+import { useShell } from "../layout/shell-context";
 import type { TerminalEndReason } from "./terminal-view";
 
 /** 本地会话：expiresAt 为按服务端剩余秒数换算的本地释放时刻（毫秒）；null 表示长期保留不自动释放 */
@@ -262,13 +263,15 @@ export function TerminalWorkspace() {
     layoutRef.current = layout;
   }, [layout]);
 
+  // 终端任务通知只发给管理员，终端账号不调用确认接口
+  const notifyEnabled = useShell()?.role !== "terminal";
   const ackTerminalNotify = useCallback((sessionId: string) => {
-    if (!sessionId || isPanelTab(sessionId)) return;
+    if (!notifyEnabled || !sessionId || isPanelTab(sessionId)) return;
     void apiFetch(`${API_PATHS.terminalNotify}/ack`, {
       method: "POST",
       body: jsonBody({ session_id: sessionId }),
     }).catch(() => {});
-  }, []);
+  }, [notifyEnabled]);
 
   // 监听全局终端任务完成/待确认事件，为后台标签页打上未读状态标记；若正盯着当前终端则直接确认已读
   useEffect(() => {

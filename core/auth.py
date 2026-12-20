@@ -3,6 +3,8 @@
 import json
 import hashlib
 import os
+import pwd
+import re
 import secrets
 import threading
 import time
@@ -221,7 +223,12 @@ def account_created_at(username: str) -> float | None:
 def list_users() -> list[dict[str, Any]]:
     """返回用户公开信息，不含密码哈希。"""
     return [
-        {"username": name, "created_at": user.get("created_at", 0)}
+        {
+            "username": name,
+            "created_at": user.get("created_at", 0),
+            "role": account_role(name),
+            "terminal_linux_user": terminal_linux_user(name),
+        }
         for name, user in _user_map().items()
     ]
 
@@ -317,8 +324,80 @@ ADMIN_USERNAME = "lihan"
 
 
 def is_terminal_admin(username: str | None) -> bool:
-    """网页终端仅对 lihan 管理员开放。"""
+    """管理员判断：终端通知、全局设置等管理功能仅对 lihan 开放。"""
     return username == ADMIN_USERNAME and username in _user_map()
+
+
+# ---------- 终端账号 ----------
+# auth.users[].terminal_linux_user 绑定本机 Linux 用户后，该 Hub 账号成为「终端账号」：
+# 只能使用网页终端（shell 以绑定的 Linux 用户身份运行）、自己家目录内的只读文档 / 文件浏览与修改自己的密码。
+
+LINUX_USERNAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def terminal_linux_user(username: str | None) -> str | None:
+    """返回 Hub 账号绑定的 Linux 用户；管理员与未绑定的账号返回 None。"""
+    if not username or username == ADMIN_USERNAME:
+        return None
+    user = _user_map().get(username)
+    value = str((user or {}).get("terminal_linux_user") or "")
+    return value or None
+
+
+def account_role(username: str | None) -> str:
+    """账号角色：admin（管理员）、terminal（终端账号）或 regular（普通账号）。"""
+    if is_terminal_admin(username):
+        return "admin"
+    if terminal_linux_user(username):
+        return "terminal"
+    return "regular"
+
+
+def terminal_account(username: str | None) -> tuple[str, str | None] | None:
+    """可使用网页终端的账号返回 (会话归属账号, Linux 用户)；管理员的 Linux 用户为 None，表示终端后台自身用户。"""
+    if is_terminal_admin(username):
+        return str(username), None
+    linux_user = terminal_linux_user(username)
+    if linux_user:
+        return str(username), linux_user
+    return None
+
+
+def validate_linux_user(linux_user: str) -> str:
+    """校验可绑定的 Linux 用户：必须存在、是普通用户（uid ≥ 1000），且不能是 Hub 进程自身用户。"""
+    linux_user = linux_user.strip()
+    if not LINUX_USERNAME_PATTERN.match(linux_user):
+        raise ValueError("Linux 用户名格式不正确")
+    try:
+        entry = pwd.getpwnam(linux_user)
+    except KeyError as exc:
+        raise ValueError(f"本机不存在 Linux 用户 {linux_user}，请先创建") from exc
+    if entry.pw_uid < 1000 or entry.pw_uid == 65534:
+        raise ValueError("只能绑定普通 Linux 用户")
+    if entry.pw_uid == os.getuid():
+        raise ValueError("不能绑定 Hub 自身运行的 Linux 用户")
+    return linux_user
+
+
+def set_terminal_linux_user(username: str, linux_user: str | None) -> None:
+    """为账号绑定或解除终端 Linux 用户；管理员账号不可绑定。绑定变更使该账号已有会话失效。"""
+    if username == ADMIN_USERNAME:
+        raise ValueError("管理员账号始终使用完整终端，不能绑定")
+    value = validate_linux_user(linux_user) if linux_user else ""
+    with _SETTINGS_LOCK:
+        data = ensure_auth_settings()
+        for user in _users_unlocked(data["auth"]):
+            if user.get("username") == username:
+                if str(user.get("terminal_linux_user") or "") == value:
+                    return
+                if value:
+                    user["terminal_linux_user"] = value
+                else:
+                    user.pop("terminal_linux_user", None)
+                user["session_version"] = int(user.get("session_version") or 1) + 1
+                _write_settings_unlocked(data)
+                return
+    raise LookupError("用户不存在")
 
 
 def current_username(session: dict[str, Any]) -> str | None:
@@ -384,6 +463,33 @@ def _accepts_html(scope: dict[str, Any]) -> bool:
 REGULAR_WEBSOCKET_PATHS = {"/api/chat-lobby/ws", "/api/notifications/ws"}
 # 普通账号登录后的默认页面，也是访问受限页面时的跳转目标
 REGULAR_HOME = "/chat-lobby"
+# 终端账号的默认页面与可访问页面
+TERMINAL_HOME = "/terminal"
+TERMINAL_ACCOUNT_PAGES = {"/terminal", "/settings/users", "/gpu-monitor"}
+
+
+def _terminal_user_allowed(path: str, method: str) -> bool:
+    """终端账号只放行网页终端、自己家目录的只读文件接口与修改自己的密码。"""
+    page_path, _, filename = path.rpartition("/")
+    if filename == "index.txt" or (filename.startswith("__next.") and filename.endswith(".txt")):
+        return page_path in TERMINAL_ACCOUNT_PAGES and method in {"GET", "HEAD"}
+    if path.rstrip("/") in TERMINAL_ACCOUNT_PAGES:
+        return method in {"GET", "HEAD"}
+    # 会话、命令组接口内部按当前账号隔离；终端任务通知设置等管理接口不在此列
+    if path.startswith(("/api/terminal/sessions", "/api/terminal/commands")):
+        return True
+    if path.startswith("/api/my-files/"):
+        return method in {"GET", "HEAD"}
+    # 集群 GPU 监控（Grafana 代理）：接口内部再限制只读方法
+    if path == "/api/gpu-monitor/config" or path == "/gpu-monitor/proxy" or path.startswith("/gpu-monitor/proxy/"):
+        return True
+    if path in {"/api/auth/logout", "/api/auth/password"}:
+        return method == "POST"
+    return False
+
+
+def _terminal_socket_path(path: str) -> bool:
+    return path.startswith("/api/terminal/sessions/") and path.endswith("/ws")
 
 
 def _regular_user_allowed(path: str, method: str) -> bool:
@@ -455,7 +561,12 @@ class AuthMiddleware:
             username = current_username(scope.get("session") or {})
             path = scope.get("path", "")
             desk_browser_socket = path.startswith("/desk-browser/session/") and path.endswith("/api/websockets")
-            if username == "lihan" or (username and (path in REGULAR_WEBSOCKET_PATHS or desk_browser_socket)):
+            role = account_role(username)
+            if role == "terminal":
+                allowed = path == "/api/notifications/ws" or _terminal_socket_path(path) or path.startswith("/gpu-monitor/proxy/")
+            else:
+                allowed = role == "admin" or (bool(username) and (path in REGULAR_WEBSOCKET_PATHS or desk_browser_socket))
+            if allowed:
                 await self.app(scope, receive, send)
             else:
                 await send({"type": "websocket.close", "code": 4401})
@@ -520,9 +631,15 @@ class AuthMiddleware:
         session = scope.get("session") or {}
         username = current_username(session)
         if username:
-            if username != "lihan" and not _regular_user_allowed(path, scope.get("method", "GET")):
+            role = account_role(username)
+            method = scope.get("method", "GET")
+            allowed = role == "admin" or (
+                _terminal_user_allowed(path, method) if role == "terminal" else _regular_user_allowed(path, method)
+            )
+            if not allowed:
                 if _accepts_html(scope):
-                    await RedirectResponse(url=REGULAR_HOME, status_code=303)(scope, receive, send)
+                    home = TERMINAL_HOME if role == "terminal" else REGULAR_HOME
+                    await RedirectResponse(url=home, status_code=303)(scope, receive, send)
                 else:
                     await JSONResponse({"detail": "仅管理员可访问"}, status_code=403)(scope, receive, send)
                 return

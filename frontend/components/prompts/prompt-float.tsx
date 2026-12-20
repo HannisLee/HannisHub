@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
+import { useShell } from "../layout/shell-context";
 import { copyToClipboard, singleLinePromptText } from "../../lib/clipboard";
 import { errorMessage } from "../../lib/format";
 import { startRealtimeVoice, type RealtimeVoiceSession } from "../../lib/realtime-voice";
@@ -73,6 +74,8 @@ interface PromptPadProps {
  * 草稿实时写入 localStorage，两种形态之间切换不丢内容。
  */
 export function PromptPad({ extraAction = null, autoFocus = false, className = "", onEscape }: PromptPadProps) {
+  // 终端账号只保留草稿、复制与粘贴到终端：提示词归档库与 ASR 不对其开放
+  const archiveEnabled = useShell()?.role !== "terminal";
   const [text, setText] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -293,7 +296,8 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
         <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status">
           {voiceStatusText || message || (text ? `${text.length} 字` : "")}
         </span>
-        <Button
+        {/* 语音输入依赖 ASR 接口，终端账号不开放 */}
+        {archiveEnabled ? <Button
           variant={recording ? "danger" : "secondary"}
           size="sm"
           onClick={() => void toggleVoice()}
@@ -301,12 +305,13 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
           title={recording ? "停止实时语音输入" : "开始实时语音输入（追加到当前内容）"}
         >
           {recording ? "停止" : "语音"}
-        </Button>
+        </Button> : null}
         {extraAction ? (
           <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled || recording || voiceBusy} title={extraAction.title}>{extraAction.label}</Button>
         ) : null}
         <Button variant="secondary" size="sm" onClick={copy} disabled={recording || voiceBusy}>复制</Button>
-        <Button size="sm" onClick={() => void archive()} disabled={archiving || recording || voiceBusy}>{archiving ? "归档中…" : "归档"}</Button>
+        {/* 终端账号无权访问提示词归档库，只保留草稿与复制 */}
+        {archiveEnabled ? <Button size="sm" onClick={() => void archive()} disabled={archiving || recording || voiceBusy}>{archiving ? "归档中…" : "归档"}</Button> : null}
       </div>
     </div>
   );
