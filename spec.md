@@ -660,7 +660,7 @@ _download_lock   # 下载任务状态读写锁
 **后台重启后的受管进程恢复：**
 ### 常驻服务自动拉起
 
-- 已注册服务可带 `auto_start: true`（`custom_services.<id>.auto_start`，当前 ASR 与 OCR 已开启）。Hub 启动时随 lifespan 开启后台巡检，每 30 秒执行一次：
+- 已注册服务可带 `auto_start: true`（`custom_services.<id>.auto_start`，当前仅 ASR 开启；OCR 已关闭，需在网页手动启动）。Hub 启动时随 lifespan 开启后台巡检，每 30 秒执行一次：
   1. 该服务已有受管进程 → 无动作
   2. 否则查找端口监听进程，若其自身或祖先命令行包含注册命令中的绝对路径（模型目录/启动脚本），视为非网页按钮启动（终端、systemd 等），自动纳入受管进程，网页可见、可停止
   3. 否则若端口空闲 → 复用 `/api/start` 自动拉起；端口被其他进程占用则跳过，避免与同端口的其他服务冲突

@@ -1896,3 +1896,7 @@
 
 ### v0.3.77 — 2026-12-21
 - 修复终端账号的 shell 缺少作业控制、Ctrl+C / Ctrl+Z 失效：`server/terminal_manager.py` 启动 sudo 前先由会话首进程把 PTY 设为控制终端；`tests/test_terminal_accounts.py` 补充用假 sudo 验证 Ctrl+C 的回归测试，同步更新 `spec.md`。该修改需重启独立终端后台后生效。
+
+
+### v0.3.78 — 2026-12-21
+- 关闭 OCR 模型（Xiaomi OCR 0）的自动拉起：本机 `model_manager/settings.json`（不入库）中 `xiaomi_ocr_0.auto_start` 改为 `false`，Hub 启动后不再占用显存，需要时在网页手动启动；ASR 仍自动拉起，同步更新 `spec.md`。
