@@ -1900,3 +1900,10 @@
 
 ### v0.3.78 — 2026-12-21
 - 关闭 OCR 模型（Xiaomi OCR 0）的自动拉起：本机 `model_manager/settings.json`（不入库）中 `xiaomi_ocr_0.auto_start` 改为 `false`，Hub 启动后不再占用显存，需要时在网页手动启动；ASR 仍自动拉起，同步更新 `spec.md`。
+
+
+### v0.3.79 — 2026-12-21
+- 新增「远程桌面」侧栏入口与同源反向代理，将本机 Webtop（Selkies）桌面直接透传至 HannisHub：
+  - 后端新增 `server/remote_desktop.py` 并在 `app.py` 挂载 `/desktop` 页面、`GET /desktop/session`（307 重定向至 `/desktop/session/`）、`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /desktop/session/{path}` HTTP 代理与 `WebSocket /desktop/session/{path}` 画面/信令透传；默认剥离前缀转发至 `127.0.0.1:18084`（可在 `settings.json` 通过 `remote_desktop.backend_port` / `strip_prefix` 配置），仅对管理员开放并校验来源与同域重定向。
+  - 前端新增 `frontend/app/desktop/page.tsx`（嵌入 `/desktop/session/` `iframe`），在 `frontend/components/ui/icon.tsx` 新增 `desktop` 图标并在 `frontend/lib/navigation.ts` 侧栏「设置」分组紧邻「远程浏览器」新增「远程桌面」入口。
+  - 新增 `tests/test_remote_desktop.py` 单元测试，完成前端构建、重启 `hannishub.service` 并同步更新 `spec.md`。

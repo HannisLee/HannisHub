@@ -74,6 +74,7 @@ export const navigation: NavGroup[] = [
     items: [
       { href: "/settings/global", label: "全局设置", icon: "settings", adminOnly: true },
       { href: "/browser", label: "远程浏览器", icon: "browser", adminOnly: true },
+      { href: "/desktop", label: "远程桌面", icon: "desktop", adminOnly: true },
       { href: "/t3code", label: "T3 Code", icon: "code", adminOnly: true },
       { href: "/settings/proxy", label: "代理服务", icon: "connections", adminOnly: true },
       { href: "/settings/relay", label: "中转站", icon: "connections", adminOnly: true },

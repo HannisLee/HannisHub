@@ -242,6 +242,16 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 - `GET` / `HEAD /browser/session/{path}` 转发 Selkies 页面和资源，WebSocket `/browser/session/api/websockets` 转发画面及键鼠。Hub 校验管理员会话，WebSocket 额外校验来源。容器仅绑定本机回环地址，远程客户端使用现有 Hub HTTPS 入口。
 - 在仓库根目录运行 `docker compose -p hannishub-browser -f scripts/remote-browser.compose.yml up -d`，独立维护浏览器容器。默认端口为 `18083`，改端口时同时设定 Compose 变量 `HANNISHUB_BROWSER_PORT` 与根 `settings.json` 的 `remote_browser.backend_port`。重启 Hub 时 Chrome 继续运行。
 
+### 远程桌面
+
+- 管理员可从侧栏「设置 → 远程桌面」进入 `/desktop`，通过同源 `iframe` 在 Hub 页面中直接操作本机运行的 Webtop（Selkies）桌面环境（支持剪贴板、全屏、音频、文件上传下载与键鼠画面流）。
+- 后端代理（`server/remote_desktop.py`）提供：
+  - `GET /desktop`、`/desktop/`：托管统一前端页面，仅管理员可访问。
+  - `GET /desktop/session`：307 重定向至 `/desktop/session/`。
+  - `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /desktop/session/{path}`：校验管理员会话与 `Sec-Fetch-Site` 后，默认剥离 `/desktop/session` 前缀转发至本机桌面容器 `http://127.0.0.1:<port>/{path}`（同域重定向自动补回前缀，跨站重定向拒绝，响应头加固为 `X-Frame-Options: SAMEORIGIN` 与 `Cache-Control: no-store`）。
+  - `WebSocket /desktop/session/{path}`：校验管理员会话与来源后，复用 `remote_browser.stream` 将画面流及信令通道透传至 `ws://127.0.0.1:<port>/{path}`（覆盖 `api/websockets` 与 WebRTC signaling）。
+- 可选配置（根 `settings.json`）：`"remote_desktop": {"backend_port": 18084, "strip_prefix": true}`；默认端口 `18084`（对应桌面容器的 `3000/tcp` HTTP 端口），容器若未设置 `SUBFOLDER` 保持默认 `strip_prefix: true` 即可。重启 Hub 时桌面容器独立保持运行。
+
 #### 工位个人浏览器
 
 - 已认领工位的账号在「工位电脑 → 浏览器」按需启动个人 Chrome。`POST /api/chat-lobby/desk-browser/start` 校验所属工位并返回当前账号的嵌入地址。`GET` / `HEAD /desk-browser/session/{profile}/{path}` 提供客户端资源，WebSocket `/desk-browser/session/{profile}/api/websockets` 按登录会话匹配账号后转发画面和键鼠。退出、账号切换、密码重置或退还工位后，已有连接最多 5 秒内关闭。

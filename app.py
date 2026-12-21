@@ -47,7 +47,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import desk_browser, grafana_proxy, remote_browser, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
+from server import desk_browser, grafana_proxy, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
@@ -394,6 +394,41 @@ async def browser_socket(websocket: WebSocket):
         await websocket.close(code=4403)
         return
     await remote_browser.stream(websocket)
+
+
+@app.get("/desktop", include_in_schema=False)
+@app.get("/desktop/", include_in_schema=False)
+async def desktop_page():
+    return await _new_frontend_route("desktop")
+
+
+@app.get(remote_desktop.PREFIX_NO_SLASH, include_in_schema=False)
+async def desktop_session_redirect(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "远程桌面仅对管理员开放")
+    return remote_desktop.redirect_to_slash(request)
+
+
+@app.api_route(
+    remote_desktop.PREFIX + "{path:path}",
+    methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    include_in_schema=False,
+)
+async def desktop_resource(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "远程桌面仅对管理员开放")
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        raise HTTPException(403, "请求来源不受信任")
+    return await remote_desktop.resource(request)
+
+
+@app.websocket(remote_desktop.PREFIX + "{path:path}")
+async def desktop_socket(websocket: WebSocket):
+    if (not is_terminal_admin(current_username(websocket.session))
+            or not websocket.headers.get("origin") or not _websocket_origin_allowed(websocket)):
+        await websocket.close(code=4403)
+        return
+    await remote_desktop.stream(websocket)
 
 
 @app.get("/t3code", include_in_schema=False)
