@@ -56,6 +56,7 @@ export const navigation: NavGroup[] = [
       { href: "/llama/downloads", label: "模型下载", icon: "downloads" },
       { href: "/llama/asr", label: "ASR 转写", icon: "asr" },
       { href: "/llama/ocr", label: "OCR识别", icon: "documents" },
+      { href: "/jasna", label: "Jasna 修复", title: "Jasna 视频修复", icon: "video", adminOnly: true },
       { href: "/llama/settings", label: "模型设置", icon: "settings" },
     ],
   },

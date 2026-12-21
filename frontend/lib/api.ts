@@ -17,6 +17,7 @@ export const API_PATHS = {
   server: "/server/api",
   prompts: "/prompt/api",
   promptLobby: "/api/prompt-lobby",
+  jasna: "/api/jasna",
 } as const;
 
 function redirectToLogin(): void {

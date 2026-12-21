@@ -1907,3 +1907,10 @@
   - 后端新增 `server/remote_desktop.py` 并在 `app.py` 挂载 `/desktop` 页面、`GET /desktop/session`（307 重定向至 `/desktop/session/`）、`GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS /desktop/session/{path}` HTTP 代理与 `WebSocket /desktop/session/{path}` 画面/信令透传；默认剥离前缀转发至 `127.0.0.1:18084`（可在 `settings.json` 通过 `remote_desktop.backend_port` / `strip_prefix` 配置），仅对管理员开放并校验来源与同域重定向。
   - 前端新增 `frontend/app/desktop/page.tsx`（嵌入 `/desktop/session/` `iframe`），在 `frontend/components/ui/icon.tsx` 新增 `desktop` 图标并在 `frontend/lib/navigation.ts` 侧栏「设置」分组紧邻「远程浏览器」新增「远程桌面」入口。
   - 新增 `tests/test_remote_desktop.py` 单元测试，完成前端构建、重启 `hannishub.service` 并同步更新 `spec.md`。
+
+
+### v0.3.80 — 2026-12-22
+- 新增「Jasna 修复」侧栏标签页与全参数 CLI 可视化控制台（仅管理员可见）：
+  - 后端新增 `server/jasna_manager.py` 并在 `app.py` 挂载 `/jasna` 页面与 `/api/jasna/info`、`/api/jasna/activate`、`/api/jasna/profiles*`、`/api/jasna/preview-command`、`/api/jasna/tasks*` 接口：完整覆盖 `jasna --help` 的视频修复（LTX 全系列与 BasicVSR++）、二次修复（RTX Super Res / UNet 4x / TVAI）、全画面超分（RTX / SPAN / RealPLKSR / DLSS5）、检测与 VR、编码/补帧/去隔行/LUT/锐化、SD 1.5 图片修复、HLS 串流、硬件及导出后动作参数；支持按账号在 SQLite `user_settings` 保存/切换/删除多个配置文件预设，以及后台任务运行与实时日志查看。
+  - 前端新增 `frontend/app/jasna/page.tsx`、`frontend/components/jasna/jasna-config.ts`、`frontend/components/jasna/jasna-panel.tsx`，在 `frontend/components/ui/icon.tsx` 新增 `video` 图标并在 `frontend/lib/navigation.ts` 侧栏「模型管理」分组新增「Jasna 修复」入口；默认以 LTX 模型为主，支持配置文件切换/保存/另存为/JSON 导入导出、许可证在线激活与实时 CLI 命令预览。
+  - 新增 `tests/test_jasna_manager.py` 单元测试，完成前端构建、重启 `hannishub.service` 并同步更新 `spec.md`。

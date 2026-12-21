@@ -47,7 +47,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import desk_browser, grafana_proxy, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
+from server import desk_browser, grafana_proxy, jasna_manager, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
@@ -429,6 +429,148 @@ async def desktop_socket(websocket: WebSocket):
         await websocket.close(code=4403)
         return
     await remote_desktop.stream(websocket)
+
+
+@app.get("/jasna", include_in_schema=False)
+@app.get("/jasna/", include_in_schema=False)
+async def jasna_page():
+    return await _new_frontend_route("jasna")
+
+
+@app.get("/api/jasna/info")
+async def jasna_info(request: Request, check_activation: bool = True):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return await asyncio.to_thread(jasna_manager.get_info, check_activation)
+
+
+@app.post("/api/jasna/activate")
+async def jasna_activate(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    body = await request.json()
+    code = str((body or {}).get("license_code") or "")
+    online = bool((body or {}).get("online", False))
+    try:
+        return await asyncio.to_thread(jasna_manager.activate_license, code, online)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/jasna/profiles")
+async def jasna_list_profiles(request: Request):
+    username = current_username(request.session)
+    if not is_terminal_admin(username):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return jasna_manager.list_profiles(username or "lihan")
+
+
+@app.post("/api/jasna/profiles")
+async def jasna_save_profile(request: Request):
+    username = current_username(request.session)
+    if not is_terminal_admin(username):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    body = await request.json()
+    name = str((body or {}).get("name") or "")
+    config = (body or {}).get("config")
+    set_active = bool((body or {}).get("set_active", True))
+    if not isinstance(config, dict):
+        raise HTTPException(400, "config 必须是对象")
+    try:
+        return jasna_manager.save_profile(username or "lihan", name, config, set_active=set_active)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put("/api/jasna/profiles/active")
+async def jasna_set_active_profile(request: Request):
+    username = current_username(request.session)
+    if not is_terminal_admin(username):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    body = await request.json()
+    name = str((body or {}).get("name") or "")
+    return jasna_manager.set_active_profile(username or "lihan", name)
+
+
+@app.delete("/api/jasna/profiles/{name}")
+async def jasna_delete_profile(name: str, request: Request):
+    username = current_username(request.session)
+    if not is_terminal_admin(username):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    try:
+        return jasna_manager.delete_profile(username or "lihan", name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/jasna/preview-command")
+async def jasna_preview_command(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    body = await request.json()
+    config = (body or {}).get("config") if isinstance(body, dict) and "config" in body else body
+    if not isinstance(config, dict):
+        raise HTTPException(400, "config 必须是对象")
+    try:
+        return jasna_manager.preview_command(config)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/jasna/tasks")
+async def jasna_list_tasks(request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return {"tasks": jasna_manager.list_tasks()}
+
+
+@app.post("/api/jasna/tasks")
+async def jasna_start_task(request: Request):
+    username = current_username(request.session)
+    if not is_terminal_admin(username):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    body = await request.json()
+    config = (body or {}).get("config") if isinstance(body, dict) and "config" in body else body
+    profile_name = str((body or {}).get("profile_name") or "") if isinstance(body, dict) else ""
+    if not isinstance(config, dict):
+        raise HTTPException(400, "config 必须是对象")
+    try:
+        return jasna_manager.start_task(username or "lihan", config, profile_name=profile_name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/jasna/tasks/{task_id}")
+async def jasna_get_task(task_id: str, request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    try:
+        return jasna_manager.get_task(task_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/jasna/tasks/{task_id}/stop")
+async def jasna_stop_task(task_id: str, request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    try:
+        return jasna_manager.stop_task(task_id)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.delete("/api/jasna/tasks/{task_id}")
+async def jasna_delete_task(task_id: str, request: Request):
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    try:
+        jasna_manager.delete_task(task_id)
+        return {"ok": True}
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/t3code", include_in_schema=False)
