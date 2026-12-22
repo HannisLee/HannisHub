@@ -1,6 +1,6 @@
 import { JasnaDownload } from "./jasna-download";
 import type { RepairProgress } from "./jasna-progress";
-import { JasnaLibrary } from "./jasna-library";
+import { JasnaLibrary, useJasnaLibrary, FileDownloads } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_PATHS } from "../../lib/api";
@@ -170,6 +170,7 @@ export function JasnaQueue({
   history: (id?: string) => void;
   report: (s: string) => void;
 }) {
+  const library = useJasnaLibrary(entries, tasks);
   const picker = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const [server, setServer] = useState(false);
@@ -336,11 +337,16 @@ export function JasnaQueue({
                 </div>
               )}
               {entry.file instanceof File && <UploadStats entry={entry} />}
-              {entry.downloadable && entry.task && (
-                <JasnaDownload
-                  id={entry.task}
-                  filename={tasks.find((t) => t.id === entry.task)?.output || entry.file.name}
-                />
+              {entry.input && library.groups.has(entry.input) ? (
+                <FileDownloads group={library.groups.get(entry.input)} />
+              ) : (
+                entry.downloadable &&
+                entry.task && (
+                  <JasnaDownload
+                    id={entry.task}
+                    filename={tasks.find((t) => t.id === entry.task)?.output || entry.file.name}
+                  />
+                )
               )}
               {entry.status === "completed" && !entry.downloadable && (
                 <small>未检测到可下载的输出文件，请查看日志</small>
@@ -349,7 +355,7 @@ export function JasnaQueue({
           );
         })}
         <JasnaLibrary
-          entries={entries}
+          library={library}
           tasks={tasks}
           progress={progress}
           history={history}

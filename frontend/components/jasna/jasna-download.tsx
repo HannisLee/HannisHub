@@ -1,12 +1,12 @@
 import { API_PATHS } from "../../lib/api";
 import { Icon } from "../ui/icon";
 
-export function JasnaDownload({ id, filename }: { id: string; filename: string }) {
+export function JasnaDownload({ id, filename, url }: { id?: string; filename: string; url?: string }) {
   const image = /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(filename);
   return (
     <a
       className="js-download js-result-download"
-      href={API_PATHS.jasna + "/tasks/" + encodeURIComponent(id) + "/download"}
+      href={id ? API_PATHS.jasna + "/tasks/" + encodeURIComponent(id) + "/download" : url}
       download
       title={filename.split("/").pop()}
     >

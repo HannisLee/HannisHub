@@ -700,9 +700,6 @@
 .js-library .js-meter {
   margin-bottom: 10px;
 }
-.js-library .js-download {
-  margin-left: auto;
-}
 .js-list:has(.js-library .js-item) button.js-drop {
   height: 72px;
   margin-top: 0;
@@ -717,14 +714,33 @@
   font-weight: 600;
   min-height: 36px;
 }
-.js-item .js-result-download {
-  width: 100%;
-  margin-top: 10px;
-}
 .js-client .js-result-download:hover {
   filter: brightness(1.12);
   text-decoration: none;
 }
 .js-library .js-item > .js-line:last-of-type {
   flex-wrap: wrap;
+}
+.js-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.js-downloads .js-download {
+  flex: 1 1 124px;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 6px;
+  min-height: 36px;
+  padding: 6px;
+  font-size: 13px;
+}
+.js-downloads .js-download:not(.js-result-download) {
+  background: var(--fill);
+  color: inherit;
+}
+.js-client select.js-result-select {
+  width: 100%;
+  margin-top: 10px;
 }

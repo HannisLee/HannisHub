@@ -42,19 +42,81 @@ async function readFiles(signal: AbortSignal) {
     .sort((a, b) => b.modified - a.modified);
 }
 
-export function JasnaLibrary({
-  entries,
-  tasks,
-  progress,
-  history,
-  enqueue,
-}: {
-  entries: Entry[];
-  tasks: JasnaTaskSummary[];
-  progress?: RepairProgress;
-  history: (id: string) => void;
-  enqueue: (entry: Entry) => void;
-}) {
+type ResultFile = { path: string; id?: string; url?: string };
+type FileGroup = { file?: SavedFile; results: ResultFile[] };
+
+function groupFiles(files: SavedFile[], tasks: JasnaTaskSummary[], queued: string[]) {
+  const paths = new Set(files.map((f) => f.absolute));
+  const normalizeExt = (path: string) => path.replace(/\.[^./]+$/, (ext) => ext.toLowerCase());
+  const names = new Map(files.map((f) => [normalizeExt(f.absolute), f.absolute]));
+  const groups = new Map<string, FileGroup>();
+  const inputs = new Set([...paths, ...queued]);
+  const completed = tasks.filter((t) => t.downloadable && t.output);
+  const outputs = new Map(completed.map((t) => [t.output, t]));
+  for (const file of files) {
+    const path = file.absolute;
+    const task = outputs.get(path);
+    // 有任务记录时以实际路径为准。历史记录清理后，只在同目录匹配默认后缀。
+    const match = path.match(/^(.+)_out(?:_\d+)?(\.[^./]+)$/i);
+    const source = task?.input ?? (match && names.get(normalizeExt(match[1] + match[2])));
+    const paired = source && inputs.has(source) && source !== path && !outputs.has(source);
+    const key = paired ? source : path;
+    const group: FileGroup = groups.get(key) ?? { results: [] };
+    groups.set(key, group);
+    if (paired || task) group.results.push({ path, id: task?.id, url: file.download_url });
+    else group.file = file;
+  }
+  // 自定义输出目录可能在文件列表之外，仍可通过任务下载。
+  for (const task of completed) {
+    if (!inputs.has(task.input) || paths.has(task.output) || task.input === task.output) continue;
+    if (
+      paths.has(task.input) &&
+      task.input.slice(0, task.input.lastIndexOf("/")) === task.output.slice(0, task.output.lastIndexOf("/"))
+    )
+      continue;
+    const group: FileGroup = groups.get(task.input) ?? { results: [] };
+    group.results.push({ path: task.output, id: task.id });
+    groups.set(task.input, group);
+  }
+  return groups;
+}
+
+export function FileDownloads({ group }: { group?: FileGroup }) {
+  const [selection, setSelection] = useState("");
+  if (!group) return null;
+  const { file, results } = group;
+  const result = results.find((r) => r.path === selection) ?? results[0];
+  const image = file && /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(file.name);
+  return (
+    <>
+      {results.length > 1 && (
+        <select
+          className="js-result-select"
+          aria-label="修复版本"
+          value={result.path}
+          onChange={(e) => setSelection(e.target.value)}
+        >
+          {results.map((r) => (
+            <option key={r.path} value={r.path}>
+              {r.path.split("/").pop()}
+            </option>
+          ))}
+        </select>
+      )}
+      <div className="js-downloads">
+        {file?.download_url && (
+          <a className="js-download" download href={file.download_url}>
+            <Icon name="download" />
+            {image ? "下载原始图片" : "下载原始视频"}
+          </a>
+        )}
+        {result && <JasnaDownload id={result.id} url={result.url} filename={result.path} />}
+      </div>
+    </>
+  );
+}
+
+export function useJasnaLibrary(entries: Entry[], tasks: JasnaTaskSummary[]) {
   const [files, setFiles] = useState<SavedFile[]>([]);
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
@@ -85,7 +147,26 @@ export function JasnaLibrary({
       window.clearInterval(timer);
     };
   }, [revision, uploads, latest]);
-  const saved = files.filter((f) => !entries.some((e) => e.input === f.absolute));
+  const queued = entries.flatMap((e) => (e.input ? [e.input] : []));
+  const groups = groupFiles(files, tasks, queued);
+  const saved = [...groups].filter(([path]) => !queued.includes(path));
+  return { groups, saved, error, refresh, files };
+}
+
+export function JasnaLibrary({
+  library,
+  tasks,
+  progress,
+  history,
+  enqueue,
+}: {
+  library: ReturnType<typeof useJasnaLibrary>;
+  tasks: JasnaTaskSummary[];
+  progress?: RepairProgress;
+  history: (id: string) => void;
+  enqueue: (entry: Entry) => void;
+}) {
+  const { saved, error, refresh, files } = library;
   return (
     <section className="js-library">
       <div className="js-line">
@@ -93,13 +174,13 @@ export function JasnaLibrary({
         <button onClick={() => refresh((n) => n + 1)}>刷新</button>
       </div>
       {error && <small role="alert">{error}</small>}
-      {saved.map((f) => {
+      {saved.map(([path, group]) => {
+        const f = group.file ?? files.find((file) => file.absolute === path);
+        if (!f) return null;
         const task = tasks.find((t) => t.input === f.absolute);
         const active = task?.status === "running";
         const repair = progress?.taskId === task?.id ? progress : undefined;
-        const result = tasks.find((t) => t.output === f.absolute && t.downloadable);
-        // 文件也可作为下一次修复的输入，成片卡片始终下载自身对应的版本。
-        const download = result ?? (task?.downloadable ? task : undefined);
+        const result = group.results.length > 0;
         const image = /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(f.name);
         return (
           <div
@@ -109,7 +190,7 @@ export function JasnaLibrary({
           >
             <strong title={f.absolute}>{f.name}</strong>
             <div className="js-line js-file-meta">
-              <span>{active ? repair?.label || "修复中" : result ? "修复结果" : "已保存"}</span>
+              <span>{active ? repair?.label || "修复中" : result ? "修复完成" : "已保存"}</span>
               <small>
                 {formatBytes(f.size)} ·{" "}
                 {new Date(f.modified * 1000).toLocaleString("zh-CN", {
@@ -148,14 +229,8 @@ export function JasnaLibrary({
                   加入队列
                 </button>
               )}
-              {!result && (
-                <a className="js-download" download href={f.download_url}>
-                  <Icon name="download" />
-                  下载原文件
-                </a>
-              )}
             </div>
-            {download && <JasnaDownload id={download.id} filename={download.output || f.name} />}
+            <FileDownloads group={group} />
           </div>
         );
       })}
