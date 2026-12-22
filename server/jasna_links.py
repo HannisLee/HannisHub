@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -58,8 +59,8 @@ def _digest(ticket: str) -> str:
     return hashlib.sha256(ticket.encode()).hexdigest()
 
 
-def _filename(path: Path) -> str:
-    # 地址使用 ASCII 扩展名便于识别，真实文件名由 Content-Disposition 返回。
+def _legacy_filename(path: Path) -> str:
+    # 兼容旧版已签发的直链，允许下载器继续用原地址分段请求。
     ext = path.suffix if re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", path.suffix) else ".bin"
     return "jasna" + ext.lower()
 
@@ -84,7 +85,8 @@ def issue_link(target: LinkTarget, request: Request):
             "INSERT INTO jasna_links(digest,owner,task_id,path,signature,expires) VALUES(?,?,?,?,?,?)",
             (_digest(ticket), owner, target.task_id, str(path), json.dumps(signature), now + TTL),
         )
-    return JSONResponse({"path": DIRECT + ticket + "/" + _filename(path), "expires_at": now + TTL},
+    # 有些下载器只读取地址末段，保留实际文件名并对单个路径段编码。
+    return JSONResponse({"path": DIRECT + ticket + "/" + quote(path.name, safe=""), "expires_at": now + TTL},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -126,7 +128,7 @@ def direct_download(ticket: str, filename: str):
         raise missing
     path = (jasna_manager.download_path(row["task_id"], row["owner"])
             if row["task_id"] else _library_file(row["path"]))
-    if not path or str(path) != row["path"] or filename != _filename(path):
+    if not path or str(path) != row["path"] or filename not in (path.name, _legacy_filename(path)):
         raise missing
     try:
         return _PinnedFile(path, tuple(json.loads(row["signature"])))

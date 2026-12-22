@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote, unquote
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -62,7 +63,7 @@ class JasnaLinksTest(unittest.TestCase):
         response = self.issue(path=str(self.source))
         self.assertEqual(response.status_code, 200)
         url = response.json()["path"]
-        self.assertTrue(url.endswith(".mp4"))
+        self.assertEqual(url.rsplit("/", 1)[1], quote(self.source.name, safe=""))
         self.assertNotIn("测试", url)
         head = self.client.head(url)
         self.assertEqual(head.status_code, 200)
@@ -74,7 +75,7 @@ class JasnaLinksTest(unittest.TestCase):
             self.assertEqual(r.status_code, 206)
             self.assertEqual(r.content, content)
         self.assertEqual(self.client.get(url, headers={"Range": "bytes=12-"}).status_code, 416)
-        self.assertEqual(self.client.get(url.replace(".mp4", ".avi")).status_code, 404)
+        self.assertEqual(self.client.get(url.replace(".MP4", ".avi")).status_code, 404)
         self.assertEqual(self.client.get(url.replace(url.split("/")[-2], "A" * 43)).status_code, 404)
         with patch.object(jasna_links.time, "time", return_value=response.json()["expires_at"]):
             self.assertEqual(self.client.get(url).status_code, 404)
@@ -82,14 +83,32 @@ class JasnaLinksTest(unittest.TestCase):
         self.source.write_bytes(b"replacement")
         self.assertEqual(self.client.get(url).status_code, 404)
 
+    def test_original_name_and_legacy_resume(self):
+        source = self.source.rename(self.source.with_name("日文 あ #1 + 100% & ?%.MP4"))
+        url = self.issue(path=str(source)).json()["path"]
+        prefix, name = url.rsplit("/", 1)
+        self.assertEqual(unquote(name), source.name)
+        self.assertNotIn("?", name)
+        self.assertNotIn("#", name)
+        head = self.client.head(url)
+        self.assertEqual(head.status_code, 200)
+        self.assertIn(name, head.headers["content-disposition"])
+        legacy = prefix + "/jasna.mp4"
+        self.assertEqual(self.client.head(legacy).headers["etag"], head.headers["etag"])
+        resumed = self.client.get(legacy, headers={"Range": "bytes=5-", "If-Range": head.headers["etag"]})
+        self.assertEqual(resumed.status_code, 206)
+        self.assertEqual(resumed.content, b"56789")
+        self.assertEqual(self.client.get(prefix + "/another.mp4").status_code, 404)
+
     def test_output_and_access_log(self):
-        result = self.library.parent / "outside.mp4"
+        result = self.library.parent / "测试 #1_out_2.mp4"
         result.write_bytes(b"output")
         with database.connect() as conn:
             conn.execute("INSERT INTO jasna_results(owner,id,created,summary,path,signature) VALUES(?,?,?,?,?,?)",
                          ("lihan", "done", 0, "{}", str(result), json.dumps(jasna_manager._output_signature(result))))
         self.assertEqual(self.issue(path=str(result)).status_code, 404)
         url = self.issue(task_id="done").json()["path"]
+        self.assertEqual(unquote(url.rsplit("/", 1)[1]), result.name)
         self.assertEqual(self.client.get(url).content, b"output")
         record = logging.LogRecord("uvicorn.access", logging.INFO, "", 1, "%s %s %s", ("ip", "GET", url), None)
         logging.getLogger("uvicorn.access").filter(record)

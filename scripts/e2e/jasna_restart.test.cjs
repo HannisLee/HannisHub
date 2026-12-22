@@ -97,7 +97,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await queue
       .locator('input[type="file"]')
       .first()
-      .setInputFiles({ name: "测试 #1.MP4", mimeType: "video/mp4", buffer: Buffer.from("ORIGINAL") });
+      .setInputFiles({ name: "测试 #1 + 100%25.MP4", mimeType: "video/mp4", buffer: Buffer.from("ORIGINAL") });
     await queue.getByText("等待修复", { exact: true }).waitFor();
     await page.getByTitle("开始处理").click();
     await queue.getByText("35%", { exact: true }).waitFor();
@@ -142,6 +142,19 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     }
     const original = await copy("复制原片直链");
     const result = await copy("复制修复直链");
+    // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
+    for (const [url, filename] of [[original, "测试 #1 + 100%25.MP4"], [result, "测试 #1 + 100%25_out.MP4"]]) {
+      assert.equal(decodeURIComponent(new URL(url).pathname.split("/").pop()), filename);
+      const download = page.waitForEvent("download");
+      await page.evaluate((href) => {
+        const anchor = document.createElement("a");
+        anchor.href = href;
+        anchor.click();
+      }, url);
+      const file = await download;
+      assert.equal(file.suggestedFilename(), filename);
+      assert.equal(await file.failure(), null);
+    }
     assert.equal(await (await fetch(original)).text(), "ORIGINAL");
     const head = await fetch(result, { method: "HEAD" });
     assert.equal(head.status, 200);
