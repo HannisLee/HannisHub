@@ -1,3 +1,5 @@
+import type { RepairProgress } from "./jasna-progress";
+import { JasnaLibrary } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_PATHS } from "../../lib/api";
@@ -7,7 +9,7 @@ import { Icon } from "../ui/icon";
 import type { JasnaConfig, JasnaTaskSummary } from "./jasna-config";
 
 export interface Entry {
-  file: File;
+  file: Pick<File, "name" | "size" | "lastModified" | "webkitRelativePath" | "type">;
   input?: string;
   status?: JasnaTaskSummary["status"] | "uploading";
   task?: string;
@@ -15,7 +17,7 @@ export interface Entry {
   elapsed?: number;
   speed?: number;
   downloadable?: boolean;
-  repairPercent?: number;
+  repair?: RepairProgress;
 }
 
 const statuses = {
@@ -65,7 +67,7 @@ export function useJasnaUploads(report: (message: string) => void) {
     renderEntries(current.current);
   }, []);
   const patchEntry = useCallback(
-    (file: File, changes: Partial<Entry>) => {
+    (file: Entry["file"], changes: Partial<Entry>) => {
       setEntries((list) => list.map((entry) => (entry.file === file ? { ...entry, ...changes } : entry)));
     },
     [setEntries],
@@ -75,7 +77,7 @@ export function useJasnaUploads(report: (message: string) => void) {
     entries.find((entry) => !entry.input && !entry.status)?.file;
 
   useEffect(() => {
-    if (!active) return;
+    if (!(active instanceof File)) return;
     const abort = new AbortController();
     const patch = (changes: Partial<Entry>) => {
       if (!abort.signal.aborted) patchEntry(active, changes);
@@ -161,6 +163,8 @@ function UploadStats({ entry }: { entry: Entry }) {
 }
 
 export function JasnaQueue({
+  tasks,
+  progress,
   entries,
   setEntries,
   config,
@@ -169,6 +173,8 @@ export function JasnaQueue({
   history,
   report,
 }: {
+  tasks: JasnaTaskSummary[];
+  progress?: RepairProgress;
   entries: Entry[];
   setEntries: UpdateQueue;
   config: JasnaConfig;
@@ -281,7 +287,7 @@ export function JasnaQueue({
                   ? "上传失败"
                   : "已暂停"
                 : "等待上传";
-          const repair = entry.status === "completed" ? 100 : entry.repairPercent;
+          const repair = entry.status === "completed" ? 100 : entry.repair?.percent;
           return (
             <div className="js-item" key={i} data-stage={entry.status}>
               <div className="js-line js-file-head">
@@ -317,7 +323,7 @@ export function JasnaQueue({
                 </button>
               </div>
               <div className="js-line js-file-meta">
-                <span className="js-stage">{stage}</span>
+                <span className="js-stage">{running && entry.repair?.label ? entry.repair.label : stage}</span>
                 <small>
                   {!uploaded && (loaded ? formatBytes(loaded) : "0 B") + " / "}
                   {formatBytes(entry.file.size)}
@@ -343,13 +349,22 @@ export function JasnaQueue({
                   <output>{running && repair === undefined ? "…" : (repair ?? 0) + "%"}</output>
                 </div>
               )}
-              <UploadStats entry={entry} />
+              {entry.file instanceof File && <UploadStats entry={entry} />}
               {entry.status === "completed" && !entry.downloadable && (
                 <small>未检测到可下载的输出文件，请查看日志</small>
               )}
             </div>
           );
         })}
+        <JasnaLibrary
+          entries={entries}
+          tasks={tasks}
+          progress={progress}
+          history={history}
+          enqueue={(item) =>
+            setEntries((list) => (list.some((e) => e.input === item.input) ? list : [...list, item]))
+          }
+        />
       </div>
       <small>队列中有 {entries.length} 个项目</small>
       {entries.length > 0 && <small>添加后自动上传至 ~/jasna/file/，断线后 24 小时内重新添加原文件可续传。</small>}
@@ -359,7 +374,7 @@ export function JasnaQueue({
           ✓ 清除已完成
         </button>
         <button disabled={busy} onClick={() => setEntries(() => [])}>
-          清空
+          清空队列
         </button>
       </div>
       {!entries.length && (

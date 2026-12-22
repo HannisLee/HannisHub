@@ -1,6 +1,7 @@
 "use client";
 
 import "./jasna.css";
+import { repairProgress, type RepairProgress } from "./jasna-progress";
 import { JasnaSettings } from "./jasna-settings";
 import { JasnaQueue, JasnaDownload, type Entry, useJasnaUploads, localOutput } from "./jasna-queue";
 import { Icon } from "../ui/icon";
@@ -87,6 +88,10 @@ export function JasnaPanel() {
 
   // 任务与日志
   const [tasks, setTasks] = useState<JasnaTaskSummary[]>([]);
+  const [tracked, setTracked] = useState<RepairProgress>();
+  const observeTask = useCallback((task: JasnaTaskSummary) => {
+    setTracked((previous) => repairProgress(task, previous));
+  }, []);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<JasnaTaskSummary | null>(null);
   const [drawer, setDrawer] = useState<"history" | "tools" | null>(null);
@@ -159,24 +164,34 @@ export function JasnaPanel() {
   const refreshTasks = useCallback(async () => {
     try {
       const res = await apiFetch<{ tasks: JasnaTaskSummary[] }>(`${API_PATHS.jasna}/tasks`);
-      setTasks(res.tasks);
+      const active = res.tasks.find((t) => t.status === "running");
+      // 新标签页没有上传队列，仍需从任务详情中找到外层进度，不能只看最后一行。
+      const loadDetail = (id: string) => apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + id);
+      const detail = active ? await loadDetail(active.id) : undefined;
+      if (detail) observeTask(detail);
+      else if (res.tasks[0]?.status === "completed") {
+        const finished = res.tasks[0];
+        setTracked((prev) => (prev?.taskId === finished.id ? repairProgress(finished) : prev));
+      }
+      setTasks(res.tasks.map((t) => (t.id === detail?.id ? detail : t)));
       if (selectedTaskId && drawer === "history") {
-        const detail = await apiFetch<JasnaTaskSummary>(`${API_PATHS.jasna}/tasks/${selectedTaskId}`);
-        setSelectedTask((prev) => (prev?.id === detail.id ? detail : prev));
+        const selected = detail?.id === selectedTaskId ? detail : await loadDetail(selectedTaskId);
+        setSelectedTask((prev) => (prev?.id === selected.id ? selected : prev));
       }
     } catch {
       // 忽略瞬时轮询错误
     }
-  }, [selectedTaskId, drawer]);
+  }, [selectedTaskId, drawer, observeTask]);
 
   useEffect(() => {
+    if (starting) return;
     const hasRunning = tasks.some((t) => t.status === "running");
     const intervalMs = hasRunning ? 1500 : 6000;
     const timer = window.setInterval(() => {
       void refreshTasks();
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [tasks, refreshTasks]);
+  }, [tasks, refreshTasks, starting]);
 
   useEffect(() => {
     if (!selectedTaskId || drawer !== "history") {
@@ -450,7 +465,7 @@ export function JasnaPanel() {
             await new Promise((resolve) => setTimeout(resolve, 250));
             continue;
           }
-          patch({ status: "running", task: undefined, repairPercent: undefined, downloadable: false });
+          patch({ status: "running", task: undefined, repair: undefined, downloadable: false });
           next.input = current.input;
           next.output = localOutput(next.input, config);
           if (waiting.length > 1) {
@@ -464,17 +479,11 @@ export function JasnaPanel() {
         });
         setSelectedTaskId(task.id);
         setSelectedTask(task);
-        let repairPercent: number | undefined;
+        let repair: RepairProgress | undefined;
         for (;;) {
-          const lines = task.logs?.length ? task.logs : [task.last_line];
-          for (let i = lines.length - 1; i >= 0; i--) {
-            const match = lines[i]?.match(/(\d+(?:\.\d+)?)\s*%/);
-            if (match) {
-              repairPercent = Math.min(99, Math.floor(Number(match[1])));
-              break;
-            }
-          }
-          patch({ task: task.id, status: task.status, downloadable: task.downloadable, repairPercent });
+          repair = repairProgress(task, repair);
+          setTracked(repair);
+          patch({ task: task.id, status: task.status, downloadable: task.downloadable, repair });
           const snapshot = task;
           setSelectedTask((prev) => (prev?.id === snapshot.id ? snapshot : prev));
           setTasks((prev) => [snapshot, ...prev.filter((t) => t.id !== snapshot.id)]);
@@ -495,10 +504,10 @@ export function JasnaPanel() {
       controller.current = null;
     }
   }
-  const progress =
-    entries.find((e) => e.status === "running")?.repairPercent ??
-    Number(running?.last_line.match(/(\d+(?:\.\d+)?)%/)?.[1] || 0);
-  const percent = entries.length ? Math.round(((done + progress / 100) / entries.length) * 100) : progress;
+  const activeEntry = entries.find((e) => e.status === "running");
+  const progress = activeEntry?.repair ?? (tracked && tracked.taskId === running?.id ? tracked : undefined);
+  const finished = !running && !entries.length && tracked?.percent === 100 && tracked.taskId === tasks[0]?.id;
+  const percent = running ? progress?.percent : finished || (done && !pending.length) ? 100 : undefined;
   function history(id?: string) {
     if (id) setSelectedTaskId(id);
     setDrawer("history");
@@ -507,6 +516,8 @@ export function JasnaPanel() {
   return (
     <div className="js-client">
       <JasnaQueue
+        tasks={tasks}
+        progress={progress}
         entries={entries}
         setEntries={setEntries}
         busy={starting}
@@ -600,27 +611,34 @@ export function JasnaPanel() {
                   ? "正在准备文件…"
                   : !info
                     ? "正在检测 Jasna…"
-                    : pending.length
-                      ? "等待处理"
-                      : done
-                        ? "队列已完成"
-                        : "未在处理文件")}
+                    : finished
+                      ? "修复完成"
+                      : pending.length
+                        ? "等待处理"
+                        : done
+                          ? "队列已完成"
+                          : "未在处理文件")}
           </span>
           <div className="js-line">
-            <progress max="100" value={percent} />
-            {percent}%
+            {running && progress?.label && (
+              <span className="js-phase" title="总进度按四个阶段等分，不代表剩余耗时">
+                {progress.label}
+              </span>
+            )}
+            <progress aria-label="当前文件修复进度" max="100" value={running ? percent : (percent ?? 0)} />
+            {percent !== undefined ? (progress?.stage ? "约 " : "") + percent + "%" : running ? "…" : "—"}
           </div>
         </div>
         <small>
-          FPS　{running?.last_line.match(/([\d.]+)\s*fps/i)?.[1] || "--"}
+          FPS　{progress?.fps ?? "--"}
           <br />
-          ETA　{running?.last_line.match(/ETA[: ]+([\d:]+)/i)?.[1] || "--"}
+          {progress?.stage ? "本阶段剩余" : "ETA"}　{progress?.eta ?? "--"}
         </small>
         {gpu && <small className="js-gpu">{gpu}</small>}
         <small>
           队列
           <br />
-          {done} / {entries.length}
+          {done} / {entries.length || (running ? 1 : 0)}
         </small>
         <button onClick={() => history()}>﹥ 日志</button>
       </footer>

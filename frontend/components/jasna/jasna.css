@@ -664,3 +664,46 @@
 .js-item[data-stage="uploading"] .js-upload-stats div:first-child dd {
   color: var(--accent);
 }
+
+.js-phase {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+  max-width: 49%;
+  color: var(--muted);
+  font-size: 12px;
+}
+.js-progress .js-line progress {
+  flex: 1;
+}
+.js-item .js-stage {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.js-library > .js-line {
+  margin: 6px 0 10px;
+  color: var(--muted);
+}
+.js-library .js-item {
+  min-height: 0;
+}
+.js-library .js-item > strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.js-library .js-file-meta {
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.js-library .js-meter {
+  margin-bottom: 10px;
+}
+.js-library .js-download {
+  margin-left: auto;
+}
+.js-list:has(.js-library .js-item) button.js-drop {
+  height: 72px;
+  margin-top: 0;
+}
