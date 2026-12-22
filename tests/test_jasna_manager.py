@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from core import database
 from server import file_manager, jasna_manager
@@ -136,6 +136,20 @@ class JasnaManagerTest(unittest.TestCase):
             task = jasna_manager.JasnaTask("old", "lihan", "", {"output": str(path)}, [sys.executable, "-c", command])
             jasna_manager._run_task_thread(task, work)
             self.assertFalse(task.snapshot()["downloadable"])
+
+    def test_only_one_repair_until_process_exits(self) -> None:
+        task = jasna_manager.JasnaTask("running", "lihan", "", {}, ["jasna"])
+        with (patch.object(jasna_manager, "binary_path", return_value=Path(sys.executable)),
+              patch.dict(jasna_manager._tasks, {task.id: task}, clear=True),
+              patch.object(jasna_manager.threading, "Thread") as thread):
+            with self.assertRaisesRegex(ValueError, "已有 Jasna"):
+                jasna_manager.start_task("lihan", {"input": "next.mp4"})
+            task.status = "stopped"
+            task.proc = Mock()
+            task.proc.poll.return_value = None
+            with self.assertRaisesRegex(ValueError, "已有 Jasna"):
+                jasna_manager.start_task("lihan", {"input": "next.mp4"})
+            thread.assert_not_called()
 
     def test_build_cli_args_ltx_default(self) -> None:
         args = jasna_manager.build_cli_args(

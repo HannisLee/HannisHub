@@ -946,6 +946,9 @@ def start_task(owner: str, raw_config: dict[str, Any], profile_name: str = "") -
     task_id = uuid.uuid4().hex[:12]
     task = JasnaTask(task_id=task_id, owner=owner, profile_name=profile_name, config=cfg, args=full_args)
     with _tasks_lock:
+        # 多个浏览器页面也共用同一条修复队列，停止信号发出后等子进程退出。
+        if any(t.status == "running" or (t.proc and t.proc.poll() is None) for t in _tasks.values()):
+            raise ValueError("已有 Jasna 修复任务运行中，请等待完成后再开始")
         _tasks[task_id] = task
         _task_order.appendleft(task_id)
         # 清理超出窗口的已完成旧任务
@@ -955,7 +958,11 @@ def start_task(owner: str, raw_config: dict[str, Any], profile_name: str = "") -
                 _tasks.pop(stale_id, None)
 
     thread = threading.Thread(target=_run_task_thread, args=(task, exe.parent), daemon=True, name=f"jasna-{task_id}")
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError:
+        task.status = "failed"
+        raise
     return task.snapshot(include_logs=True)
 
 
@@ -1023,7 +1030,7 @@ def delete_task(task_id: str, owner: str) -> None:
         task = _tasks.get(task_id)
         if task and task.owner != owner:
             raise KeyError("任务不存在")
-        if task and task.status == "running":
+        if task and (task.status == "running" or (task.proc and task.proc.poll() is None)):
             raise ValueError("运行中的任务请先停止再删除")
         with database.connect() as conn:
             removed = conn.execute("DELETE FROM jasna_results WHERE owner=? AND id=?", (owner, task_id))

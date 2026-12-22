@@ -2,7 +2,7 @@
 
 import "./jasna.css";
 import { JasnaSettings } from "./jasna-settings";
-import { JasnaQueue, JasnaDownload, type Entry, upload, localOutput } from "./jasna-queue";
+import { JasnaQueue, JasnaDownload, type Entry, useJasnaUploads, localOutput } from "./jasna-queue";
 import { Icon } from "../ui/icon";
 import type { GpuResponse } from "../../lib/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -377,18 +377,21 @@ export function JasnaPanel() {
     return Array.from(base);
   }, [info]);
 
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const { entries, setEntries, current: queue, patchEntry } = useJasnaUploads(setError);
 
   const controller = useRef<AbortController | null>(null);
   const [gpu, setGpu] = useState("");
   const running = tasks.find((t) => t.status === "running");
   const pending = entries.filter((e) => e.status !== "completed");
   const done = entries.length - pending.length;
+  const uploading = entries.find((e) => e.status === "uploading");
+  const eligible = (entry: Entry) =>
+    entry.status !== "completed" && (!!entry.input || !entry.status || entry.status === "uploading");
   const canStart =
     !!info?.exists &&
     !starting &&
     !running &&
-    !!(entries.length ? pending.length : config.input.trim()) &&
+    !!(entries.length ? pending.some(eligible) : config.input.trim()) &&
     !previewError;
   useEffect(
     () => () => {
@@ -416,55 +419,74 @@ export function JasnaPanel() {
   }, []);
   async function start(imagesOnly = false) {
     if (!canStart) return;
-    const batch = entries.length ? pending : [undefined];
-    if (imagesOnly && batch.some((e) => !/\.(png|webp|jpe?g|bmp|tiff?)$/i.test(e?.file.name || config.input))) {
+    const isImage = (name: string) => /\.(png|webp|jpe?g|bmp|tiff?)$/i.test(name);
+    if (imagesOnly && (entries.length ? pending.some((e) => !isImage(e.file.name)) : !isImage(config.input))) {
       setError("请仅添加图片，混合队列请使用底部开始按钮");
       return;
     }
     if (config.post_export_action === "shutdown" && !confirm("队列完成后将关闭服务器，确定继续？")) return;
+    // 指定结束动作时，最后一个任务提交后就不能再改变本批次范围。
+    const fixedBatch = config.post_export_action !== "none" ? new Set(pending.map((e) => e.file)) : null;
     const abort = new AbortController();
     controller.current = abort;
     setStarting(true);
     setError("");
     let current: Entry | undefined;
-    function patch(values: Partial<Entry>) {
-      const file = current?.file;
-      if (file) setEntries((prev) => prev.map((e) => (e.file === file ? { ...e, ...values } : e)));
-    }
+    const patch = (changes: Partial<Entry>) => {
+      if (current) patchEntry(current.file, changes);
+    };
     try {
-      for (const [i, entry] of batch.entries()) {
-        current = entry;
+      do {
         abort.signal.throwIfAborted();
         const next = { ...config };
-        if (entry) {
-          if (!entry.input) patch({ status: "uploading", task: undefined, loaded: 0, downloadable: false });
-          next.input = entry.input || (await upload(entry.file, abort.signal, (loaded) => patch({ loaded })));
-          patch({ input: next.input });
+        if (entries.length) {
+          // 每轮读取最新列表，修复上一项时允许后续文件上传和入队。
+          const waiting = queue.current.filter(
+            (e) => eligible(e) && (!imagesOnly || isImage(e.file.name)) && (!fixedBatch || fixedBatch.has(e.file)),
+          );
+          if (!waiting.length) break;
+          current = waiting.find((e) => e.input);
+          if (!current?.input) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            continue;
+          }
+          patch({ status: "running", task: undefined, repairPercent: undefined, downloadable: false });
+          next.input = current.input;
           next.output = localOutput(next.input, config);
+          if (waiting.length > 1) {
+            next.post_export_action = "none";
+            next.post_export_command = "";
+          }
         }
-        if (i < batch.length - 1) {
-          next.post_export_action = "none";
-          next.post_export_command = "";
-        }
-        abort.signal.throwIfAborted();
         let task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks", {
           method: "POST",
           body: jsonBody({ config: next, profile_name: activeProfile }),
         });
-        patch({ task: task.id, status: task.status });
         setSelectedTaskId(task.id);
         setSelectedTask(task);
-        setTasks((prev) => [task, ...prev.filter((t) => t.id !== task.id)]);
-        while (task.status === "running") {
+        let repairPercent: number | undefined;
+        for (;;) {
+          const lines = task.logs?.length ? task.logs : [task.last_line];
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const match = lines[i]?.match(/(\d+(?:\.\d+)?)\s*%/);
+            if (match) {
+              repairPercent = Math.min(99, Math.floor(Number(match[1])));
+              break;
+            }
+          }
+          patch({ task: task.id, status: task.status, downloadable: task.downloadable, repairPercent });
+          const snapshot = task;
+          setSelectedTask((prev) => (prev?.id === snapshot.id ? snapshot : prev));
+          setTasks((prev) => [snapshot, ...prev.filter((t) => t.id !== snapshot.id)]);
+          if (task.status !== "running") break;
           await new Promise((resolve) => setTimeout(resolve, 1500));
           abort.signal.throwIfAborted();
           task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + task.id);
         }
-        patch({ status: task.status, downloadable: task.downloadable });
-        setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
         if (task.status === "failed") throw new Error("处理失败，请查看日志");
         if (task.status === "stopped") break;
-      }
+        current = undefined;
+      } while (entries.length);
     } catch (err) {
       patch({ status: abort.signal.aborted ? "stopped" : "failed" });
       if (!abort.signal.aborted) setError(errorMessage(err));
@@ -473,10 +495,10 @@ export function JasnaPanel() {
       controller.current = null;
     }
   }
-  const progress = running?.last_line.match(/(\d+(?:\.\d+)?)%/)?.[1];
-  const percent = entries.length
-    ? Math.round(((done + Number(progress || 0) / 100) / entries.length) * 100)
-    : Number(progress || 0);
+  const progress =
+    entries.find((e) => e.status === "running")?.repairPercent ??
+    Number(running?.last_line.match(/(\d+(?:\.\d+)?)%/)?.[1] || 0);
+  const percent = entries.length ? Math.round(((done + progress / 100) / entries.length) * 100) : progress;
   function history(id?: string) {
     if (id) setSelectedTaskId(id);
     setDrawer("history");
@@ -565,27 +587,24 @@ export function JasnaPanel() {
         ) : starting ? (
           <button onClick={() => controller.current?.abort()}>暂停</button>
         ) : (
-          <button
-            title={pending.some((e) => !e.input && e.loaded !== undefined) ? "继续上传" : "开始处理"}
-            className="js-primary"
-            disabled={!canStart}
-            onClick={() => void start()}
-          >
+          <button title="开始处理" className="js-primary" disabled={!canStart} onClick={() => void start()}>
             ▶
           </button>
         )}
         <div className="js-progress">
           <span>
             {running?.input ||
-              (starting
-                ? "正在准备文件…"
-                : !info
-                  ? "正在检测 Jasna…"
-                  : pending.length
-                    ? "等待处理"
-                    : done
-                      ? "队列已完成"
-                      : "未在处理文件")}
+              (uploading
+                ? "正在上传 " + uploading.file.name
+                : starting
+                  ? "正在准备文件…"
+                  : !info
+                    ? "正在检测 Jasna…"
+                    : pending.length
+                      ? "等待处理"
+                      : done
+                        ? "队列已完成"
+                        : "未在处理文件")}
           </span>
           <div className="js-line">
             <progress max="100" value={percent} />

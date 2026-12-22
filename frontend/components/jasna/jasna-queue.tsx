@@ -1,8 +1,8 @@
 import { JasnaPath } from "./jasna-path";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { API_PATHS } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
-import { formatBytes } from "../../lib/format";
+import { errorMessage, formatBytes } from "../../lib/format";
 import { Icon } from "../ui/icon";
 import type { JasnaConfig, JasnaTaskSummary } from "./jasna-config";
 
@@ -13,11 +13,12 @@ export interface Entry {
   task?: string;
   loaded?: number;
   downloadable?: boolean;
+  repairPercent?: number;
 }
 
 const statuses = {
   uploading: "上传中",
-  running: "处理中",
+  running: "修复中",
   completed: "已完成",
   stopped: "已停止",
   failed: "失败",
@@ -37,7 +38,7 @@ export function JasnaDownload({ id }: { id: string }) {
   );
 }
 
-export async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number) => void) {
+async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number) => void) {
   const result = await uploadFileInChunks({
     rootIndex: 0,
     directory: "",
@@ -49,6 +50,52 @@ export async function upload(file: File, signal: AbortSignal, onProgress: (loade
     onProgress,
   });
   return result.path;
+}
+
+type UpdateQueue = (change: (previous: Entry[]) => Entry[]) => void;
+
+// 上传独立于修复。按文件顺序传输，每个文件仍由分片客户端并发写入。
+export function useJasnaUploads(report: (message: string) => void) {
+  const [entries, renderEntries] = useState<Entry[]>([]);
+  const current = useRef<Entry[]>([]);
+  const setEntries: UpdateQueue = useCallback((change) => {
+    current.current = change(current.current);
+    renderEntries(current.current);
+  }, []);
+  const patchEntry = useCallback(
+    (file: File, changes: Partial<Entry>) => {
+      setEntries((list) => list.map((entry) => (entry.file === file ? { ...entry, ...changes } : entry)));
+    },
+    [setEntries],
+  );
+  const active =
+    entries.find((entry) => entry.status === "uploading")?.file ??
+    entries.find((entry) => !entry.input && !entry.status)?.file;
+
+  useEffect(() => {
+    if (!active) return;
+    const abort = new AbortController();
+    const patch = (changes: Partial<Entry>) => {
+      if (!abort.signal.aborted) patchEntry(active, changes);
+    };
+    const timer = window.setTimeout(async () => {
+      patch({ status: "uploading", loaded: 0 });
+      try {
+        const input = await upload(active, abort.signal, (loaded) => patch({ loaded }));
+        patch({ input, loaded: active.size, status: undefined });
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        patch({ status: "failed" });
+        report(active.name + " 上传失败，" + errorMessage(error));
+      }
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [active, patchEntry, report]);
+
+  return { entries, setEntries, patchEntry, current };
 }
 
 export function localOutput(input: string, config: JasnaConfig) {
@@ -74,7 +121,7 @@ export function JasnaQueue({
   report,
 }: {
   entries: Entry[];
-  setEntries: (entries: Entry[]) => void;
+  setEntries: UpdateQueue;
   config: JasnaConfig;
   change: (key: "input" | "output" | "output_pattern", value: string) => void;
   busy: boolean;
@@ -88,8 +135,7 @@ export function JasnaQueue({
     folder.current?.setAttribute("webkitdirectory", "");
   }, []);
   function add(files: FileList) {
-    if (busy) return;
-    const next = [...entries];
+    const added: Entry[] = [];
     let oversized = 0;
     for (const file of files) {
       if (
@@ -102,7 +148,7 @@ export function JasnaQueue({
         continue;
       }
       if (
-        !next.some(
+        ![...entries, ...added].some(
           (e) =>
             e.file.name === file.name &&
             e.file.size === file.size &&
@@ -110,16 +156,12 @@ export function JasnaQueue({
             e.file.webkitRelativePath === file.webkitRelativePath,
         )
       )
-        next.push({ file });
+        added.push({ file });
     }
     report(
-      oversized
-        ? `已跳过 ${oversized} 个超过 20 GB 的文件`
-        : next.length === entries.length
-          ? "没有可添加的新视频或图片"
-          : "",
+      oversized ? `已跳过 ${oversized} 个超过 20 GB 的文件` : !added.length ? "没有可添加的新视频或图片" : "",
     );
-    setEntries(next);
+    if (added.length) setEntries((previous) => [...previous, ...added]);
   }
   return (
     <aside
@@ -131,11 +173,11 @@ export function JasnaQueue({
       }}
     >
       <div className="js-line">
-        <button disabled={busy} className="js-primary" onClick={() => picker.current?.click()}>
+        <button className="js-primary" onClick={() => picker.current?.click()}>
           <Icon name="folder" />
           添加文件
         </button>
-        <button disabled={busy} title="添加本地文件夹" onClick={() => folder.current?.click()}>
+        <button title="添加本地文件夹" onClick={() => folder.current?.click()}>
           <Icon name="folder" />
         </button>
         <input
@@ -162,19 +204,37 @@ export function JasnaQueue({
       </div>
       <div className="js-list">
         {!entries.length && (
-          <button className="js-drop" disabled={busy} onClick={() => picker.current?.click()}>
+          <button className="js-drop" onClick={() => picker.current?.click()}>
             拖放文件到这里
             <br />
-            或使用上方按钮
+            添加后自动上传
             <br />
             单文件最大 20 GB
           </button>
         )}
         {entries.map((entry, i) => {
           const loaded = entry.loaded ?? 0;
-          const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
+          const uploaded = !!entry.input;
+          const percent = uploaded ? 100 : Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
+          const uploading = entry.status === "uploading";
+          const retry = !uploaded && (entry.status === "stopped" || entry.status === "failed");
+          const running = entry.status === "running";
+          const stage = uploaded
+            ? entry.status
+              ? statuses[entry.status]
+              : "等待修复"
+            : uploading
+              ? loaded >= entry.file.size
+                ? "合并中"
+                : "上传中"
+              : retry
+                ? entry.status === "failed"
+                  ? "上传失败"
+                  : "已暂停"
+                : "等待上传";
+          const repair = entry.status === "completed" ? 100 : entry.repairPercent;
           return (
-            <div className="js-item" key={i}>
+            <div className="js-item" key={i} data-stage={entry.status}>
               <div className="js-line">
                 <button
                   className="js-name"
@@ -183,33 +243,55 @@ export function JasnaQueue({
                 >
                   {entry.file.name}
                 </button>
-                <small>
-                  {entry.status === "uploading"
-                    ? loaded >= entry.file.size
-                      ? "合并中"
-                      : "上传中 " + percent + "%"
-                    : entry.status === "stopped" && !entry.input
-                      ? "已暂停"
-                      : entry.status
-                        ? statuses[entry.status]
-                        : "等待"}
-                </small>
                 {entry.downloadable && entry.task && <JasnaDownload id={entry.task} />}
+                {!uploaded && (
+                  <button
+                    className="js-transfer"
+                    onClick={() =>
+                      setEntries((list) =>
+                        list.map((e) =>
+                          e.file === entry.file ? { ...e, status: retry ? undefined : "stopped" } : e,
+                        ),
+                      )
+                    }
+                  >
+                    {retry ? (entry.status === "failed" ? "重试" : "继续") : "暂停"}
+                  </button>
+                )}
                 <button
-                  disabled={busy}
+                  disabled={running}
                   title="移除"
-                  onClick={() => setEntries(entries.filter((e) => e !== entry))}
+                  onClick={() => setEntries((list) => list.filter((e) => e.file !== entry.file))}
                 >
                   ×
                 </button>
               </div>
-              {(entry.status === "uploading" || (!entry.input && entry.loaded !== undefined)) && (
-                <>
-                  <progress aria-label={entry.file.name + " 上传进度"} max={entry.file.size || 1} value={loaded} />
-                  <small>
-                    {loaded ? formatBytes(loaded) : "0 B"} / {formatBytes(entry.file.size)}
-                  </small>
-                </>
+              <div className="js-line js-file-meta">
+                <span>{stage}</span>
+                <small>
+                  {!uploaded && (loaded ? formatBytes(loaded) : "0 B") + " / "}
+                  {formatBytes(entry.file.size)}
+                </small>
+              </div>
+              <div className="js-line js-meter">
+                <span>上传</span>
+                <progress
+                  aria-label={entry.file.name + " 上传进度"}
+                  max={entry.file.size || 1}
+                  value={uploaded ? entry.file.size || 1 : loaded}
+                />
+                <output>{percent}%</output>
+              </div>
+              {uploaded && (
+                <div className="js-line js-meter js-repair">
+                  <span>修复</span>
+                  <progress
+                    aria-label={entry.file.name + " 修复进度"}
+                    max={100}
+                    value={running ? repair : (repair ?? 0)}
+                  />
+                  <output>{running && repair === undefined ? "…" : (repair ?? 0) + "%"}</output>
+                </div>
               )}
               {entry.status === "completed" && !entry.downloadable && (
                 <small>未检测到可下载的输出文件，请查看日志</small>
@@ -219,15 +301,13 @@ export function JasnaQueue({
         })}
       </div>
       <small>队列中有 {entries.length} 个项目</small>
-      {entries.length > 0 && (
-        <small>上传至 ~/jasna/file/。暂停或断线后，24 小时内重新选择原文件并开始，即可续传。</small>
-      )}
+      {entries.length > 0 && <small>添加后自动上传至 ~/jasna/file/，断线后 24 小时内重新添加原文件可续传。</small>}
       <div className="js-line js-actions">
         <button onClick={() => history()}>历史</button>
-        <button disabled={busy} onClick={() => setEntries(entries.filter((e) => e.status !== "completed"))}>
+        <button onClick={() => setEntries((list) => list.filter((e) => e.status !== "completed"))}>
           ✓ 清除已完成
         </button>
-        <button disabled={busy} onClick={() => setEntries([])}>
+        <button disabled={busy} onClick={() => setEntries(() => [])}>
           清空
         </button>
       </div>
