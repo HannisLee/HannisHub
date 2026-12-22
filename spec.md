@@ -1220,7 +1220,7 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 
 - 侧栏入口：在左侧导航栏「模型管理」分组下提供「Jasna 修复」（`/jasna`，仅管理员可见），前端组件位于 `frontend/app/jasna/page.tsx` 与 `frontend/components/jasna/`。
 - 网页客户端采用左侧文件队列、右侧预设与五个参数页、底部任务状态栏布局。简洁、高级、专家模式仅改变参数可见性。右上角「⋯」提供 JSON 导入导出、命令预览与许可证管理。
-- 本地文件可多选、拖放或通过文件夹按钮批量添加。开始后由当前页面逐项上传并提交任务，请保持页面打开。单文件上限 4 GB，复用文件管理的首个根目录，在其下的 `Jasna/<随机编号>/` 内保存原文件。默认输出到同一服务器目录，可在历史中查看实际命令和输出路径，清理队列不删除文件。队列为空时仍可直接指定服务器输入路径。
+- 本地文件可多选、拖放或通过文件夹按钮批量添加。开始后由当前页面逐项上传并提交任务，请保持页面打开。单文件上限 20 GB（20 × 1024³ 字节），每片 8 MB，最多并发 4 片，每片最多尝试 3 次。队列显示上传进度与字节数，取消时清理分片。复用文件管理的首个根目录，在其下的 `Jasna/<随机编号>/` 内保存原文件。默认输出到同一服务器目录，可在历史中查看实际命令和输出路径，清理队列不删除文件。队列为空时仍可直接指定服务器输入路径。
 - 后端模块：`server/jasna_manager.py`，默认调用 `~/jasna/jasna-linux-nvidia-0.13.2/jasna`（可在 `settings.json` 通过 `jasna.binary_path` 覆盖，自动 `expanduser()`），所有参数经严格枚举/范围校验并通过 `subprocess` 参数列表传递，不经 shell 拼接。
 - 配置文件（预设）：按登录账号持久化在 SQLite `user_settings`（key 为 `jasna_profiles`），内置「LTX 默认」「LTX 4-Step 高质量」「BasicVSR++ 快速」预设，支持新建/覆盖保存、另存为、删除、切换生效及 JSON 文件导入/导出。
 - API 端点（全部仅限管理员访问）：
@@ -1228,4 +1228,6 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/jasna/activate`：调用 `--license-code`（可选 `--online`）激活许可证。
   - `GET /api/jasna/profiles`、`POST /api/jasna/profiles`、`PUT /api/jasna/profiles/active`、`DELETE /api/jasna/profiles/{name}`：配置文件预设的读取、保存、切换与删除。
   - `POST /api/jasna/preview-command`：根据当前表单参数生成等效 CLI 命令预览。
+  - `POST /api/jasna/uploads`：管理员提交 `file_path`（单个文件名）、`size` 和 `chunk_size`，由后端生成独立路径，返回文件管理分片会话。写入、合并、取消复用 `/api/file-manager/uploads/{upload_id}` 系列接口，普通文件管理上传上限不变。
+  - `GET /api/jasna/tasks/{task_id}/download`：队列和历史对 `downloadable` 为真的任务显示下载入口。仅创建任务的管理员可下载成功任务在明确输出路径生成或更新的单个普通文件，支持 HTTP Range。文件缺失、已被替换或任务记录已清理时返回 404。任务记录仅保留在当前 Hub 进程中。
   - `GET /api/jasna/tasks`、`POST /api/jasna/tasks`、`GET /api/jasna/tasks/{task_id}`、`POST /api/jasna/tasks/{task_id}/stop`、`DELETE /api/jasna/tasks/{task_id}`：启动后台 Jasna 任务、轮询状态与实时日志、终止及清理任务。

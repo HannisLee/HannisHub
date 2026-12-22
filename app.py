@@ -517,6 +517,22 @@ async def jasna_preview_command(request: Request):
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.post("/api/jasna/uploads")
+async def jasna_upload_init(request: Request, payload: dict[str, Any] = Body(...)):
+    """仅为 Jasna 本地文件开放 20 GB 分片会话，后续沿用文件管理接口。"""
+    if not is_terminal_admin(current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    name = payload.get("file_path")
+    if not isinstance(name, str) or not name.strip() or name in (".", "..") or any(c in name for c in "/\\\x00"):
+        raise HTTPException(422, "无效的 Jasna 文件名")
+    params = {
+        "file_path": f"Jasna/{secrets.token_hex(16)}/{name}",
+        "size": payload.get("size"),
+        "chunk_size": payload.get("chunk_size"),
+    }
+    return await run_in_threadpool(init_chunked_upload, 0, "", params, request, max_bytes=20 * 1024**3)
+
+
 @app.get("/api/jasna/tasks")
 async def jasna_list_tasks(request: Request):
     if not is_terminal_admin(current_username(request.session)):
@@ -548,6 +564,19 @@ async def jasna_get_task(task_id: str, request: Request):
         return jasna_manager.get_task(task_id)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/jasna/tasks/{task_id}/download")
+async def jasna_download(task_id: str, request: Request):
+    """仅允许任务创建者下载该任务实际生成的文件。"""
+    username = current_username(request.session)
+    if not is_terminal_admin(username):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    path = await run_in_threadpool(jasna_manager.download_path, task_id, username)
+    if not path:
+        raise HTTPException(404, "任务结果不存在、已被替换或尚未完成")
+    return FileResponse(path, filename=path.name, media_type="application/octet-stream",
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/jasna/tasks/{task_id}/stop")

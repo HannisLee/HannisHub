@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import signal
+import stat
 import subprocess
 import threading
 import time
@@ -752,6 +753,19 @@ def delete_profile(owner: str, name: str) -> dict[str, Any]:
 # 后台任务运行与实时日志
 # ---------------------------------------------------------------------------
 
+def _output_signature(path: Path | None) -> tuple[int, int, int, int] | None:
+    """记录普通文件的身份和版本，防止误下载旧文件或后来被替换的结果。"""
+    if path is None:
+        return None
+    try:
+        info = path.lstat()
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 class JasnaTask:
     def __init__(self, task_id: str, owner: str, profile_name: str, config: dict[str, Any], args: list[str]) -> None:
         self.id = task_id
@@ -760,6 +774,8 @@ class JasnaTask:
         self.config = config
         self.args = args
         self.command = shlex.join(args)
+        self.output_path: Path | None = None
+        self.output_signature: tuple[int, int, int, int] | None = None
         self.status = "running"  # running | completed | failed | stopped
         self.returncode: int | None = None
         self.created_at = time.time()
@@ -782,6 +798,7 @@ class JasnaTask:
                 "output": self.config.get("output", ""),
                 "model": self.config.get("restoration_model_name", "ltx"),
                 "command": self.command,
+                "downloadable": self.status == "completed" and self.output_signature is not None,
                 "status": self.status,
                 "returncode": self.returncode,
                 "created_at": self.created_at,
@@ -801,6 +818,10 @@ _task_order: deque[str] = deque(maxlen=50)
 
 def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
     try:
+        output = _expand_path_if_needed(_to_str(task.config.get("output")))
+        if output and output != "-" and not _to_bool(task.config.get("stream")):
+            task.output_path = cwd / output
+        before = _output_signature(task.output_path)
         proc = subprocess.Popen(
             task.args,
             cwd=str(cwd),
@@ -814,12 +835,17 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
         )
         task.proc = proc
         if proc.stdout is not None:
-            for raw_line in proc.stdout:
-                line = raw_line.rstrip("\r\n")
-                if line:
-                    task.append_log(line)
+            with proc.stdout:
+                for raw_line in proc.stdout:
+                    line = raw_line.rstrip("\r\n")
+                    if line:
+                        task.append_log(line)
         rc = proc.wait()
         task.returncode = rc
+        if rc == 0:
+            after = _output_signature(task.output_path)
+            if after != before:
+                task.output_signature = after
         if task.status == "running":
             task.status = "completed" if rc == 0 else "failed"
     except Exception as exc:
@@ -865,6 +891,16 @@ def get_task(task_id: str) -> dict[str, Any]:
     if task is None:
         raise KeyError("任务不存在")
     return task.snapshot(include_logs=True)
+
+
+def download_path(task_id: str, owner: str) -> Path | None:
+    with _tasks_lock:
+        task = _tasks.get(task_id)
+    if not task or task.owner != owner or task.status != "completed" or not task.output_signature:
+        return None
+    if _output_signature(task.output_path) != task.output_signature:
+        return None
+    return task.output_path
 
 
 def stop_task(task_id: str) -> dict[str, Any]:

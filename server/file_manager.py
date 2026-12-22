@@ -910,7 +910,10 @@ def _upload_session(upload_id: str, username: str) -> UploadSession:
     return session
 
 
-def init_chunked_upload(root_index: int, relative_path: str, payload: dict[str, Any], request: Request) -> dict[str, Any]:
+def init_chunked_upload(
+    root_index: int, relative_path: str, payload: dict[str, Any], request: Request,
+    *, max_bytes: int = MAX_UPLOAD_FILE_BYTES,
+) -> dict[str, Any]:
     """创建分片上传会话：校验目标并预分配临时文件。"""
     _cleanup_expired_uploads()
     username = _request_username(request)
@@ -922,9 +925,9 @@ def init_chunked_upload(root_index: int, relative_path: str, payload: dict[str, 
         raise HTTPException(status_code=422, detail="缺少上传文件相对路径")
     if not isinstance(size, int) or isinstance(size, bool) or size < 0:
         raise HTTPException(status_code=422, detail="上传文件大小无效")
-    if size > MAX_UPLOAD_FILE_BYTES:
-        logger.warning("分片上传被拒绝 user=%s file=%r 大小 %s 超过 4 GB", username, file_path, size)
-        raise HTTPException(status_code=413, detail="单个上传文件不能超过 4 GB")
+    if size > max_bytes:
+        logger.warning("分片上传被拒绝 user=%s file=%r 大小 %s 超过 %s", username, file_path, size, max_bytes)
+        raise HTTPException(status_code=413, detail=f"单个上传文件不能超过 {max_bytes // 1024**3} GB")
     if not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or not MIN_UPLOAD_CHUNK_BYTES <= chunk_size <= MAX_UPLOAD_CHUNK_BYTES:
         raise HTTPException(status_code=422, detail="分片大小需在 1 MB 到 64 MB 之间")
     try:
@@ -972,8 +975,13 @@ async def upload_chunk(upload_id: str, index: int, request: Request) -> dict[str
                 continue
             if written + len(chunk) > expected:
                 raise HTTPException(status_code=422, detail="分片长度超过预期")
-            os.pwrite(fd, chunk, offset + written)
-            written += len(chunk)
+            view = memoryview(chunk)
+            while view:
+                count = os.pwrite(fd, view, offset + written)
+                if not count:
+                    raise OSError("写入上传分片未取得进展")
+                written += count
+                view = view[count:]
         if written != expected:
             raise HTTPException(status_code=422, detail=f"分片长度不完整：{written}/{expected} 字节")
     except HTTPException as exc:

@@ -67,6 +67,7 @@ export function uploadBinary<T>(
   onProgress: (percent: number) => void,
   timeoutMs = 0,
   method = "POST",
+  signal?: AbortSignal,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
@@ -94,6 +95,10 @@ export function uploadBinary<T>(
     request.addEventListener("error", () => reject(new Error("网络请求失败")));
     request.addEventListener("abort", () => reject(new Error("上传已取消")));
     request.addEventListener("timeout", () => reject(new Error("上传超时")));
+    signal?.throwIfAborted();
+    const cancel = () => request.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+    request.addEventListener("loadend", () => signal?.removeEventListener("abort", cancel));
     request.send(body);
   });
 }

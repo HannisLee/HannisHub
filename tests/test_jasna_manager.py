@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from core import database
 from server import jasna_manager
@@ -25,6 +27,31 @@ class JasnaManagerTest(unittest.TestCase):
             os.environ["HANNISHUB_DB_PATH"] = self._old_db
         database._initialized_path = None
         self._tmpdir.cleanup()
+
+    def test_download_only_current_result_for_owner(self) -> None:
+        work = Path(self._tmpdir.name)
+        path = work / "结果.mp4"
+        task = jasna_manager.JasnaTask(
+            "result", "lihan", "", {"output": path.name},
+            [sys.executable, "-c", "from pathlib import Path; Path('结果.mp4').write_bytes(b'video')"],
+        )
+        with patch.dict(jasna_manager._tasks, {task.id: task}):
+            self.assertIsNone(jasna_manager.download_path(task.id, "lihan"))
+            jasna_manager._run_task_thread(task, work)
+            self.assertTrue(task.snapshot()["downloadable"])
+            self.assertEqual(jasna_manager.download_path(task.id, "lihan"), path)
+            self.assertIsNone(jasna_manager.download_path(task.id, "guest"))
+            path.write_bytes(b"changed")
+            self.assertIsNone(jasna_manager.download_path(task.id, "lihan"))
+
+    def test_no_download_for_unchanged_or_failed_output(self) -> None:
+        work = Path(self._tmpdir.name)
+        path = work / "old.mp4"
+        path.write_bytes(b"original")
+        for command in ("pass", "open('old.mp4', 'wb').write(b'partial'); exit(1)"):
+            task = jasna_manager.JasnaTask("old", "lihan", "", {"output": str(path)}, [sys.executable, "-c", command])
+            jasna_manager._run_task_thread(task, work)
+            self.assertFalse(task.snapshot()["downloadable"])
 
     def test_build_cli_args_ltx_default(self) -> None:
         args = jasna_manager.build_cli_args(

@@ -2,7 +2,7 @@
 
 import "./jasna.css";
 import { JasnaSettings } from "./jasna-settings";
-import { JasnaQueue, type Entry, upload, localOutput } from "./jasna-queue";
+import { JasnaQueue, JasnaDownload, type Entry, upload, localOutput } from "./jasna-queue";
 import { Icon } from "../ui/icon";
 import type { GpuResponse } from "../../lib/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -438,8 +438,8 @@ export function JasnaPanel() {
         abort.signal.throwIfAborted();
         const next = { ...config };
         if (entry) {
-          patch({ status: "uploading", task: undefined });
-          next.input = entry.input || (await upload(entry.file, abort.signal));
+          patch({ status: "uploading", task: undefined, loaded: 0, downloadable: false });
+          next.input = entry.input || (await upload(entry.file, abort.signal, (loaded) => patch({ loaded })));
           patch({ input: next.input });
           next.output = localOutput(next.input, config);
           if (outputs.has(next.output)) throw new Error("队列内有重复输出路径，请修改输出位置或模板");
@@ -463,7 +463,7 @@ export function JasnaPanel() {
           abort.signal.throwIfAborted();
           task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + task.id);
         }
-        patch({ status: task.status });
+        patch({ status: task.status, downloadable: task.downloadable });
         setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
         if (task.status === "failed") throw new Error("处理失败，请查看日志");
         if (task.status === "stopped") break;
@@ -712,6 +712,7 @@ export function JasnaPanel() {
                               <span>{formatTime(task.created_at)}</span>
                             </div>
                             <div className="jasna-task-actions" onClick={(e) => e.stopPropagation()}>
+                              {task.downloadable && <JasnaDownload id={task.id} />}
                               {task.status === "running" ? (
                                 <Button variant="danger" size="sm" onClick={() => void handleStopTask(task.id)}>
                                   停止

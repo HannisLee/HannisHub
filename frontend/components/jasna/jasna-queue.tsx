@@ -1,6 +1,8 @@
 import { JasnaPath } from "./jasna-path";
 import { useEffect, useRef, useState } from "react";
 import { API_PATHS, apiFetch } from "../../lib/api";
+import { uploadFileInChunks } from "../../lib/file-manager-upload";
+import { formatBytes } from "../../lib/format";
 import { Icon } from "../ui/icon";
 import type { JasnaConfig, JasnaTaskSummary } from "./jasna-config";
 
@@ -9,6 +11,8 @@ export interface Entry {
   input?: string;
   status?: JasnaTaskSummary["status"] | "uploading";
   task?: string;
+  loaded?: number;
+  downloadable?: boolean;
 }
 
 const statuses = {
@@ -19,17 +23,34 @@ const statuses = {
   failed: "失败",
 };
 
-export async function upload(file: File, signal: AbortSignal) {
-  const base = API_PATHS.fileManager;
-  const { resolved_roots } = await apiFetch<{ resolved_roots: string[] }>(base + "/settings", { signal });
-  if (!resolved_roots[0]) throw new Error("请先在文件管理中配置上传目录");
-  const id = crypto.getRandomValues(new Uint32Array(3)).join("-");
-  const path = "Jasna/" + id + "/" + file.name;
-  const result = await apiFetch<{ path: string }>(base + "/upload?root=0", {
-    method: "POST",
-    body: file,
+export function JasnaDownload({ id }: { id: string }) {
+  return (
+    <a
+      className="js-download"
+      href={API_PATHS.jasna + "/tasks/" + encodeURIComponent(id) + "/download"}
+      download
+      title="下载处理结果"
+    >
+      <Icon name="download" />
+      下载
+    </a>
+  );
+}
+
+export async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number) => void) {
+  const { resolved_roots } = await apiFetch<{ resolved_roots: string[] }>(API_PATHS.fileManager + "/settings", {
     signal,
-    headers: { "Content-Type": "application/octet-stream", "x-file-path": encodeURIComponent(path) },
+  });
+  if (!resolved_roots[0]) throw new Error("请先在文件管理中配置上传目录");
+  const result = await uploadFileInChunks({
+    rootIndex: 0,
+    directory: "",
+    relativePath: file.name,
+    file,
+    overwrite: false,
+    initEndpoint: API_PATHS.jasna + "/uploads",
+    signal,
+    onProgress,
   });
   return resolved_roots[0] + "/" + result.path;
 }
@@ -75,12 +96,17 @@ export function JasnaQueue({
   function add(files: FileList) {
     if (busy) return;
     const next = [...entries];
+    let oversized = 0;
     for (const file of files) {
       if (
         !/^(video|image)\//.test(file.type) &&
         !/\.(mkv|avi|ts|m2ts|mov|mp4|webm|wmv|flv|m4v|jpg|jpeg|png|webp|bmp)$/i.test(file.name)
       )
         continue;
+      if (file.size > 20 * 1024 ** 3) {
+        oversized++;
+        continue;
+      }
       if (
         !next.some(
           (e) =>
@@ -92,7 +118,13 @@ export function JasnaQueue({
       )
         next.push({ file });
     }
-    report(next.length === entries.length ? "没有可添加的新视频或图片" : "");
+    report(
+      oversized
+        ? `已跳过 ${oversized} 个超过 20 GB 的文件`
+        : next.length === entries.length
+          ? "没有可添加的新视频或图片"
+          : "",
+    );
     setEntries(next);
   }
   return (
@@ -140,23 +172,55 @@ export function JasnaQueue({
             拖放文件到这里
             <br />
             或使用上方按钮
+            <br />
+            单文件最大 20 GB
           </button>
         )}
-        {entries.map((entry, i) => (
-          <div className="js-line" key={i}>
-            <button
-              className="js-name"
-              title={entry.input || entry.file.name}
-              onClick={() => entry.task && history(entry.task)}
-            >
-              {entry.file.name}
-            </button>
-            <small>{entry.status ? statuses[entry.status] : "等待"}</small>
-            <button disabled={busy} title="移除" onClick={() => setEntries(entries.filter((e) => e !== entry))}>
-              ×
-            </button>
-          </div>
-        ))}
+        {entries.map((entry, i) => {
+          const loaded = entry.loaded ?? 0;
+          const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
+          return (
+            <div className="js-item" key={i}>
+              <div className="js-line">
+                <button
+                  className="js-name"
+                  title={entry.input || entry.file.name}
+                  onClick={() => entry.task && history(entry.task)}
+                >
+                  {entry.file.name}
+                </button>
+                <small>
+                  {entry.status === "uploading"
+                    ? loaded >= entry.file.size
+                      ? "合并中"
+                      : "上传中 " + percent + "%"
+                    : entry.status
+                      ? statuses[entry.status]
+                      : "等待"}
+                </small>
+                {entry.downloadable && entry.task && <JasnaDownload id={entry.task} />}
+                <button
+                  disabled={busy}
+                  title="移除"
+                  onClick={() => setEntries(entries.filter((e) => e !== entry))}
+                >
+                  ×
+                </button>
+              </div>
+              {entry.status === "uploading" && (
+                <>
+                  <progress aria-label={entry.file.name + " 上传进度"} max={entry.file.size || 1} value={loaded} />
+                  <small>
+                    {loaded ? formatBytes(loaded) : "0 B"} / {formatBytes(entry.file.size)}
+                  </small>
+                </>
+              )}
+              {entry.status === "completed" && !entry.downloadable && (
+                <small>未检测到可下载的输出文件，请查看日志</small>
+              )}
+            </div>
+          );
+        })}
       </div>
       <small>队列中有 {entries.length} 个项目</small>
       {entries.length > 0 && (

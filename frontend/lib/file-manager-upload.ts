@@ -21,6 +21,9 @@ interface ChunkedUploadOptions {
   file: File;
   overwrite: boolean;
   connectionId?: string;
+  /** 业务页面可以单独限制会话创建入口，写入、合并和取消仍使用文件管理接口。 */
+  initEndpoint?: string;
+  signal?: AbortSignal;
   /** 已确认写入及正在传输的字节数之和 */
   onProgress: (loadedBytes: number) => void;
 }
@@ -43,13 +46,16 @@ export async function uploadFileInChunks({
   file,
   overwrite,
   connectionId,
+  initEndpoint,
+  signal,
   onProgress,
 }: ChunkedUploadOptions): Promise<FileManagerUploadResponse> {
   const isRemote = Boolean(connectionId && connectionId !== "local");
   const initUrl = isRemote
     ? `${API_PATHS.fileManager}/remote/${encodeURIComponent(connectionId!)}/uploads?${new URLSearchParams({ path: directory })}`
     : `${API_PATHS.fileManager}/uploads?${new URLSearchParams({ root: String(rootIndex), path: directory })}`;
-  const session = await apiFetch<UploadInitResponse>(initUrl, {
+  signal?.throwIfAborted();
+  const session = await apiFetch<UploadInitResponse>(initEndpoint ?? initUrl, {
     method: "POST",
     body: jsonBody({ file_path: relativePath, size: file.size, chunk_size: UPLOAD_CHUNK_BYTES, overwrite }),
   });
@@ -64,11 +70,12 @@ export async function uploadFileInChunks({
     const start = index * session.chunk_size;
     const blob = file.slice(start, Math.min(file.size, start + session.chunk_size));
     for (let attempt = 1; ; attempt += 1) {
+      signal?.throwIfAborted();
       try {
         await uploadBinary(`${base}/chunks/${index}`, blob, { "Content-Type": "application/octet-stream" }, percent => {
           inflight.set(index, blob.size * percent / 100);
           report();
-        }, CHUNK_TIMEOUT_MS, "PUT");
+        }, CHUNK_TIMEOUT_MS, "PUT", signal);
         inflight.delete(index);
         confirmedBytes += blob.size;
         report();
@@ -76,6 +83,7 @@ export async function uploadFileInChunks({
       } catch (error) {
         inflight.delete(index);
         report();
+        signal?.throwIfAborted();
         if (attempt >= CHUNK_RETRIES || !retryable(error)) {
           const reason = error instanceof Error ? error.message : String(error);
           throw new Error(`第 ${index + 1}/${session.total_chunks} 片上传失败（已尝试 ${attempt} 次）：${reason}`);
@@ -102,6 +110,7 @@ export async function uploadFileInChunks({
     const results = await Promise.allSettled(Array.from({ length: Math.min(UPLOAD_CHUNK_CONCURRENCY, session.total_chunks) }, worker));
     const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
     if (rejected) throw rejected.reason;
+    signal?.throwIfAborted();
     return await apiFetch<FileManagerUploadResponse>(`${base}/complete`, { method: "POST" });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

@@ -125,6 +125,7 @@ export interface JasnaTaskSummary {
   returncode: number | null;
   created_at: number;
   finished_at: number | null;
+  downloadable: boolean;
   log_count: number;
   last_line: string;
   logs?: string[];
