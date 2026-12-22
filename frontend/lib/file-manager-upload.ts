@@ -12,6 +12,7 @@ interface UploadInitResponse {
   upload_id: string;
   chunk_size: number;
   total_chunks: number;
+  checksums?: Record<number, number>;
 }
 
 interface ChunkedUploadOptions {
@@ -38,6 +39,19 @@ function wait(ms: number): Promise<void> {
   return new Promise(resolve => window.setTimeout(resolve, ms));
 }
 
+// 浏览器恢复上传时用 CRC32 与服务器已保存的分片比对，避免混入同名文件的数据。
+const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let i = 0; i < 8; i++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
+  return n;
+});
+
+async function chunkChecksum(blob: Blob) {
+  let crc = 0xffffffff;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[i]) & 255];
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 /** 分片并发上传单个文件：创建会话 → 并发写入各分片（失败自动重试）→ 服务端合并。 */
 export async function uploadFileInChunks({
   rootIndex,
@@ -57,7 +71,7 @@ export async function uploadFileInChunks({
   signal?.throwIfAborted();
   const session = await apiFetch<UploadInitResponse>(initEndpoint ?? initUrl, {
     method: "POST",
-    body: jsonBody({ file_path: relativePath, size: file.size, chunk_size: UPLOAD_CHUNK_BYTES, overwrite }),
+    body: jsonBody({ file_path: relativePath, size: file.size, chunk_size: UPLOAD_CHUNK_BYTES, overwrite, modified: initEndpoint ? file.lastModified : undefined }),
   });
   const base = isRemote
     ? `${API_PATHS.fileManager}/remote/${encodeURIComponent(connectionId!)}/uploads/${encodeURIComponent(session.upload_id)}`
@@ -69,6 +83,13 @@ export async function uploadFileInChunks({
   async function sendChunk(index: number) {
     const start = index * session.chunk_size;
     const blob = file.slice(start, Math.min(file.size, start + session.chunk_size));
+    const saved = session.checksums?.[index];
+    signal?.throwIfAborted();
+    if (saved !== undefined && saved === await chunkChecksum(blob)) {
+      confirmedBytes += blob.size;
+      report();
+      return;
+    }
     for (let attempt = 1; ; attempt += 1) {
       signal?.throwIfAborted();
       try {
@@ -113,6 +134,8 @@ export async function uploadFileInChunks({
     signal?.throwIfAborted();
     return await apiFetch<FileManagerUploadResponse>(`${base}/complete`, { method: "POST" });
   } catch (error) {
+    // Jasna 暂停、掉线或页面刷新后保留分片，普通上传仍在失败时清理。
+    if (session.checksums) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     // 尽力通知服务端清理临时文件并记录失败原因，清理失败不覆盖原始错误。
     void apiFetch(`${base}?${new URLSearchParams({ reason: reason.slice(0, 200) })}`, { method: "DELETE" }).catch(() => undefined);

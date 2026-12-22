@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
 from core import database
-from server import jasna_manager
+from server import file_manager, jasna_manager
 
 
 class JasnaManagerTest(unittest.TestCase):
@@ -41,8 +43,47 @@ class JasnaManagerTest(unittest.TestCase):
             self.assertTrue(task.snapshot()["downloadable"])
             self.assertEqual(jasna_manager.download_path(task.id, "lihan"), path)
             self.assertIsNone(jasna_manager.download_path(task.id, "guest"))
+            # 清空内存任务，验证重启后仍可从同一链接下载。
+            with patch.dict(jasna_manager._tasks, {}, clear=True):
+                self.assertEqual(jasna_manager.download_path(task.id, "lihan"), path)
+                self.assertIsNone(jasna_manager.download_path(task.id, "guest"))
+                self.assertTrue(jasna_manager.get_task(task.id, "lihan")["downloadable"])
+                self.assertEqual(jasna_manager.list_tasks("guest"), [])
+                self.assertEqual(jasna_manager.list_tasks("lihan")[0]["id"], task.id)
+                jasna_manager.delete_task(task.id, "lihan")
+                self.assertIsNone(jasna_manager.download_path(task.id, "lihan"))
             path.write_bytes(b"changed")
             self.assertIsNone(jasna_manager.download_path(task.id, "lihan"))
+
+    def test_resume_upload_after_restart(self) -> None:
+        root = Path(self._tmpdir.name) / "jasna/file"
+        chunk = b"a" * (1024 * 1024)
+        params = {"file_path": "视频.mp4", "size": len(chunk) + 1, "modified": 42, "chunk_size": len(chunk)}
+
+        class Upload:
+            def __init__(self, data):
+                self.data = data
+
+            async def stream(self):
+                yield self.data
+
+        with (patch.object(file_manager, "JASNA_UPLOAD_ROOT", root),
+              patch.object(file_manager, "_request_username", return_value="lihan"),
+              patch.dict(file_manager._UPLOAD_SESSIONS, {}, clear=True)):
+            request = Upload(chunk)
+            first = file_manager.init_jasna_upload(params, request)
+            asyncio.run(file_manager.upload_chunk(first["upload_id"], 0, request))
+            file_manager._UPLOAD_SESSIONS.clear()
+            second = file_manager.init_jasna_upload(params, request)
+            self.assertEqual(second["checksums"], {"0": zlib.crc32(chunk)})
+            self.assertNotEqual(first["upload_id"], second["upload_id"])
+            asyncio.run(file_manager.upload_chunk(second["upload_id"], 1, Upload(b"b")))
+            result = file_manager.complete_chunked_upload(second["upload_id"], request)
+            path = Path(result["path"])
+            self.assertEqual(path.parent.parent, root)
+            self.assertEqual(path.read_bytes(), chunk + b"b")
+            with database.connect() as conn:
+                self.assertEqual(conn.execute("SELECT count(*) FROM jasna_uploads").fetchone()[0], 0)
 
     def test_no_download_for_unchanged_or_failed_output(self) -> None:
         work = Path(self._tmpdir.name)

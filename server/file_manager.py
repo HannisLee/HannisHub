@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -11,9 +12,10 @@ import threading
 import time
 import tempfile
 import zipfile
+import zlib
 from datetime import date, datetime
 from uuid import uuid4
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, quote
@@ -23,6 +25,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
+from core import database
 from core.auth import get_settings_section, update_settings_section
 
 
@@ -66,6 +69,8 @@ class UploadSession:
     received: set[int]
     created: float
     updated: float
+    checkpoint: str = ""
+    writing: set[int] = field(default_factory=set)
 
 
 _UPLOAD_SESSIONS: dict[str, UploadSession] = {}
@@ -893,7 +898,7 @@ def _cleanup_expired_uploads() -> None:
     """清理超时未完成的分片会话及其临时文件。"""
     now = time.time()
     with _UPLOAD_LOCK:
-        expired = [session for session in _UPLOAD_SESSIONS.values() if now - session.updated > UPLOAD_SESSION_TTL_SECONDS]
+        expired = [session for session in _UPLOAD_SESSIONS.values() if not session.checkpoint and now - session.updated > UPLOAD_SESSION_TTL_SECONDS]
         for session in expired:
             _UPLOAD_SESSIONS.pop(session.id, None)
     for session in expired:
@@ -910,13 +915,7 @@ def _upload_session(upload_id: str, username: str) -> UploadSession:
     return session
 
 
-def init_chunked_upload(
-    root_index: int, relative_path: str, payload: dict[str, Any], request: Request,
-    *, max_bytes: int = MAX_UPLOAD_FILE_BYTES,
-) -> dict[str, Any]:
-    """创建分片上传会话：校验目标并预分配临时文件。"""
-    _cleanup_expired_uploads()
-    username = _request_username(request)
+def _upload_parameters(payload: dict[str, Any], username: str, max_bytes: int) -> tuple[str, int, int, bool]:
     file_path = payload.get("file_path")
     size = payload.get("size")
     chunk_size = payload.get("chunk_size")
@@ -930,6 +929,85 @@ def init_chunked_upload(
         raise HTTPException(status_code=413, detail=f"单个上传文件不能超过 {max_bytes // 1024**3} GB")
     if not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or not MIN_UPLOAD_CHUNK_BYTES <= chunk_size <= MAX_UPLOAD_CHUNK_BYTES:
         raise HTTPException(status_code=422, detail="分片大小需在 1 MB 到 64 MB 之间")
+    return file_path, size, chunk_size, overwrite
+
+
+JASNA_UPLOAD_ROOT = Path("~/jasna/file")
+JASNA_UPLOAD_TTL = 24 * 3600
+
+
+def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """在固定目录恢复同一账号的上传，已写完的分片由浏览器逐片核对。"""
+    owner = _request_username(request)
+    name, size, chunk_size, _ = _upload_parameters(payload, owner, 20 * 1024**3)
+    modified = payload.get("modified", 0)
+    if not name.strip() or "/" in name or not _normalize_relative_path(name) or name == ".upload":
+        raise HTTPException(422, "无效的 Jasna 文件名")
+    if type(modified) is not int or not 0 <= modified < 2**63:
+        raise HTTPException(422, "无效的修改时间")
+    root = JASNA_UPLOAD_ROOT.expanduser()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = time.time()
+    total = max(1, math.ceil(size / chunk_size))
+    with _UPLOAD_LOCK, database.transaction() as conn:
+        active = {s.checkpoint: s for s in _UPLOAD_SESSIONS.values() if s.checkpoint and s.username == owner}
+        for old in conn.execute("SELECT id FROM jasna_uploads WHERE owner=? AND updated<?", (owner, now-JASNA_UPLOAD_TTL)):
+            folder = root / old["id"]
+            if not folder.is_symlink():
+                (folder / ".upload").unlink(missing_ok=True)
+            if old["id"] in active:
+                _UPLOAD_SESSIONS.pop(active[old["id"]].id, None)
+        conn.execute("DELETE FROM jasna_uploads WHERE owner=? AND updated<?", (owner, now-JASNA_UPLOAD_TTL))
+        row = conn.execute(
+            "SELECT id,chunks FROM jasna_uploads WHERE owner=? AND name=? AND size=? AND modified=? AND chunk_size=?",
+            (owner, name, size, modified, chunk_size),
+        ).fetchone()
+        if row:
+            previous = active.get(row["id"])
+            if previous:
+                if previous.writing:
+                    raise HTTPException(409, "该文件正在上传，请等待分片写入结束后重试")
+                _UPLOAD_SESSIONS.pop(previous.id, None)
+            folder = root / row["id"]
+            temp = folder / ".upload"
+            if folder.is_symlink() or temp.is_symlink() or not temp.is_file() or temp.stat().st_size != size:
+                conn.execute("DELETE FROM jasna_uploads WHERE owner=? AND id=?", (owner, row["id"]))
+                row = None
+        if row:
+            uid = row["id"]
+            chunks = json.loads(row["chunks"])
+            conn.execute("UPDATE jasna_uploads SET updated=? WHERE owner=? AND id=?", (now, owner, uid))
+        else:
+            uid = uuid4().hex
+            folder = root / uid
+            folder.mkdir(mode=0o700)
+            temp = folder / ".upload"
+            with temp.open("xb") as output:
+                output.truncate(size)
+            chunks = {}
+            conn.execute("INSERT INTO jasna_uploads(owner,id,name,size,modified,chunk_size,updated) VALUES(?,?,?,?,?,?,?)",
+                         (owner, uid, name, size, modified, chunk_size, now))
+        session = UploadSession(uuid4().hex, owner, root, -1, "", f"{uid}/{name}", folder / name, temp, size,
+                                chunk_size, total, False, set(map(int, chunks)), now, now, checkpoint=uid)
+        _UPLOAD_SESSIONS[session.id] = session
+    return {"upload_id": session.id, "chunk_size": chunk_size, "total_chunks": total, "checksums": chunks}
+
+
+def _forget_upload(session: UploadSession) -> None:
+    _UPLOAD_SESSIONS.pop(session.id, None)
+    if session.checkpoint:
+        with database.connect() as conn:
+            conn.execute("DELETE FROM jasna_uploads WHERE owner=? AND id=?", (session.username, session.checkpoint))
+
+
+def init_chunked_upload(
+    root_index: int, relative_path: str, payload: dict[str, Any], request: Request,
+    *, max_bytes: int = MAX_UPLOAD_FILE_BYTES,
+) -> dict[str, Any]:
+    """创建分片上传会话：校验目标并预分配临时文件。"""
+    _cleanup_expired_uploads()
+    username = _request_username(request)
+    file_path, size, chunk_size, overwrite = _upload_parameters(payload, username, max_bytes)
     try:
         root, safe_directory, full_path, target = _prepare_upload_target(root_index, relative_path, file_path, overwrite)
     except HTTPException as exc:
@@ -961,11 +1039,33 @@ async def upload_chunk(upload_id: str, index: int, request: Request) -> dict[str
     session = _upload_session(upload_id, _request_username(request))
     if index < 0 or index >= session.total_chunks:
         raise HTTPException(status_code=422, detail="分片序号超出范围")
+    if not session.checkpoint:
+        return await _write_chunk(session, index, request)
+    with _UPLOAD_LOCK:
+        if index in session.writing or _UPLOAD_SESSIONS.get(upload_id) is not session:
+            raise HTTPException(409, "分片正在写入或上传已经暂停")
+        session.writing.add(index)
+    try:
+        return await _write_chunk(session, index, request)
+    finally:
+        with _UPLOAD_LOCK:
+            session.writing.discard(index)
+
+
+async def _write_chunk(session: UploadSession, index: int, request: Request) -> dict[str, Any]:
+    upload_id = session.id
     offset = index * session.chunk_size
     expected = min(session.chunk_size, session.size - offset)
     written = 0
+    checksum = 0
+    if session.checkpoint and index in session.received:
+        # 重传前先撤销已完成标记，避免连接中断后把半片当成完整分片。
+        with _UPLOAD_LOCK, database.connect() as conn:
+            session.received.discard(index)
+            conn.execute("UPDATE jasna_uploads SET chunks=json_remove(chunks, ?) WHERE owner=? AND id=?",
+                         (f'$."{index}"', session.username, session.checkpoint))
     try:
-        fd = os.open(session.temp_path, os.O_WRONLY)
+        fd = os.open(session.temp_path, os.O_WRONLY | os.O_NOFOLLOW)
     except OSError as exc:
         logger.error("分片上传打开临时文件失败 id=%s path=%r error=%s", upload_id, session.full_path, exc)
         raise HTTPException(status_code=404, detail="上传临时文件已丢失，请重新上传") from exc
@@ -975,6 +1075,8 @@ async def upload_chunk(upload_id: str, index: int, request: Request) -> dict[str
                 continue
             if written + len(chunk) > expected:
                 raise HTTPException(status_code=422, detail="分片长度超过预期")
+            if session.checkpoint:
+                checksum = zlib.crc32(chunk, checksum)
             view = memoryview(chunk)
             while view:
                 count = os.pwrite(fd, view, offset + written)
@@ -996,6 +1098,12 @@ async def upload_chunk(upload_id: str, index: int, request: Request) -> dict[str
     finally:
         os.close(fd)
     with _UPLOAD_LOCK:
+        if session.checkpoint:
+            if _UPLOAD_SESSIONS.get(session.id) is not session:
+                raise HTTPException(409, "上传已由其他页面接管，请重新选择文件")
+            with database.connect() as conn:
+                conn.execute("UPDATE jasna_uploads SET chunks=json_set(chunks, ?, ?),updated=? WHERE owner=? AND id=?",
+                             (f'$."{index}"', checksum, time.time(), session.username, session.checkpoint))
         session.received.add(index)
         session.updated = time.time()
         received = len(session.received)
@@ -1006,6 +1114,8 @@ def complete_chunked_upload(upload_id: str, request: Request) -> dict[str, Any]:
     """确认所有分片到齐后，把临时文件原子替换为目标文件。"""
     session = _upload_session(upload_id, _request_username(request))
     with _UPLOAD_LOCK:
+        if session.writing or _UPLOAD_SESSIONS.get(upload_id) is not session:
+            raise HTTPException(409, "分片正在写入或上传已经暂停")
         missing = [index for index in range(session.total_chunks) if index not in session.received]
     if missing:
         logger.warning("分片上传合并失败 id=%s path=%r 缺少 %s 片（如 %s）", upload_id, session.full_path, len(missing), missing[:5])
@@ -1024,14 +1134,14 @@ def complete_chunked_upload(upload_id: str, request: Request) -> dict[str, Any]:
         abort_upload_session(session, f"合并失败：{exc}")
         raise HTTPException(status_code=500, detail=f"写入上传文件失败：{exc}") from exc
     with _UPLOAD_LOCK:
-        _UPLOAD_SESSIONS.pop(upload_id, None)
+        _forget_upload(session)
     _invalidate_root_caches(session.root)
     logger.info("分片上传完成 user=%s id=%s path=%r size=%s 共 %s 片 耗时 %.1fs",
                 session.username, upload_id, session.full_path, session.size, session.total_chunks, time.time() - session.created)
     return {
         "root_index": session.root_index,
         "directory": session.directory,
-        "path": session.full_path,
+        "path": str(target) if session.checkpoint else session.full_path,
         "name": target.name,
         "size": session.size,
         "overwrite": session.overwrite,
@@ -1042,7 +1152,7 @@ def complete_chunked_upload(upload_id: str, request: Request) -> dict[str, Any]:
 def abort_upload_session(session: UploadSession, reason: str) -> None:
     """取消分片会话并删除临时文件。"""
     with _UPLOAD_LOCK:
-        _UPLOAD_SESSIONS.pop(session.id, None)
+        _forget_upload(session)
     session.temp_path.unlink(missing_ok=True)
     logger.warning("分片上传取消 user=%s id=%s path=%r 已收到 %s/%s 片 原因：%s",
                    session.username, session.id, session.full_path, len(session.received), session.total_chunks, reason)

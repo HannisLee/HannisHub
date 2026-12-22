@@ -438,7 +438,7 @@ export function JasnaPanel() {
         abort.signal.throwIfAborted();
         const next = { ...config };
         if (entry) {
-          patch({ status: "uploading", task: undefined, loaded: 0, downloadable: false });
+          if (!entry.input) patch({ status: "uploading", task: undefined, loaded: 0, downloadable: false });
           next.input = entry.input || (await upload(entry.file, abort.signal, (loaded) => patch({ loaded })));
           patch({ input: next.input });
           next.output = localOutput(next.input, config);
@@ -566,9 +566,14 @@ export function JasnaPanel() {
             ■
           </button>
         ) : starting ? (
-          <button onClick={() => controller.current?.abort()}>取消</button>
+          <button onClick={() => controller.current?.abort()}>暂停</button>
         ) : (
-          <button title="开始处理" className="js-primary" disabled={!canStart} onClick={() => void start()}>
+          <button
+            title={pending.some((e) => !e.input && e.loaded !== undefined) ? "继续上传" : "开始处理"}
+            className="js-primary"
+            disabled={!canStart}
+            onClick={() => void start()}
+          >
             ▶
           </button>
         )}

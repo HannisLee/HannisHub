@@ -1,6 +1,6 @@
 import { JasnaPath } from "./jasna-path";
 import { useEffect, useRef, useState } from "react";
-import { API_PATHS, apiFetch } from "../../lib/api";
+import { API_PATHS } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
 import { formatBytes } from "../../lib/format";
 import { Icon } from "../ui/icon";
@@ -38,10 +38,6 @@ export function JasnaDownload({ id }: { id: string }) {
 }
 
 export async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number) => void) {
-  const { resolved_roots } = await apiFetch<{ resolved_roots: string[] }>(API_PATHS.fileManager + "/settings", {
-    signal,
-  });
-  if (!resolved_roots[0]) throw new Error("请先在文件管理中配置上传目录");
   const result = await uploadFileInChunks({
     rootIndex: 0,
     directory: "",
@@ -52,7 +48,7 @@ export async function upload(file: File, signal: AbortSignal, onProgress: (loade
     signal,
     onProgress,
   });
-  return resolved_roots[0] + "/" + result.path;
+  return result.path;
 }
 
 export function localOutput(input: string, config: JasnaConfig) {
@@ -194,9 +190,11 @@ export function JasnaQueue({
                     ? loaded >= entry.file.size
                       ? "合并中"
                       : "上传中 " + percent + "%"
-                    : entry.status
-                      ? statuses[entry.status]
-                      : "等待"}
+                    : entry.status === "stopped" && !entry.input
+                      ? "已暂停"
+                      : entry.status
+                        ? statuses[entry.status]
+                        : "等待"}
                 </small>
                 {entry.downloadable && entry.task && <JasnaDownload id={entry.task} />}
                 <button
@@ -207,7 +205,7 @@ export function JasnaQueue({
                   ×
                 </button>
               </div>
-              {entry.status === "uploading" && (
+              {(entry.status === "uploading" || (!entry.input && entry.loaded !== undefined)) && (
                 <>
                   <progress aria-label={entry.file.name + " 上传进度"} max={entry.file.size || 1} value={loaded} />
                   <small>
@@ -224,7 +222,7 @@ export function JasnaQueue({
       </div>
       <small>队列中有 {entries.length} 个项目</small>
       {entries.length > 0 && (
-        <small>开始后上传至文件管理首个目录下的 Jasna 文件夹。清空列表会保留服务器文件。</small>
+        <small>上传至 ~/jasna/file/。暂停或断线后，24 小时内重新选择原文件并开始，即可续传。</small>
       )}
       <div className="js-line js-actions">
         <button onClick={() => history()}>历史</button>
@@ -258,7 +256,7 @@ export function JasnaQueue({
       </div>
       <JasnaPath
         label="输出位置"
-        placeholder={entries.length ? "服务器输出目录" : "服务器输出文件或目录"}
+        placeholder={entries.length ? "~/jasna/file/ 下的原文件目录" : "服务器输出文件或目录"}
         value={config.output}
         onChange={(v) => change("output", v)}
       />

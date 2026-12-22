@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shlex
 import signal
@@ -853,6 +854,18 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
         task.status = "failed"
     finally:
         task.finished_at = time.time()
+        if task.status == "completed" and task.output_signature:
+            try:
+                with _tasks_lock:
+                    if _tasks.get(task.id) is task:
+                        with database.connect() as conn:
+                            conn.execute(
+                                "INSERT INTO jasna_results(owner,id,created,summary,path,signature) VALUES(?,?,?,?,?,?)",
+                                (task.owner, task.id, task.created_at, json.dumps(task.snapshot(), ensure_ascii=False),
+                                 str(task.output_path), json.dumps(task.output_signature)),
+                            )
+            except Exception:
+                logging.exception("保存 Jasna 下载记录失败，任务编号 %s", task.id)
 
 
 def start_task(owner: str, raw_config: dict[str, Any], profile_name: str = "") -> dict[str, Any]:
@@ -880,33 +893,51 @@ def start_task(owner: str, raw_config: dict[str, Any], profile_name: str = "") -
     return task.snapshot(include_logs=True)
 
 
-def list_tasks() -> list[dict[str, Any]]:
+def list_tasks(owner: str) -> list[dict[str, Any]]:
     with _tasks_lock:
-        return [_tasks[tid].snapshot(include_logs=False) for tid in _task_order if tid in _tasks]
+        items = {tid: _tasks[tid].snapshot() for tid in _task_order
+                 if tid in _tasks and _tasks[tid].owner == owner}
+    with database.connect() as conn:
+        rows = conn.execute("SELECT id,summary FROM jasna_results WHERE owner=? ORDER BY created DESC LIMIT 50", (owner,))
+        for row in rows:
+            if row["id"] not in items:
+                items[row["id"]] = json.loads(row["summary"])
+    return sorted(items.values(), key=lambda item: item["created_at"], reverse=True)[:50]
 
 
-def get_task(task_id: str) -> dict[str, Any]:
+def get_task(task_id: str, owner: str) -> dict[str, Any]:
     with _tasks_lock:
         task = _tasks.get(task_id)
-    if task is None:
+    if task and task.owner == owner:
+        return task.snapshot(include_logs=True)
+    with database.connect() as conn:
+        row = conn.execute("SELECT summary FROM jasna_results WHERE owner=? AND id=?", (owner, task_id)).fetchone()
+    if not row:
         raise KeyError("任务不存在")
-    return task.snapshot(include_logs=True)
+    return {**json.loads(row["summary"]), "logs": ["已恢复下载记录，完整日志仅在原进程中保留。"]}
 
 
 def download_path(task_id: str, owner: str) -> Path | None:
     with _tasks_lock:
         task = _tasks.get(task_id)
-    if not task or task.owner != owner or task.status != "completed" or not task.output_signature:
-        return None
-    if _output_signature(task.output_path) != task.output_signature:
-        return None
-    return task.output_path
+    if task:
+        if task.owner != owner or task.status != "completed" or not task.output_signature:
+            return None
+        path, signature = task.output_path, task.output_signature
+    else:
+        with database.connect() as conn:
+            row = conn.execute("SELECT path,signature FROM jasna_results WHERE owner=? AND id=?",
+                               (owner, task_id)).fetchone()
+        if not row:
+            return None
+        path, signature = Path(row["path"]), tuple(json.loads(row["signature"]))
+    return path if _output_signature(path) == signature else None
 
 
-def stop_task(task_id: str) -> dict[str, Any]:
+def stop_task(task_id: str, owner: str) -> dict[str, Any]:
     with _tasks_lock:
         task = _tasks.get(task_id)
-    if task is None:
+    if task is None or task.owner != owner:
         raise KeyError("任务不存在")
     if task.status == "running" and task.proc is not None and task.proc.poll() is None:
         task.status = "stopped"
@@ -921,13 +952,17 @@ def stop_task(task_id: str) -> dict[str, Any]:
     return task.snapshot(include_logs=True)
 
 
-def delete_task(task_id: str) -> None:
+def delete_task(task_id: str, owner: str) -> None:
     with _tasks_lock:
         task = _tasks.get(task_id)
-        if task is None:
+        if task and task.owner != owner:
             raise KeyError("任务不存在")
-        if task.status == "running":
+        if task and task.status == "running":
             raise ValueError("运行中的任务请先停止再删除")
+        with database.connect() as conn:
+            removed = conn.execute("DELETE FROM jasna_results WHERE owner=? AND id=?", (owner, task_id))
+            if not task and not removed.rowcount:
+                raise KeyError("任务不存在")
         _tasks.pop(task_id, None)
         try:
             _task_order.remove(task_id)

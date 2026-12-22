@@ -235,6 +235,30 @@ _MIGRATIONS: list[str] = [
     UPDATE todos SET status = 'not_started' WHERE done = 0 AND status = 'done';
     UPDATE todos SET done_at = COALESCE(updated_at, created_at, strftime('%s', 'now')) WHERE done = 1 AND done_at IS NULL;
     """,
+    # v15：Jasna 未完成上传的分片校验值和可下载的任务结果
+    """
+    CREATE TABLE jasna_uploads (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        modified INTEGER NOT NULL,
+        chunk_size INTEGER NOT NULL,
+        chunks TEXT NOT NULL DEFAULT '{}',
+        updated REAL NOT NULL,
+        PRIMARY KEY(owner, id)
+    );
+    CREATE TABLE jasna_results (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        created REAL NOT NULL,
+        summary TEXT NOT NULL,
+        path TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        PRIMARY KEY(owner, id)
+    );
+    CREATE INDEX jasna_results_history ON jasna_results(owner, created DESC);
+    """,
 ]
 
 _init_lock = threading.Lock()
