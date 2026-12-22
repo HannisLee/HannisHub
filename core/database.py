@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import sqlite3
 import threading
@@ -295,6 +296,19 @@ _MIGRATIONS: list[str] = [
         WHERE digest = NEW.digest AND owner = NEW.owner;
     END;
     """,
+    # v19：按入队顺序调度 Jasna，参数快照不随页面预设变化。
+    """
+    CREATE TABLE jasna_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL,
+        input TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        config TEXT NOT NULL,
+        submitted REAL,
+        error TEXT,
+        UNIQUE(owner, input)
+    );
+    """,
 ]
 
 _init_lock = threading.Lock()
@@ -330,16 +344,19 @@ def _ensure_schema(path: Path) -> None:
         if _initialized_path == path:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        conn = _open(path)
-        try:
-            conn.execute("PRAGMA journal_mode = WAL")
-            _migrate(conn)
-        finally:
-            conn.close()
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        # Hub、调度器和修复服务可能同时首次连接，读取版本和执行迁移需跨进程互斥。
+        with path.with_name(path.name + ".migrate.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            conn = _open(path)
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                _migrate(conn)
+            finally:
+                conn.close()
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
         _initialized_path = path
 
 

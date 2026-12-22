@@ -47,7 +47,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import jasna_links
+from server import jasna_links, jasna_queue
 from server.jasna_client import task_request as jasna_task_request
 from server import desk_browser, grafana_proxy, jasna_manager, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer, html_relay
@@ -533,7 +533,23 @@ async def jasna_upload_init(request: Request, payload: dict[str, Any] = Body(...
 async def jasna_list_tasks(request: Request):
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(403, "Jasna 仅对管理员开放")
-    return await run_in_threadpool(jasna_task_request, "list", current_username(request.session))
+    return await run_in_threadpool(jasna_queue.snapshot, current_username(request.session))
+
+
+@app.post("/api/jasna/queue")
+def jasna_enqueue(request: Request, payload: jasna_queue.Batch):
+    owner = current_username(request.session)
+    if not is_terminal_admin(owner):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return jasna_queue.enqueue(owner, payload)
+
+
+@app.delete("/api/jasna/queue/{item_id}")
+def jasna_dequeue(item_id: int, request: Request):
+    owner = current_username(request.session)
+    if not is_terminal_admin(owner):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return jasna_queue.remove(owner, item_id)
 
 
 @app.post("/api/jasna/tasks")
@@ -546,6 +562,8 @@ async def jasna_start_task(request: Request):
     profile_name = str((body or {}).get("profile_name") or "") if isinstance(body, dict) else ""
     if not isinstance(config, dict):
         raise HTTPException(400, "config 必须是对象")
+    if await run_in_threadpool(jasna_queue.has_pending, username):
+        raise HTTPException(409, "已有排队任务，请使用加入队列")
     return await run_in_threadpool(jasna_task_request, "start", username, config=config, profile_name=profile_name)
 
 

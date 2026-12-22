@@ -2,9 +2,10 @@
 
 import "./jasna.css";
 import { repairProgress, type RepairProgress } from "./jasna-progress";
+import { useJasnaLibrary } from "./jasna-library";
 import { JasnaSettings } from "./jasna-settings";
 import { JasnaDownload } from "./jasna-download";
-import { JasnaQueue, type Entry, useJasnaUploads, localOutput } from "./jasna-queue";
+import { JasnaQueue, useJasnaUploads, localOutput } from "./jasna-queue";
 import { Icon } from "../ui/icon";
 import type { GpuResponse } from "../../lib/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -18,6 +19,7 @@ import {
   type JasnaInfo,
   type JasnaProfile,
   type JasnaTaskSummary,
+  type TaskList,
 } from "./jasna-config";
 
 function formatTime(ts?: number | null): string {
@@ -96,6 +98,8 @@ export function JasnaPanel() {
 
   // 任务与日志
   const [tasks, setTasks] = useState<JasnaTaskSummary[]>([]);
+  const [queue, setQueue] = useState<TaskList["queue"]>([]);
+  const [selection, setSelection] = useState<string[]>([]);
   const [tracked, setTracked] = useState<RepairProgress>();
   const observeTask = useCallback((task: JasnaTaskSummary) => {
     setTracked((previous) => repairProgress(task, previous));
@@ -123,7 +127,7 @@ export function JasnaPanel() {
     try {
       const [profRes, tasksRes] = await Promise.all([
         apiFetch<{ active: string; profiles: JasnaProfile[] }>(`${API_PATHS.jasna}/profiles`),
-        apiFetch<{ tasks: JasnaTaskSummary[] }>(`${API_PATHS.jasna}/tasks`),
+        apiFetch<TaskList>(`${API_PATHS.jasna}/tasks`),
       ]);
 
       setProfiles(profRes.profiles);
@@ -133,6 +137,7 @@ export function JasnaPanel() {
         setConfig({ ...DEFAULT_JASNA_CONFIG, ...chosen.config });
       }
       setTasks(tasksRes.tasks);
+      setQueue(tasksRes.queue ?? []);
       if (tasksRes.tasks.length > 0) {
         setSelectedTaskId(tasksRes.tasks[0].id);
       }
@@ -172,7 +177,7 @@ export function JasnaPanel() {
   // 轮询任务列表与选中任务日志
   const refreshTasks = useCallback(async () => {
     try {
-      const res = await apiFetch<{ tasks: JasnaTaskSummary[] }>(`${API_PATHS.jasna}/tasks`);
+      const res = await apiFetch<TaskList>(`${API_PATHS.jasna}/tasks`);
       const active = res.tasks.find((t) => t.status === "running");
       // 新标签页没有上传队列，仍需从任务详情中找到外层进度，不能只看最后一行。
       const loadDetail = (id: string) => apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + id);
@@ -182,6 +187,10 @@ export function JasnaPanel() {
         const finished = res.tasks[0];
         setTracked((prev) => (prev?.taskId === finished.id ? repairProgress(finished) : prev));
       }
+      setQueue(res.queue ?? []);
+      setSelection((old) =>
+        old.filter((path) => path !== active?.input && !res.queue?.some((q) => q.input === path)),
+      );
       setTasks(res.tasks.map((t) => (t.id === detail?.id ? detail : t)));
       setReconnecting(false);
       if (selectedTaskId && drawer === "history") {
@@ -196,12 +205,12 @@ export function JasnaPanel() {
   useEffect(() => {
     if (starting) return;
     const hasRunning = tasks.some((t) => t.status === "running");
-    const intervalMs = hasRunning ? 1500 : 6000;
+    const intervalMs = hasRunning || queue.length ? 1500 : 5000;
     const timer = window.setInterval(() => {
       void refreshTasks();
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [tasks, refreshTasks, starting]);
+  }, [tasks, queue.length, refreshTasks, starting]);
 
   useEffect(() => {
     if (!selectedTaskId || drawer !== "history") {
@@ -402,29 +411,15 @@ export function JasnaPanel() {
     return Array.from(base);
   }, [info]);
 
-  const { entries, setEntries, current: queue, patchEntry } = useJasnaUploads(setError);
-
-  const controller = useRef<AbortController | null>(null);
+  const { entries, setEntries, uploadRevision } = useJasnaUploads(setError);
   const [gpu, setGpu] = useState("");
   const running = tasks.find((t) => t.status === "running");
-  const pending = entries.filter((e) => e.status !== "completed");
-  const done = entries.length - pending.length;
+  const waiting = queue.filter((q) => !q.error);
   const uploading = entries.find((e) => e.status === "uploading");
-  const eligible = (entry: Entry) =>
-    entry.status !== "completed" && (!!entry.input || !entry.status || entry.status === "uploading");
+  const library = useJasnaLibrary(uploadRevision, tasks, queue);
+  const selected = selection.filter((path) => library.saved.some(([name]) => name === path));
   const canStart =
-    !!info?.exists &&
-    !reconnecting &&
-    !starting &&
-    !running &&
-    !!(entries.length ? pending.some(eligible) : config.input.trim()) &&
-    !previewError;
-  useEffect(
-    () => () => {
-      controller.current?.abort();
-    },
-    [],
-  );
+    !!info?.exists && !starting && !reconnecting && !!(selected.length || config.input.trim()) && !previewError;
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 3500);
@@ -445,93 +440,44 @@ export function JasnaPanel() {
   }, []);
   async function start(imagesOnly = false) {
     if (!canStart) return;
-    const isImage = (name: string) => /\.(png|webp|jpe?g|bmp|tiff?)$/i.test(name);
-    if (imagesOnly && (entries.length ? pending.some((e) => !isImage(e.file.name)) : !isImage(config.input))) {
-      setError("请仅添加图片，混合队列请使用底部开始按钮");
+    const inputs = selected.length ? selected : [config.input.trim()];
+    if (imagesOnly && inputs.some((name) => !/\.(png|webp|jpe?g|bmp|tiff?)$/i.test(name))) {
+      setError("请仅勾选图片，混合队列请使用左下角加入队列按钮");
       return;
     }
     if (config.post_export_action === "shutdown" && !confirm("队列完成后将关闭服务器，确定继续？")) return;
-    // 指定结束动作时，最后一个任务提交后就不能再改变本批次范围。
-    const fixedBatch = config.post_export_action !== "none" ? new Set(pending.map((e) => e.file)) : null;
-    const abort = new AbortController();
-    controller.current = abort;
     setStarting(true);
     setError("");
-    let current: Entry | undefined;
-    const patch = (changes: Partial<Entry>) => {
-      if (current) patchEntry(current.file, changes);
-    };
     try {
-      do {
-        abort.signal.throwIfAborted();
-        const next = { ...config };
-        if (entries.length) {
-          // 每轮读取最新列表，修复上一项时允许后续文件上传和入队。
-          const waiting = queue.current.filter(
-            (e) => eligible(e) && (!imagesOnly || isImage(e.file.name)) && (!fixedBatch || fixedBatch.has(e.file)),
-          );
-          if (!waiting.length) break;
-          current = waiting.find((e) => e.input);
-          if (!current?.input) {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-            continue;
-          }
-          patch({ status: "running", task: undefined, repair: undefined, downloadable: false });
-          next.input = current.input;
-          next.output = localOutput(next.input, config);
-          if (waiting.length > 1) {
-            next.post_export_action = "none";
-            next.post_export_command = "";
-          }
-        }
-        let task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks", {
-          method: "POST",
-          body: jsonBody({ config: next, profile_name: activeProfile }),
-        });
-        setSelectedTaskId(task.id);
-        setSelectedTask(task);
-        let repair: RepairProgress | undefined;
-        for (;;) {
-          repair = repairProgress(task, repair);
-          setTracked(repair);
-          patch({ task: task.id, status: task.status, downloadable: task.downloadable, repair });
-          const snapshot = task;
-          setSelectedTask((prev) => (prev?.id === snapshot.id ? snapshot : prev));
-          setTasks((prev) => [snapshot, ...prev.filter((t) => t.id !== snapshot.id)]);
-          if (task.status !== "running") break;
-          // Hub 重启期间只重试读取同一任务，保留当前进度和后续队列，不重复提交修复。
-          for (;;) {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            abort.signal.throwIfAborted();
-            try {
-              task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + task.id, {
-                signal: abort.signal,
-              });
-              setReconnecting(false);
-              break;
-            } catch (err) {
-              if (!temporaryDisconnect(err)) throw err;
-              setReconnecting(true);
-            }
-          }
-        }
-        if (task.status === "failed") throw new Error("处理失败，请查看日志");
-        if (task.status === "stopped") break;
-        current = undefined;
-      } while (entries.length);
+      const configs = inputs.map((input) => ({
+        ...config,
+        input,
+        output: selected.length ? localOutput(input, config) : config.output,
+      }));
+      await apiFetch(API_PATHS.jasna + "/queue", {
+        method: "POST",
+        body: jsonBody({ configs, profile_name: activeProfile }),
+      });
+      setSelection([]);
+      setNotice("已加入处理队列 · " + inputs.length + " 个文件");
+      await refreshTasks();
     } catch (err) {
-      patch({ status: abort.signal.aborted ? "stopped" : "failed" });
-      if (!abort.signal.aborted) setError(errorMessage(err));
+      setError(errorMessage(err));
     } finally {
       setStarting(false);
-      setReconnecting(false);
-      controller.current = null;
     }
   }
-  const activeEntry = entries.find((e) => e.status === "running");
-  const progress = activeEntry?.repair ?? (tracked && tracked.taskId === running?.id ? tracked : undefined);
-  const finished = !running && !entries.length && tracked?.percent === 100 && tracked.taskId === tasks[0]?.id;
-  const percent = running ? progress?.percent : finished || (done && !pending.length) ? 100 : undefined;
+  async function removeQueued(id: number) {
+    try {
+      await apiFetch(API_PATHS.jasna + "/queue/" + id, { method: "DELETE" });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    await refreshTasks();
+  }
+  const progress = tracked?.taskId === running?.id ? tracked : undefined;
+  const finished = !running && !waiting.length && tracked?.percent === 100 && tracked.taskId === tasks[0]?.id;
+  const percent = running ? progress?.percent : finished ? 100 : undefined;
   function history(id?: string) {
     if (id) setSelectedTaskId(id);
     setDrawer("history");
@@ -544,7 +490,12 @@ export function JasnaPanel() {
         progress={progress}
         entries={entries}
         setEntries={setEntries}
-        busy={starting}
+        library={library}
+        queue={queue}
+        selected={selected}
+        setSelection={setSelection}
+        removeQueued={removeQueued}
+        stop={handleStopTask}
         config={config}
         change={updateField}
         history={history}
@@ -615,34 +566,28 @@ export function JasnaPanel() {
         />
       </section>
       <footer className="js-status">
-        {running ? (
-          <button title="停止处理" onClick={() => void handleStopTask(running.id)}>
-            ■
-          </button>
-        ) : starting ? (
-          <button onClick={() => controller.current?.abort()}>暂停</button>
-        ) : (
-          <button title="开始处理" className="js-primary" disabled={!canStart} onClick={() => void start()}>
-            ▶
-          </button>
-        )}
+        <button
+          title="加入队列"
+          className="js-primary js-enqueue"
+          disabled={!canStart}
+          onClick={() => void start()}
+        >
+          {starting ? "提交中…" : "加入队列"}
+          {selected.length ? " (" + selected.length + ")" : ""}
+        </button>
         <div className="js-progress">
           <span>
             {(reconnecting && "正在重新连接 Hub，等待同步任务状态…") ||
-              running?.input ||
+              running?.input.split("/").pop() ||
               (uploading
                 ? "正在上传 " + uploading.file.name
-                : starting
-                  ? "正在准备文件…"
-                  : !info
-                    ? "正在检测 Jasna…"
+                : waiting.length
+                  ? "等待后台启动下一项"
+                  : selected.length
+                    ? "已选 " + selected.length + " 个文件"
                     : finished
                       ? "修复完成"
-                      : pending.length
-                        ? "等待处理"
-                        : done
-                          ? "队列已完成"
-                          : "未在处理文件")}
+                      : "勾选普通文件后加入队列")}
           </span>
           <div className="js-line">
             {running && progress?.label && (
@@ -663,9 +608,9 @@ export function JasnaPanel() {
         <small>
           队列
           <br />
-          {done} / {entries.length || (running ? 1 : 0)}
+          {waiting.length + (running ? 1 : 0)} 项
         </small>
-        <button onClick={() => history()}>﹥ 日志</button>
+        <button onClick={() => history(running?.id ?? tasks[0]?.id)}>﹥ 日志</button>
       </footer>
       {drawer && (
         <div className="js-mask" onClick={() => setDrawer(null)}>

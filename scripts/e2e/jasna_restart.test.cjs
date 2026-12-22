@@ -38,7 +38,7 @@ async function main() {
     proc.kill("SIGTERM");
     await exit;
   }
-  let hub, worker, browser;
+  let hub, worker, dispatcher, browser;
   async function startHub() {
     hub = run(["scripts/e2e/launch_test_hub.py", work, String(port)]);
     for (let i = 0; i < 150; i++) {
@@ -83,6 +83,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     );
     worker = run(["-m", "server.jasna_service"]);
     await startHub();
+    dispatcher = run(["-m", "server.jasna_queue"]);
     browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome" });
     const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
     const page = await context.newPage();
@@ -98,8 +99,12 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       .locator('input[type="file"]')
       .first()
       .setInputFiles({ name: "测试 #1 + 100%25.MP4", mimeType: "video/mp4", buffer: Buffer.from("ORIGINAL") });
-    await queue.getByText("等待修复", { exact: true }).waitFor();
-    await page.getByTitle("开始处理").click();
+    const library = page.locator(".js-library");
+    const enqueue = page.getByTitle("加入队列", { exact: true });
+    await library.getByText("已上传", { exact: true }).waitFor();
+    assert.equal(await enqueue.isDisabled(), true);
+    await library.getByRole("checkbox").check();
+    await enqueue.click();
     await queue.getByText("35%", { exact: true }).waitFor();
     const tasks = async () => (await (await page.request.get(api + "/tasks")).json()).tasks;
     const [task] = await tasks();
@@ -121,29 +126,58 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       ).status(),
       400,
     );
-    fs.writeFileSync(path.join(work, "finish"), "");
-    await queue.getByText("已完成", { exact: true }).waitFor();
-    assert.deepEqual(runs(), [String(pid)]);
-    assert.equal((await tasks())[0].downloadable, true);
+    // 修复期间继续上传，普通文件不自动排队。勾选后移出其中一项。
+    const upload = queue.locator('input[type="file"]').first();
+    await upload.setInputFiles(
+      ["第二个.mp4", "不处理.mp4"].map((name) => ({ name, mimeType: "video/mp4", buffer: Buffer.from("NEXT") })),
+    );
+    for (const name of ["第二个.mp4", "不处理.mp4"]) await library.getByRole("checkbox", { name }).check();
+    assert.equal((await (await page.request.get(api + "/tasks")).json()).queue.length, 0);
+    await enqueue.click();
+    const dispatch = queue.locator(".js-dispatch");
+    await dispatch.locator(".js-wait").filter({ hasText: "不处理.mp4" }).getByText("移出").click();
+    await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
     await page.reload();
-    const card = page.locator(".js-library .js-item");
+    await dispatch.getByText("第二个.mp4").waitFor();
+    await queue.getByText("35%", { exact: true }).waitFor();
+    assert.deepEqual(runs(), [String(pid)]);
+    // 浏览器离开，Hub 也处于停止状态，第二项仍应被独立调度器执行。
+    await page.goto("about:blank");
+    await stop(hub);
+    fs.writeFileSync(path.join(work, "finish"), "");
+    for (let i = 0; i < 100 && runs().length < 2; i++) await delay(100);
+    assert.equal(runs().length, 2);
+    await startHub();
+    const [second, initial] = await tasks();
+    assert.equal(initial.id, task.id);
+    assert.ok(second.input.endsWith("第二个.mp4"));
+    assert.ok(second.created_at >= initial.finished_at);
+    assert.ok(second.downloadable && initial.downloadable);
+    await page.goto(origin + "/jasna");
+    const card = page.locator(".js-library .js-item").filter({ hasText: "测试 #1" });
     await card.getByText("修复完成", { exact: true }).waitFor();
     assert.equal(await card.count(), 1);
     async function copy(label) {
       const [issued] = await Promise.all([
-        page.waitForResponse(response => response.url() === api + "/download-links"),
+        page.waitForResponse((response) => response.url() === api + "/download-links"),
         card.getByRole("button", { name: label }).click(),
       ]);
       assert.equal(issued.status(), 200);
       const link = origin + (await issued.json()).path;
-      await card.getByRole("status").filter({ hasText: label.slice(2) + "已复制" }).waitFor();
-      await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, link);
+      await card
+        .getByRole("status")
+        .filter({ hasText: label.slice(2) + "已复制" })
+        .waitFor();
+      await page.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, link);
       return link;
     }
     const original = await copy("复制原片直链");
     const result = await copy("复制修复直链");
     // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
-    for (const [url, filename] of [[original, "测试 #1 + 100%25.MP4"], [result, "测试 #1 + 100%25_out.MP4"]]) {
+    for (const [url, filename] of [
+      [original, "测试 #1 + 100%25.MP4"],
+      [result, "测试 #1 + 100%25_out.MP4"],
+    ]) {
       assert.equal(decodeURIComponent(new URL(url).pathname.split("/").pop()), filename);
       const download = page.waitForEvent("download");
       await page.evaluate((href) => {
@@ -176,6 +210,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     fs.writeFileSync(path.join(work, "finish"), "");
     await browser?.close();
     await stop(hub);
+    await stop(dispatcher);
     await stop(worker);
     fs.rmSync(work, { recursive: true, force: true });
   }

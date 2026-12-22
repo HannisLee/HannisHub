@@ -1,36 +1,23 @@
-import { JasnaDownload } from "./jasna-download";
 import type { RepairProgress } from "./jasna-progress";
-import { JasnaLibrary, useJasnaLibrary, FileDownloads } from "./jasna-library";
+import { JasnaLibrary, type Library } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_PATHS } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
 import { errorMessage, formatBytes } from "../../lib/format";
 import { Icon } from "../ui/icon";
-import type { JasnaConfig, JasnaTaskSummary } from "./jasna-config";
+import type { JasnaConfig, JasnaTaskSummary, QueuedFile } from "./jasna-config";
 
 export interface Entry {
-  file: Pick<File, "name" | "size" | "lastModified" | "webkitRelativePath" | "type">;
-  input?: string;
-  status?: JasnaTaskSummary["status"] | "uploading";
-  task?: string;
+  file: File;
+  status?: "uploading" | "stopped" | "failed";
   loaded?: number;
   elapsed?: number;
   speed?: number;
-  downloadable?: boolean;
-  repair?: RepairProgress;
 }
 
-const statuses = {
-  uploading: "上传中",
-  running: "修复中",
-  completed: "已完成",
-  stopped: "已停止",
-  failed: "失败",
-};
-
 async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number, reused: number) => void) {
-  const result = await uploadFileInChunks({
+  await uploadFileInChunks({
     rootIndex: 0,
     directory: "",
     relativePath: file.name,
@@ -40,19 +27,14 @@ async function upload(file: File, signal: AbortSignal, onProgress: (loaded: numb
     signal,
     onProgress,
   });
-  return result.path;
 }
 
 type UpdateQueue = (change: (previous: Entry[]) => Entry[]) => void;
 
 // 上传独立于修复。按文件顺序传输，每个文件仍由分片客户端并发写入。
 export function useJasnaUploads(report: (message: string) => void) {
-  const [entries, renderEntries] = useState<Entry[]>([]);
-  const current = useRef<Entry[]>([]);
-  const setEntries: UpdateQueue = useCallback((change) => {
-    current.current = change(current.current);
-    renderEntries(current.current);
-  }, []);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [uploadRevision, setUploadRevision] = useState(0);
   const patchEntry = useCallback(
     (file: Entry["file"], changes: Partial<Entry>) => {
       setEntries((list) => list.map((entry) => (entry.file === file ? { ...entry, ...changes } : entry)));
@@ -60,11 +42,10 @@ export function useJasnaUploads(report: (message: string) => void) {
     [setEntries],
   );
   const active =
-    entries.find((entry) => entry.status === "uploading")?.file ??
-    entries.find((entry) => !entry.input && !entry.status)?.file;
+    entries.find((entry) => entry.status === "uploading")?.file ?? entries.find((entry) => !entry.status)?.file;
 
   useEffect(() => {
-    if (!(active instanceof File)) return;
+    if (!active) return;
     const abort = new AbortController();
     const patch = (changes: Partial<Entry>) => {
       if (!abort.signal.aborted) patchEntry(active, changes);
@@ -82,11 +63,15 @@ export function useJasnaUploads(report: (message: string) => void) {
       patch({ status: "uploading", loaded: 0, elapsed: 0, speed: 0 });
       interval = window.setInterval(() => patch(sample()), 200);
       try {
-        const input = await upload(active, abort.signal, (bytes, skipped) => {
+        await upload(active, abort.signal, (bytes, skipped) => {
           loaded = bytes;
           reused = skipped;
         });
-        patch({ ...sample(), input, loaded: active.size, status: undefined });
+        // 服务器目录接管已上传的文件，释放浏览器对本地大文件的引用。
+        if (!abort.signal.aborted) {
+          setEntries((list) => list.filter((e) => e.file !== active));
+          setUploadRevision((n) => n + 1);
+        }
       } catch (error) {
         if (abort.signal.aborted) return;
         patch({ ...sample(), status: "failed" });
@@ -102,7 +87,7 @@ export function useJasnaUploads(report: (message: string) => void) {
     };
   }, [active, patchEntry, report]);
 
-  return { entries, setEntries, patchEntry, current };
+  return { entries, setEntries, uploadRevision };
 }
 
 export function localOutput(input: string, config: JasnaConfig) {
@@ -143,7 +128,7 @@ function UploadStats({ entry }: { entry: Entry }) {
       </div>
       <div>
         <dt>预计剩余</dt>
-        <dd>{entry.input ? "00:00" : eta !== null ? clockText(eta) : "—"}</dd>
+        <dd>{eta !== null ? clockText(eta) : "—"}</dd>
       </div>
     </dl>
   );
@@ -156,7 +141,12 @@ export function JasnaQueue({
   setEntries,
   config,
   change,
-  busy,
+  library,
+  queue,
+  selected,
+  setSelection,
+  removeQueued,
+  stop,
   history,
   report,
 }: {
@@ -166,11 +156,19 @@ export function JasnaQueue({
   setEntries: UpdateQueue;
   config: JasnaConfig;
   change: (key: "input" | "output" | "output_pattern", value: string) => void;
-  busy: boolean;
+  library: Library;
+  queue: QueuedFile[];
+  selected: string[];
+  setSelection: (paths: string[]) => void;
+  removeQueued: (id: number) => void;
+  stop: (id: string) => void;
   history: (id?: string) => void;
   report: (s: string) => void;
 }) {
-  const library = useJasnaLibrary(entries, tasks);
+  const running = tasks.find((t) => t.status === "running");
+  const count = queue.filter((q) => !q.error).length + (running ? 1 : 0);
+  const allSelected = library.saved.length > 0 && selected.length === library.saved.length;
+  const basename = (path: string) => path.split("/").pop() || path;
   const picker = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const [server, setServer] = useState(false);
@@ -246,27 +244,69 @@ export function JasnaQueue({
         />
       </div>
       <div className="js-list">
-        {!entries.length && (
+        <section className="js-dispatch">
+          <div className="js-line js-section-title">
+            <strong>
+              处理队列 <b>{count}</b>
+            </strong>
+            <button onClick={() => history()}>历史</button>
+          </div>
+          {!running && !queue.length && <p>队列为空，勾选下方文件后点击「加入队列」</p>}
+          {running && (
+            <div className="js-item" data-stage="running">
+              <strong title={running.input}>{basename(running.input)}</strong>
+              <div className="js-line js-file-meta">
+                <span className="js-stage">{progress?.label || "修复中"}</span>
+                <button onClick={() => history(running.id)}>日志</button>
+                <button title="停止处理" onClick={() => stop(running.id)}>
+                  停止当前
+                </button>
+              </div>
+              <div className="js-line js-meter js-repair">
+                <progress aria-label="修复进度" max={100} value={progress?.percent} />
+                <output>{progress ? progress.percent + "%" : "…"}</output>
+              </div>
+            </div>
+          )}
+          {queue.map((item) => (
+            <div className="js-line js-wait" key={item.id}>
+              <div>
+                <strong title={item.input}>{basename(item.input)}</strong>
+                <small>
+                  {item.error || (item.submitted ? "正在启动" : "等待处理")} · {item.profile}
+                </small>
+              </div>
+              <button disabled={item.submitted !== null} onClick={() => removeQueued(item.id)}>
+                移出
+              </button>
+            </div>
+          ))}
+        </section>
+        <div className="js-line js-section-title">
+          <strong title="~/jasna/file/">
+            普通文件 <b>{library.saved.length + entries.length}</b>
+          </strong>
+          <button
+            disabled={!library.saved.length}
+            onClick={() => setSelection(allSelected ? [] : library.saved.map(([path]) => path))}
+          >
+            {allSelected ? "取消全选" : "全选"}
+          </button>
+          <button onClick={() => library.refresh((n) => n + 1)}>刷新</button>
+        </div>
+        {!entries.length && !library.saved.length && (
           <button className="js-drop" onClick={() => picker.current?.click()}>
-            拖放文件到这里
+            拖放文件到这里 · 单文件最大 20 GB
             <br />
-            添加后自动上传
-            <br />
-            单文件最大 20 GB
+            仅上传，不自动入队
           </button>
         )}
         {entries.map((entry, i) => {
           const loaded = entry.loaded ?? 0;
-          const uploaded = !!entry.input;
-          const percent = uploaded ? 100 : Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
-          const uploading = entry.status === "uploading";
-          const retry = !uploaded && (entry.status === "stopped" || entry.status === "failed");
-          const running = entry.status === "running";
-          const stage = uploaded
-            ? entry.status
-              ? statuses[entry.status]
-              : "等待修复"
-            : uploading
+          const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
+          const retry = entry.status === "stopped" || entry.status === "failed";
+          const stage =
+            entry.status === "uploading"
               ? loaded >= entry.file.size
                 ? "确认完整性"
                 : "上传中"
@@ -275,34 +315,24 @@ export function JasnaQueue({
                   ? "上传失败"
                   : "已暂停"
                 : "等待上传";
-          const repair = entry.status === "completed" ? 100 : entry.repair?.percent;
           return (
             <div className="js-item" key={i} data-stage={entry.status}>
               <div className="js-line js-file-head">
                 <Icon name={entry.file.type.startsWith("image/") ? "file" : "video"} />
+                <strong className="js-upload-name">{entry.file.name}</strong>
                 <button
-                  className="js-name"
-                  title={entry.input || entry.file.name}
-                  onClick={() => entry.task && history(entry.task)}
+                  className="js-transfer"
+                  onClick={() =>
+                    setEntries((list) =>
+                      list.map((e) =>
+                        e.file === entry.file ? { ...e, status: retry ? undefined : "stopped" } : e,
+                      ),
+                    )
+                  }
                 >
-                  {entry.file.name}
+                  {retry ? (entry.status === "failed" ? "重试" : "继续") : "暂停"}
                 </button>
-                {!uploaded && (
-                  <button
-                    className="js-transfer"
-                    onClick={() =>
-                      setEntries((list) =>
-                        list.map((e) =>
-                          e.file === entry.file ? { ...e, status: retry ? undefined : "stopped" } : e,
-                        ),
-                      )
-                    }
-                  >
-                    {retry ? (entry.status === "failed" ? "重试" : "继续") : "暂停"}
-                  </button>
-                )}
                 <button
-                  disabled={running}
                   title="移除"
                   onClick={() => setEntries((list) => list.filter((e) => e.file !== entry.file))}
                 >
@@ -310,104 +340,65 @@ export function JasnaQueue({
                 </button>
               </div>
               <div className="js-line js-file-meta">
-                <span className="js-stage">{running && entry.repair?.label ? entry.repair.label : stage}</span>
+                <span className="js-stage">{stage}</span>
                 <small>
-                  {!uploaded && (loaded ? formatBytes(loaded) : "0 B") + " / "}
+                  {(loaded ? formatBytes(loaded) : "0 B") + " / "}
                   {formatBytes(entry.file.size)}
                 </small>
               </div>
               <div className="js-line js-meter">
                 <span>上传</span>
-                <progress
-                  aria-label={entry.file.name + " 上传进度"}
-                  max={entry.file.size || 1}
-                  value={uploaded ? entry.file.size || 1 : loaded}
-                />
+                <progress aria-label={entry.file.name + " 上传进度"} max={entry.file.size || 1} value={loaded} />
                 <output>{percent}%</output>
               </div>
-              {uploaded && (
-                <div className="js-line js-meter js-repair">
-                  <span>修复</span>
-                  <progress
-                    aria-label={entry.file.name + " 修复进度"}
-                    max={100}
-                    value={running ? repair : (repair ?? 0)}
-                  />
-                  <output>{running && repair === undefined ? "…" : (repair ?? 0) + "%"}</output>
-                </div>
-              )}
-              {entry.file instanceof File && <UploadStats entry={entry} />}
-              {entry.input && library.groups.has(entry.input) ? (
-                <FileDownloads group={library.groups.get(entry.input)} />
-              ) : (
-                entry.downloadable &&
-                entry.task && (
-                  <JasnaDownload
-                    id={entry.task}
-                    filename={tasks.find((t) => t.id === entry.task)?.output || entry.file.name}
-                  />
-                )
-              )}
-              {entry.status === "completed" && !entry.downloadable && (
-                <small>未检测到可下载的输出文件，请查看日志</small>
-              )}
+              <UploadStats entry={entry} />
             </div>
           );
         })}
         <JasnaLibrary
           library={library}
           tasks={tasks}
-          progress={progress}
+          selected={selected}
+          setSelection={setSelection}
           history={history}
-          enqueue={(item) =>
-            setEntries((list) => (list.some((e) => e.input === item.input) ? list : [...list, item]))
-          }
         />
       </div>
-      <small>队列中有 {entries.length} 个项目</small>
-      {entries.length > 0 && <small>添加后自动上传至 ~/jasna/file/，断线后 24 小时内重新添加原文件可续传。</small>}
-      <div className="js-line js-actions">
-        <button onClick={() => history()}>历史</button>
-        <button onClick={() => setEntries((list) => list.filter((e) => e.status !== "completed"))}>
-          ✓ 清除已完成
-        </button>
-        <button disabled={busy} onClick={() => setEntries(() => [])}>
-          清空队列
-        </button>
-      </div>
-      {!entries.length && (
-        <>
-          <button className="js-link" onClick={() => setServer(!server)}>
-            服务器路径 {server ? "−" : "＋"}
-          </button>
-          {(server || config.input) && (
-            <input
-              aria-label="服务器路径"
-              placeholder="服务器文件或文件夹"
-              value={config.input}
-              onChange={(e) => change("input", e.target.value)}
-            />
-          )}
-        </>
-      )}
       <div className="js-line">
-        <strong>输出位置</strong>
-        <button aria-pressed={!config.output} onClick={() => change("output", "")}>
-          与输入相同
+        <button className="js-link" onClick={() => setServer(!server)}>
+          服务器路径 {server ? "−" : "＋"}
         </button>
+        <small>~/jasna/file/</small>
       </div>
-      <JasnaPath
-        label="输出位置"
-        placeholder={entries.length ? "~/jasna/file/ 下的原文件目录" : "服务器输出文件或目录"}
-        value={config.output}
-        onChange={(v) => change("output", v)}
-      />
-      <strong>默认输出文件名模板</strong>
-      <input
-        aria-label="默认输出文件名模板"
-        value={config.output_pattern}
-        onChange={(e) => change("output_pattern", e.target.value)}
-      />
+      {(server || config.input) && (
+        <input
+          aria-label="服务器路径"
+          disabled={!!selected.length}
+          placeholder="服务器文件或文件夹"
+          value={config.input}
+          onChange={(e) => change("input", e.target.value)}
+        />
+      )}
+      <details className="js-output-settings">
+        <summary>输出设置 · {config.output ? "自定义位置" : "与输入相同"}</summary>
+        <div className="js-line">
+          <strong>输出位置</strong>
+          <button aria-pressed={!config.output} onClick={() => change("output", "")}>
+            与输入相同
+          </button>
+        </div>
+        <JasnaPath
+          label="输出位置"
+          placeholder={selected.length ? "~/jasna/file/ 下的原文件目录" : "服务器输出文件或目录"}
+          value={config.output}
+          onChange={(v) => change("output", v)}
+        />
+        <strong>默认输出文件名模板</strong>
+        <input
+          aria-label="默认输出文件名模板"
+          value={config.output_pattern}
+          onChange={(e) => change("output_pattern", e.target.value)}
+        />
+      </details>
     </aside>
   );
 }

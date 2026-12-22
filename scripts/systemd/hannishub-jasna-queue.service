@@ -1,0 +1,12 @@
+[Unit]
+Description=HannisHub Jasna 持久队列调度器
+
+[Service]
+Type=exec
+WorkingDirectory=%h/run/HannisHub
+ExecStart=%h/miniconda3/envs/llama-manager/bin/python -m server.jasna_queue
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

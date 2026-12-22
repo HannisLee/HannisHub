@@ -3,9 +3,8 @@ import { useEffect, useState } from "react";
 import { API_PATHS, ApiError, apiFetch } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
 import type { FileManagerDirectoryResponse, FileManagerEntry } from "../../lib/types";
-import type { JasnaTaskSummary } from "./jasna-config";
-import type { RepairProgress } from "./jasna-progress";
-import type { Entry } from "./jasna-queue";
+import type { JasnaTaskSummary, QueuedFile } from "./jasna-config";
+
 import { Icon } from "../ui/icon";
 
 type SavedFile = FileManagerEntry & { absolute: string };
@@ -117,11 +116,10 @@ export function FileDownloads({ group }: { group?: FileGroup }) {
   );
 }
 
-export function useJasnaLibrary(entries: Entry[], tasks: JasnaTaskSummary[]) {
+export function useJasnaLibrary(uploadRevision: number, tasks: JasnaTaskSummary[], queue: QueuedFile[]) {
   const [files, setFiles] = useState<SavedFile[]>([]);
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
-  const uploads = entries.map((e) => e.input).join("\n");
   const latest = tasks[0]?.id + "/" + tasks[0]?.status;
   useEffect(() => {
     const controller = new AbortController();
@@ -147,89 +145,76 @@ export function useJasnaLibrary(entries: Entry[], tasks: JasnaTaskSummary[]) {
       window.removeEventListener("focus", update);
       window.clearInterval(timer);
     };
-  }, [revision, uploads, latest]);
-  const queued = entries.flatMap((e) => (e.input ? [e.input] : []));
+  }, [revision, uploadRevision, latest]);
+  const queued = [
+    ...tasks.filter((t) => t.status === "running").map((t) => t.input),
+    ...queue.map((q) => q.input),
+  ];
   const groups = groupFiles(files, tasks, queued);
   const saved = [...groups].filter(([path]) => !queued.includes(path));
   return { groups, saved, error, refresh, files };
 }
 
+export type Library = ReturnType<typeof useJasnaLibrary>;
+
 export function JasnaLibrary({
   library,
   tasks,
-  progress,
+  selected,
+  setSelection,
   history,
-  enqueue,
 }: {
-  library: ReturnType<typeof useJasnaLibrary>;
+  library: Library;
   tasks: JasnaTaskSummary[];
-  progress?: RepairProgress;
+  selected: string[];
+  setSelection: (paths: string[]) => void;
   history: (id: string) => void;
-  enqueue: (entry: Entry) => void;
 }) {
-  const { saved, error, refresh, files } = library;
+  const { saved, files, error } = library;
   return (
     <section className="js-library">
-      <div className="js-line">
-        <strong>~/jasna/file/</strong>
-        <button onClick={() => refresh((n) => n + 1)}>刷新</button>
-      </div>
       {error && <small role="alert">{error}</small>}
       {saved.map(([path, group]) => {
-        const f = group.file ?? files.find((file) => file.absolute === path);
-        if (!f) return null;
-        const task = tasks.find((t) => t.input === f.absolute);
-        const active = task?.status === "running";
-        const repair = progress?.taskId === task?.id ? progress : undefined;
-        const result = group.results.length > 0;
-        const image = /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(f.name);
+        const file = group.file ?? files.find((f) => f.absolute === path);
+        if (!file) return null;
+        const task = tasks.find((t) => t.input === path);
+        const checked = selected.includes(path);
+        const failed = task?.status === "failed" || task?.status === "stopped";
         return (
           <div
+            key={path}
             className="js-item"
-            key={f.absolute}
-            data-stage={active ? "running" : result ? "completed" : undefined}
+            data-selected={checked}
+            data-stage={failed ? "failed" : group.results.length ? "completed" : undefined}
           >
-            <strong title={f.absolute}>{f.name}</strong>
+            <label className="js-pick" title={path}>
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => setSelection(checked ? selected.filter((s) => s !== path) : [...selected, path])}
+              />
+              <strong>{file.name}</strong>
+            </label>
             <div className="js-line js-file-meta">
-              <span>{active ? repair?.label || "修复中" : result ? "修复完成" : "已保存"}</span>
+              <span className="js-stage">
+                {failed
+                  ? task.status === "failed"
+                    ? "修复失败"
+                    : "已停止"
+                  : group.results.length
+                    ? "修复完成"
+                    : "已上传"}
+              </span>
               <small>
-                {formatBytes(f.size)} ·{" "}
-                {new Date(f.modified * 1000).toLocaleString("zh-CN", {
+                {formatBytes(file.size)} ·{" "}
+                {new Date(file.modified * 1000).toLocaleString("zh-CN", {
                   month: "numeric",
                   day: "numeric",
                   hour: "2-digit",
                   minute: "2-digit",
                 })}
               </small>
-            </div>
-            {active && (
-              <div className="js-line js-meter js-repair">
-                <span>修复</span>
-                <progress aria-label={f.name + " 修复进度"} max={100} value={repair?.percent} />
-                <output>{repair ? repair.percent + "%" : "…"}</output>
-              </div>
-            )}
-            <div className="js-line">
               {task && <button onClick={() => history(task.id)}>日志</button>}
-              {!active && (
-                <button
-                  onClick={() =>
-                    enqueue({
-                      input: f.absolute,
-                      loaded: f.size,
-                      file: {
-                        name: f.name,
-                        size: f.size,
-                        lastModified: f.modified * 1000,
-                        webkitRelativePath: "",
-                        type: image ? "image/*" : "video/*",
-                      },
-                    })
-                  }
-                >
-                  加入队列
-                </button>
-              )}
             </div>
             <FileDownloads group={group} />
           </div>

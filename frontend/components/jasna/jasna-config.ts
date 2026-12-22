@@ -113,6 +113,19 @@ export interface JasnaInfo {
   default_config: JasnaConfig;
 }
 
+export interface QueuedFile {
+  id: number;
+  input: string;
+  profile: string;
+  submitted: number | null;
+  error: string | null;
+}
+
+export interface TaskList {
+  tasks: JasnaTaskSummary[];
+  queue: QueuedFile[];
+}
+
 export interface JasnaTaskSummary {
   id: string;
   owner: string;

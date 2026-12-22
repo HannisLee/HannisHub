@@ -124,10 +124,6 @@
   border-color: var(--accent);
   background: var(--base);
 }
-.js-queue .js-actions {
-  justify-content: flex-end;
-  gap: 5px;
-}
 .js-queue button:not(.js-primary) {
   font-size: 13px;
   min-height: 26px;
@@ -516,18 +512,6 @@
 .js-item:is([data-stage="uploading"], [data-stage="running"]) {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--color-border));
 }
-.js-item .js-line button.js-name {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  flex: 1;
-  padding: 0;
-  text-align: left;
-  background: transparent;
-  font-size: 14px;
-  font-weight: 600;
-}
 .js-item .js-file-meta {
   margin: 10px 0;
   color: var(--muted);
@@ -681,17 +665,8 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.js-library > .js-line {
-  margin: 6px 0 10px;
-  color: var(--muted);
-}
 .js-library .js-item {
   min-height: 0;
-}
-.js-library .js-item > strong {
-  display: block;
-  overflow-wrap: anywhere;
-  font-size: 14px;
 }
 .js-library .js-file-meta {
   flex-wrap: wrap;
@@ -699,10 +674,6 @@
 }
 .js-library .js-meter {
   margin-bottom: 10px;
-}
-.js-list:has(.js-library .js-item) button.js-drop {
-  height: 72px;
-  margin-top: 0;
 }
 .js-client .js-result-download {
   justify-content: center;
@@ -763,4 +734,110 @@
 }
 .js-direct small[role="status"] {
   color: var(--accent);
+}
+.js-list .js-section-title {
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.js-section-title strong {
+  flex: 1;
+  font-size: 14px;
+}
+.js-section-title b {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--fill);
+  font-size: 12px;
+}
+.js-dispatch {
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+.js-dispatch .js-item {
+  min-height: 0;
+}
+.js-dispatch .js-stage {
+  flex: 1;
+}
+.js-wait {
+  padding: 9px 10px;
+  margin-bottom: 5px;
+  background: var(--base);
+  border-radius: 7px;
+}
+.js-wait small {
+  display: block;
+  margin-top: 4px;
+}
+.js-queue .js-list button.js-drop {
+  height: 60px;
+  margin: 0 0 10px;
+  width: 100%;
+  border-style: dashed;
+  color: var(--muted);
+}
+.js-pick {
+  display: flex;
+  align-items: flex-start;
+  cursor: pointer;
+  gap: 9px;
+  line-height: 1.45;
+}
+.js-pick strong,
+.js-upload-name,
+.js-dispatch strong {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.js-pick input[type="checkbox"] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 2px 0;
+  accent-color: var(--accent);
+}
+.js-library .js-item[data-selected="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--base));
+}
+.js-client .js-status button.js-enqueue {
+  width: auto;
+  min-width: 100px;
+  padding-inline: 14px;
+  font-weight: 600;
+  border-radius: 9px;
+}
+
+.js-output-settings summary {
+  margin: 0;
+  padding: 8px 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+.js-output-settings > :not(summary) {
+  margin-bottom: 7px;
+}
+.js-output-settings > input {
+  width: 100%;
+}
+.js-dispatch .js-file-meta {
+  flex-wrap: wrap;
+}
+.js-dispatch .js-stage {
+  min-width: 100px;
+}
+@media (max-width: 760px) {
+  .js-queue .js-list {
+    max-height: 60dvh;
+  }
+  .js-client .js-status button.js-enqueue {
+    min-width: 84px;
+    padding-inline: 9px;
+    font-size: 13px;
+  }
 }
