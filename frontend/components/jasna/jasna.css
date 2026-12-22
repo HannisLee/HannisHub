@@ -1,0 +1,517 @@
+.shell-content:has(> .jasna-client) {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.content-container.jasna-client {
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+  flex: 1;
+}
+.js-client {
+  --fill: var(--color-surface-hover);
+  --base: var(--color-surface);
+  --accent: var(--color-brand);
+  --muted: var(--color-text-secondary);
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(302px, 32%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  position: relative;
+  font-size: 15px;
+}
+.js-client :is(input, select) {
+  min-height: 32px;
+  min-width: 0;
+  background-color: var(--fill);
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+.js-client input:focus,
+.js-client select:focus {
+  border-color: var(--accent);
+}
+.js-client button:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--fill);
+  color: inherit;
+  min-height: 32px;
+  padding: 4px 11px;
+  border: none;
+  border-radius: 5px;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.js-client button:not(.button):hover:not(:disabled) {
+  filter: brightness(1.25);
+}
+.js-client button:is(.js-primary, [aria-pressed="true"]) {
+  background: var(--accent);
+  color: var(--color-on-light);
+}
+.js-client button.js-primary {
+  width: 100%;
+  min-height: 37px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.js-client button svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.js-line,
+.js-row,
+.js-status,
+.js-level,
+.js-range,
+.js-radios,
+.js-radios label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.js-line,
+.js-row {
+  justify-content: space-between;
+}
+.js-client :is(small, p, summary) {
+  font-size: 13px;
+  color: var(--muted);
+}
+.js-client summary {
+  cursor: pointer;
+  margin: 16px 0;
+}
+.js-queue,
+.js-options {
+  min-width: 0;
+  overflow: auto;
+  padding: 16px 14px;
+}
+.js-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  border-right: 4px solid var(--color-border);
+  font-size: 13px;
+}
+.js-queue > * {
+  flex-shrink: 0;
+}
+.js-queue > .js-line:first-child button {
+  height: 38px;
+}
+.js-list {
+  flex: 1 0 148px;
+  overflow: auto;
+  padding-top: 10px;
+}
+.js-list button.js-drop {
+  border: 1px solid var(--color-control-border);
+  width: 98%;
+  margin: 20px 1% 0;
+  height: clamp(100px, 16vh, 175px);
+  background: none;
+  line-height: 1.45;
+}
+.js-list button.js-drop:hover {
+  border-color: var(--accent);
+  background: var(--base);
+}
+.js-list button.js-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  text-align: left;
+}
+.js-list > .js-line {
+  margin-bottom: 5px;
+}
+.js-queue .js-actions {
+  justify-content: flex-end;
+  gap: 5px;
+}
+.js-queue button:not(.js-primary) {
+  font-size: 13px;
+  min-height: 26px;
+  padding: 3px 9px;
+}
+.js-queue button.js-link {
+  align-self: flex-start;
+  color: var(--muted);
+  background: none;
+  padding: 0;
+}
+.js-toolbar {
+  gap: 4px;
+}
+.js-toolbar select {
+  width: min(40%, 200px);
+  margin-right: auto;
+  height: 38px;
+}
+.js-toolbar button:not(.button) {
+  background: none;
+  font-size: 20px;
+  padding: 4px 7px;
+}
+.js-toolbar button:not(.button):hover {
+  background: var(--fill);
+}
+.js-level {
+  margin: 18px 0 9px;
+}
+.js-segments {
+  display: flex;
+  border: 2px solid var(--color-control-border);
+  gap: 5px;
+  background: var(--color-border);
+  border-radius: 5px;
+}
+.js-segments button:not(.button) {
+  flex: 1;
+  border-radius: 3px;
+  padding: 2px 6px;
+  min-height: 27px;
+  font-size: 15px;
+}
+.js-fields {
+  padding-top: 12px;
+}
+.js-models,
+.js-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+  margin-bottom: 10px;
+}
+.js-models label,
+.js-group,
+.js-pair > .js-row {
+  background: var(--base);
+  border-radius: 7px;
+  padding: 0 12px;
+}
+.js-models label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  font-size: 16px;
+}
+.js-models label:last-child {
+  grid-column: 1/-1;
+}
+.js-models label:has(:checked) {
+  border-color: var(--accent);
+  background: var(--fill);
+}
+.js-models span {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 13px;
+}
+.js-client input[type="radio"] {
+  width: 21px;
+  height: 21px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.js-row {
+  min-height: 39px;
+}
+.js-group .js-row,
+.js-row.js-group,
+.js-pair .js-row {
+  min-height: 46px;
+}
+.js-group {
+  margin: 6px 0;
+}
+.js-group :is(input, select) {
+  background-color: var(--color-bg);
+}
+.js-row small {
+  margin-left: 6px;
+  font-size: 11px;
+  cursor: help;
+}
+.js-row select,
+.js-row input[type="number"] {
+  max-width: 54%;
+  width: 170px;
+  font-size: 14px;
+}
+.js-row:has(select[aria-label="模型"]) select {
+  width: 280px;
+}
+.js-row input[type="number"] {
+  width: 115px;
+}
+.js-row .js-line {
+  justify-content: flex-end;
+  max-width: 55%;
+}
+.js-row.wide {
+  display: grid;
+  gap: 5px;
+  margin: 12px 0 5px;
+}
+.js-client input[role="switch"] {
+  appearance: none;
+  cursor: pointer;
+  width: 37px;
+  min-height: 19px;
+  height: 19px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--color-control-border);
+  padding: 2px;
+  margin: 0;
+  flex: none;
+}
+.js-client input[role="switch"]::before {
+  display: block;
+  content: "";
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--color-control-light);
+}
+.js-client input[role="switch"]:checked {
+  background: var(--accent);
+}
+.js-client input[role="switch"]:checked::before {
+  transform: translateX(18px);
+}
+.js-range {
+  width: min(49%, 260px);
+}
+.js-group .js-range {
+  width: min(50%, 215px);
+}
+.js-range input[type="range"] {
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  min-height: 20px;
+  background: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.js-range output {
+  min-width: 44px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.js-radios {
+  flex-wrap: wrap;
+  gap: 18px;
+  font-size: 14px;
+}
+.js-radios label:has(:disabled) {
+  opacity: 0.45;
+}
+.js-pair {
+  margin-top: 14px;
+}
+.js-status {
+  grid-column: 1/-1;
+  border-top: 2px solid var(--color-border);
+  gap: clamp(12px, 2.6vw, 46px);
+  padding: 10px 14px;
+  background: var(--color-surface-soft);
+}
+.js-status button:first-child {
+  width: 66px;
+  min-height: 44px;
+  border-radius: 25px;
+}
+.js-progress {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+}
+.js-progress > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.js-progress progress {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+.js-status .js-gpu {
+  color: var(--color-success);
+  background: var(--base);
+  padding: 9px;
+  border-radius: 6px;
+  white-space: pre;
+}
+.js-mask {
+  position: absolute;
+  inset: 0;
+  background: #0007;
+  z-index: 5;
+  display: flex;
+  justify-content: flex-end;
+}
+.js-drawer {
+  width: min(100%, 650px);
+  overflow: auto;
+  padding: 16px;
+  background: var(--base);
+}
+.js-drawer > .js-line {
+  margin-bottom: 15px;
+  flex-wrap: wrap;
+}
+.js-toast {
+  position: absolute;
+  bottom: 80px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--fill);
+  padding: 6px 10px;
+  border-radius: 6px;
+  z-index: 6;
+  border: 1px solid var(--accent);
+  max-width: 94%;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 940px) {
+  .js-status .js-gpu {
+    display: none;
+  }
+  .js-client {
+    grid-template-columns: minmax(265px, 32%) minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .js-client {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .js-options,
+  .js-queue {
+    overflow: visible;
+    flex: none;
+    padding: 10px;
+  }
+  .js-queue {
+    border-right: 0;
+    border-bottom: 2px solid var(--color-border);
+    gap: 5px;
+  }
+  .js-list {
+    flex: none;
+    max-height: 155px;
+    padding: 0;
+  }
+  .js-list button.js-drop {
+    height: 80px;
+    margin: 5px 0;
+    width: 100%;
+  }
+  .js-status {
+    position: sticky;
+    bottom: 0;
+    gap: 10px;
+    margin-top: auto;
+    padding: 7px;
+    z-index: 2;
+  }
+  .js-status small:first-of-type {
+    display: none;
+  }
+  .js-toolbar {
+    flex-wrap: wrap;
+    gap: 1px;
+  }
+  .js-toolbar select {
+    width: 33%;
+  }
+  .js-toolbar button:not(.button) {
+    padding: 3px 5px;
+  }
+  .js-row {
+    font-size: 14px;
+  }
+  .js-row small {
+    display: none;
+  }
+  .js-pair {
+    grid-template-columns: 1fr;
+  }
+  .js-mask,
+  .js-toast {
+    position: fixed;
+  }
+  .js-models label {
+    padding: 8px;
+    font-size: 14px;
+  }
+  .js-range {
+    max-width: 48%;
+  }
+  .js-group .js-range {
+    gap: 3px;
+  }
+  .js-group .js-range output {
+    min-width: 32px;
+  }
+}
+.js-row .js-line.js-path {
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+.js-row .js-line input[type="number"] {
+  max-width: 80%;
+  padding: 0 6px;
+}
+.js-client button.js-entry {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.js-drawer p {
+  overflow-wrap: anywhere;
+}
+.js-client .js-drawer select {
+  width: 100%;
+  max-width: none;
+}
+.js-row.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+.js-client .js-path input {
+  flex: 1;
+}
+.js-client .js-path button {
+  flex-shrink: 0;
+}
+.js-client .js-drawer .js-line {
+  max-width: 100%;
+  justify-content: space-between;
+}

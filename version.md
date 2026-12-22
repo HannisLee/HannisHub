@@ -1914,3 +1914,8 @@
   - 后端新增 `server/jasna_manager.py` 并在 `app.py` 挂载 `/jasna` 页面与 `/api/jasna/info`、`/api/jasna/activate`、`/api/jasna/profiles*`、`/api/jasna/preview-command`、`/api/jasna/tasks*` 接口：完整覆盖 `jasna --help` 的视频修复（LTX 全系列与 BasicVSR++）、二次修复（RTX Super Res / UNet 4x / TVAI）、全画面超分（RTX / SPAN / RealPLKSR / DLSS5）、检测与 VR、编码/补帧/去隔行/LUT/锐化、SD 1.5 图片修复、HLS 串流、硬件及导出后动作参数；支持按账号在 SQLite `user_settings` 保存/切换/删除多个配置文件预设，以及后台任务运行与实时日志查看。
   - 前端新增 `frontend/app/jasna/page.tsx`、`frontend/components/jasna/jasna-config.ts`、`frontend/components/jasna/jasna-panel.tsx`，在 `frontend/components/ui/icon.tsx` 新增 `video` 图标并在 `frontend/lib/navigation.ts` 侧栏「模型管理」分组新增「Jasna 修复」入口；默认以 LTX 模型为主，支持配置文件切换/保存/另存为/JSON 导入导出、许可证在线激活与实时 CLI 命令预览。
   - 新增 `tests/test_jasna_manager.py` 单元测试，完成前端构建、重启 `hannishub.service` 并同步更新 `spec.md`。
+
+### v0.3.81 — 2026-12-22
+- 按桌面 GUI 重排 Jasna 客户端，沿用 HannisHub 配色，左侧为文件队列与输出位置，右侧提供预设、简洁／高级／专家模式和模型、检测、放大、输出、图片五个参数页，窄屏将文件区置顶。
+- 支持本地多选、文件夹添加、拖放和按序上传处理，复用文件管理的上传与目录浏览接口，保留服务器路径输入及 CLI 命令预览。
+- 底部集中显示开始、停止、进度、GPU 与显存、队列和日志，历史与工具使用侧边抽屉。桌面端独有且当前 CLI 未提供的设置标为不可用。

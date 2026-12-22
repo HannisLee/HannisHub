@@ -2325,67 +2325,13 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
 }
 
 /* ===== Jasna 视频修复页面 ===== */
-.jasna-page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.jasna-header-actions,
-.jasna-btn-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.jasna-inline-card {
-  border-color: var(--accent, var(--brand));
-}
-
-.jasna-profile-bar {
-  padding: 14px 18px;
-}
-
-.jasna-profile-row {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.jasna-profile-select {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 260px;
-}
-
-.jasna-profile-select-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.jasna-profile-select-line select {
-  min-width: 210px;
-}
-
-.jasna-profile-buttons {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .jasna-save-as {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--color-border);
 }
 
 .jasna-save-as input {
@@ -2393,64 +2339,12 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
   min-width: 200px;
 }
 
-.jasna-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 8px;
-}
-
-.jasna-tab {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-muted, var(--muted));
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.jasna-tab:hover {
-  background: var(--surface-2, rgba(128, 128, 128, 0.08));
-  color: var(--text);
-}
-
-.jasna-tab.is-active {
-  background: var(--surface-2, rgba(128, 128, 128, 0.14));
-  border-color: var(--border);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.jasna-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(320px, 0.95fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.jasna-main-col,
-.jasna-side-col {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.jasna-side-col {
-  position: sticky;
-  top: 16px;
-}
-
 .jasna-check-field {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   padding: 8px 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
   cursor: pointer;
   background: var(--surface-2, rgba(128, 128, 128, 0.04));
@@ -2485,7 +2379,7 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
   padding: 12px;
   border-radius: 8px;
   background: var(--surface-2, rgba(15, 23, 42, 0.06));
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-border);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   line-height: 1.5;
@@ -2511,7 +2405,7 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
 
 .jasna-task-item {
   padding: 10px 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
   cursor: pointer;
   display: flex;
@@ -2570,13 +2464,4 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
   word-break: break-word;
   height: 260px;
   overflow: auto;
-}
-
-@media (max-width: 1080px) {
-  .jasna-layout {
-    grid-template-columns: 1fr;
-  }
-  .jasna-side-col {
-    position: static;
-  }
 }
