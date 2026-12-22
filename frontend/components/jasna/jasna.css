@@ -707,3 +707,24 @@
   height: 72px;
   margin-top: 0;
 }
+.js-client .js-result-download {
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 14px;
+  background: var(--accent);
+  color: var(--color-on-light);
+  border-radius: 6px;
+  font-weight: 600;
+  min-height: 36px;
+}
+.js-item .js-result-download {
+  width: 100%;
+  margin-top: 10px;
+}
+.js-client .js-result-download:hover {
+  filter: brightness(1.12);
+  text-decoration: none;
+}
+.js-library .js-item > .js-line:last-of-type {
+  flex-wrap: wrap;
+}

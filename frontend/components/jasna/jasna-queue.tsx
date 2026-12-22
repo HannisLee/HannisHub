@@ -1,3 +1,4 @@
+import { JasnaDownload } from "./jasna-download";
 import type { RepairProgress } from "./jasna-progress";
 import { JasnaLibrary } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
@@ -27,20 +28,6 @@ const statuses = {
   stopped: "已停止",
   failed: "失败",
 };
-
-export function JasnaDownload({ id }: { id: string }) {
-  return (
-    <a
-      className="js-download"
-      href={API_PATHS.jasna + "/tasks/" + encodeURIComponent(id) + "/download"}
-      download
-      title="下载处理结果"
-    >
-      <Icon name="download" />
-      下载
-    </a>
-  );
-}
 
 async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number, reused: number) => void) {
   const result = await uploadFileInChunks({
@@ -299,7 +286,6 @@ export function JasnaQueue({
                 >
                   {entry.file.name}
                 </button>
-                {entry.downloadable && entry.task && <JasnaDownload id={entry.task} />}
                 {!uploaded && (
                   <button
                     className="js-transfer"
@@ -350,6 +336,12 @@ export function JasnaQueue({
                 </div>
               )}
               {entry.file instanceof File && <UploadStats entry={entry} />}
+              {entry.downloadable && entry.task && (
+                <JasnaDownload
+                  id={entry.task}
+                  filename={tasks.find((t) => t.id === entry.task)?.output || entry.file.name}
+                />
+              )}
               {entry.status === "completed" && !entry.downloadable && (
                 <small>未检测到可下载的输出文件，请查看日志</small>
               )}

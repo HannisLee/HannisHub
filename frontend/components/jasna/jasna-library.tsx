@@ -1,3 +1,4 @@
+import { JasnaDownload } from "./jasna-download";
 import { useEffect, useState } from "react";
 import { API_PATHS, ApiError, apiFetch } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
@@ -96,7 +97,9 @@ export function JasnaLibrary({
         const task = tasks.find((t) => t.input === f.absolute);
         const active = task?.status === "running";
         const repair = progress?.taskId === task?.id ? progress : undefined;
-        const result = tasks.find((t) => t.output === f.absolute && t.status === "completed");
+        const result = tasks.find((t) => t.output === f.absolute && t.downloadable);
+        // 文件也可作为下一次修复的输入，成片卡片始终下载自身对应的版本。
+        const download = result ?? (task?.downloadable ? task : undefined);
         const image = /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(f.name);
         return (
           <div
@@ -145,11 +148,14 @@ export function JasnaLibrary({
                   加入队列
                 </button>
               )}
-              <a className="js-download" download href={f.download_url}>
-                <Icon name="download" />
-                下载
-              </a>
+              {!result && (
+                <a className="js-download" download href={f.download_url}>
+                  <Icon name="download" />
+                  下载原文件
+                </a>
+              )}
             </div>
+            {download && <JasnaDownload id={download.id} filename={download.output || f.name} />}
           </div>
         );
       })}

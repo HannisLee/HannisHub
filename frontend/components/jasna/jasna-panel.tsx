@@ -3,7 +3,8 @@
 import "./jasna.css";
 import { repairProgress, type RepairProgress } from "./jasna-progress";
 import { JasnaSettings } from "./jasna-settings";
-import { JasnaQueue, JasnaDownload, type Entry, useJasnaUploads, localOutput } from "./jasna-queue";
+import { JasnaDownload } from "./jasna-download";
+import { JasnaQueue, type Entry, useJasnaUploads, localOutput } from "./jasna-queue";
 import { Icon } from "../ui/icon";
 import type { GpuResponse } from "../../lib/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -751,7 +752,9 @@ export function JasnaPanel() {
                               <span>{formatTime(task.created_at)}</span>
                             </div>
                             <div className="jasna-task-actions" onClick={(e) => e.stopPropagation()}>
-                              {task.downloadable && <JasnaDownload id={task.id} />}
+                              {task.downloadable && (
+                                <JasnaDownload id={task.id} filename={task.output || task.input} />
+                              )}
                               {task.status === "running" ? (
                                 <Button variant="danger" size="sm" onClick={() => void handleStopTask(task.id)}>
                                   停止
