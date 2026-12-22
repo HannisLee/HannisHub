@@ -432,7 +432,6 @@ export function JasnaPanel() {
       if (file) setEntries((prev) => prev.map((e) => (e.file === file ? { ...e, ...values } : e)));
     }
     try {
-      const outputs = new Set<string>();
       for (const [i, entry] of batch.entries()) {
         current = entry;
         abort.signal.throwIfAborted();
@@ -442,8 +441,6 @@ export function JasnaPanel() {
           next.input = entry.input || (await upload(entry.file, abort.signal, (loaded) => patch({ loaded })));
           patch({ input: next.input });
           next.output = localOutput(next.input, config);
-          if (outputs.has(next.output)) throw new Error("队列内有重复输出路径，请修改输出位置或模板");
-          outputs.add(next.output);
         }
         if (i < batch.length - 1) {
           next.post_export_action = "none";

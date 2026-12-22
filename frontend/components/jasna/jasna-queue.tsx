@@ -57,13 +57,11 @@ export function localOutput(input: string, config: JasnaConfig) {
   const folder = config.output.trim() || input.slice(0, input.lastIndexOf("/"));
   const pattern = config.output_pattern.trim() || "{original}_out";
   if (/[\\/]/.test(pattern)) throw new Error("文件名模板不能包含路径分隔符");
-  const output =
-    folder.replace(/\/$/, "") +
-    "/" +
-    pattern.replaceAll("{original}", () => stem) +
-    (/\.[a-z0-9]{2,5}$/i.test(pattern) ? "" : name.slice(stem.length));
-  if (output === input) throw new Error("输出文件与输入文件重名，请修改模板");
-  return output;
+  const extension = name.slice(stem.length);
+  const result =
+    pattern.replaceAll("{original}", () => stem) + (/\.[a-z0-9]{2,5}$/i.test(pattern) ? "" : extension);
+  const filename = result === name ? stem + "_out" + extension : result;
+  return folder.replace(/\/$/, "") + "/" + filename;
 }
 
 export function JasnaQueue({

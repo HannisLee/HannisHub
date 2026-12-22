@@ -936,12 +936,28 @@ JASNA_UPLOAD_ROOT = Path("~/jasna/file")
 JASNA_UPLOAD_TTL = 24 * 3600
 
 
+def jasna_filename(stem: str, suffix: str) -> str:
+    """为扩展名和结果后缀预留空间，按 UTF-8 字节截断且不切开汉字。"""
+    budget = 255 - len(suffix.encode())
+    if budget < 1:
+        raise ValueError("文件名后缀过长")
+    return (stem.encode()[:budget].decode(errors="ignore") or "_") + suffix
+
+
 def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """在固定目录恢复同一账号的上传，已写完的分片由浏览器逐片核对。"""
     owner = _request_username(request)
     name, size, chunk_size, _ = _upload_parameters(payload, owner, 20 * 1024**3)
     modified = payload.get("modified", 0)
-    if not name.strip() or "/" in name or not _normalize_relative_path(name) or name == ".upload":
+    if not name.strip() or "/" in name or name in (".", "..", ".upload") or len(name) > 4096:
+        raise HTTPException(422, "无效的 Jasna 文件名")
+    # 续传仍按原名匹配，落盘时替换路径分隔符与控制字符。
+    cleaned = re.sub(r"[\\\x00-\x1f\x7f]", "_", name).rstrip()
+    base, ext = os.path.splitext(cleaned)
+    if not re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", ext):
+        base, ext = cleaned, ""
+    filename = jasna_filename(base, ext)
+    if filename in (".", "..", ".upload"):
         raise HTTPException(422, "无效的 Jasna 文件名")
     if type(modified) is not int or not 0 <= modified < 2**63:
         raise HTTPException(422, "无效的修改时间")
@@ -987,7 +1003,7 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
             chunks = {}
             conn.execute("INSERT INTO jasna_uploads(owner,id,name,size,modified,chunk_size,updated) VALUES(?,?,?,?,?,?,?)",
                          (owner, uid, name, size, modified, chunk_size, now))
-        session = UploadSession(uuid4().hex, owner, root, -1, "", f"{uid}/{name}", folder / name, temp, size,
+        session = UploadSession(uuid4().hex, owner, root, -1, "", f"{uid}/{filename}", folder / filename, temp, size,
                                 chunk_size, total, False, set(map(int, chunks)), now, now, checkpoint=uid)
         _UPLOAD_SESSIONS[session.id] = session
     return {"upload_id": session.id, "chunk_size": chunk_size, "total_chunks": total, "checksums": chunks}

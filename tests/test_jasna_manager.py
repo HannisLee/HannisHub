@@ -85,6 +85,49 @@ class JasnaManagerTest(unittest.TestCase):
             with database.connect() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM jasna_uploads").fetchone()[0], 0)
 
+    def test_uploaded_names_and_collision(self) -> None:
+        root = Path(self._tmpdir.name)
+        folder = root / ("b" * 32)
+        folder.mkdir()
+        source = folder / "-旅行 🎬 [1] 100% #1.MP4"
+        source.write_bytes(b"original")
+        requested = folder / f"{source.stem}_out.MP4"
+        requested.write_bytes(b"previous")
+        cli = root / "jasna"
+        cli.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "source = pathlib.Path(sys.argv[sys.argv.index('--input') + 1])\n"
+            "target = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+            "assert source.name == 'input_abc123.mp4' and target.name == 'output_abc123.mp4'\n"
+            "target.write_bytes(source.read_bytes() + b'-processed')\n"
+        )
+        cli.chmod(0o700)
+        config = {"input": str(source), "output": str(requested)}
+        with patch.object(file_manager, "JASNA_UPLOAD_ROOT", root):
+            task = jasna_manager.JasnaTask("abc123", "lihan", "", config, [str(cli)])
+            jasna_manager._run_task_thread(task, root)
+            self.assertEqual(task.status, "completed", list(task.logs))
+            self.assertNotIn(source.stem, task.command)
+            self.assertEqual(task.output_path, folder / f"{source.stem}_out_2.MP4")
+            self.assertEqual(task.output_path.read_bytes(), b"original-processed")
+            self.assertEqual(requested.read_bytes(), b"previous")
+            self.assertFalse(task.input_alias.exists())
+            self.assertFalse(task.output_alias.exists())
+            failed = jasna_manager.JasnaTask("bad", "lihan", "", config, [str(root / "missing")])
+            jasna_manager._run_task_thread(failed, root)
+            self.assertEqual(failed.status, "failed")
+            self.assertFalse(failed.input_alias.exists())
+            self.assertEqual(source.read_bytes(), b"original")
+
+    def test_long_result_keeps_suffix(self) -> None:
+        root = Path(self._tmpdir.name)
+        temporary = root / "output.mp4"
+        temporary.write_bytes(b"video")
+        target = jasna_manager._publish_upload_result(temporary, root / ("长" * 84 + "_out.mp4"))
+        self.assertTrue(target.name.endswith("_out.mp4"))
+        self.assertLessEqual(len(target.name.encode()), 255)
+
     def test_no_download_for_unchanged_or_failed_output(self) -> None:
         work = Path(self._tmpdir.name)
         path = work / "old.mp4"

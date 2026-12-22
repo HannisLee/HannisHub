@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import signal
 import stat
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from core import database
+from server import file_manager
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SETTINGS_PATH = ROOT_DIR / "settings.json"
@@ -775,6 +777,8 @@ class JasnaTask:
         self.config = config
         self.args = args
         self.command = shlex.join(args)
+        self.input_alias: Path | None = None
+        self.output_alias: Path | None = None
         self.output_path: Path | None = None
         self.output_signature: tuple[int, int, int, int] | None = None
         self.status = "running"  # running | completed | failed | stopped
@@ -817,12 +821,63 @@ _tasks: dict[str, JasnaTask] = {}
 _task_order: deque[str] = deque(maxlen=50)
 
 
+def _prepare_upload_names(task: JasnaTask) -> None:
+    """仅处理网页上传的单个文件。原件不改名，CLI 使用同目录的临时硬链接。"""
+    source = Path(_expand_path_if_needed(_to_str(task.config.get("input"))))
+    if source.parent.parent != file_manager.JASNA_UPLOAD_ROOT.expanduser():
+        return
+    if not re.fullmatch(r"[0-9a-f]{32}", source.parent.name) or not source.is_file() or source.is_symlink():
+        return
+    extension = source.suffix.lower()
+    if not re.fullmatch(r"\.[a-z0-9]{1,10}", extension):
+        extension = ""
+    task.input_alias = source.with_name(f"input_{task.id}{extension}")
+    options = dict(task.config, input=str(task.input_alias), output_pattern="")
+    if task.output_path is not None and not os.path.isdir(task.output_path):
+        ext = task.output_path.suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,10}", ext):
+            ext = extension
+        task.output_alias = task.output_path.with_name(f"output_{task.id}{ext}")
+        if os.path.lexists(task.output_alias):
+            raise FileExistsError("临时输出文件已存在，请重试")
+        options["output"] = str(task.output_alias)
+    task.args = [task.args[0], *build_cli_args(options, require_input=True)]
+    task.command = shlex.join(task.args)
+
+
+def _publish_upload_result(temporary: Path, requested: Path) -> Path:
+    """同目录发布已完成的结果；以独占方式占用名称，避免覆盖同名文件。"""
+    stem, ext = os.path.splitext(requested.name)
+    # 原名接近文件系统长度上限时，优先保留默认后缀。
+    suffix = "_out" if stem.endswith("_out") else ""
+    stem = stem.removesuffix(suffix)
+    for number in range(1, 10001):
+        extra = "" if number == 1 else f"_{number}"
+        result = requested.with_name(file_manager.jasna_filename(stem, suffix + extra + ext))
+        try:
+            result.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            temporary.replace(result)
+        except OSError:
+            result.unlink(missing_ok=True)
+            raise
+        return result
+    raise FileExistsError("同名输出文件过多，请修改文件名模板")
+
+
 def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
+    linked = False
     try:
         output = _expand_path_if_needed(_to_str(task.config.get("output")))
         if output and output != "-" and not _to_bool(task.config.get("stream")):
             task.output_path = cwd / output
-        before = _output_signature(task.output_path)
+        _prepare_upload_names(task)
+        if task.input_alias:
+            task.input_alias.hardlink_to(_expand_path_if_needed(task.config["input"]))
+            linked = True
+        before = _output_signature(task.output_alias or task.output_path)
         proc = subprocess.Popen(
             task.args,
             cwd=str(cwd),
@@ -843,7 +898,13 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                         task.append_log(line)
         rc = proc.wait()
         task.returncode = rc
-        if rc == 0:
+        if rc == 0 and task.status == "running":
+            if task.output_alias and task.output_path:
+                if not _output_signature(task.output_alias):
+                    raise FileNotFoundError("Jasna 未生成指定的输出文件，请检查日志")
+                task.output_path = _publish_upload_result(task.output_alias, task.output_path)
+                task.config["output"] = str(task.output_path)
+                task.append_log(f"[系统] 输出文件：{task.output_path}")
             after = _output_signature(task.output_path)
             if after != before:
                 task.output_signature = after
@@ -853,6 +914,11 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
         task.append_log(f"[错误] 启动失败：{exc}")
         task.status = "failed"
     finally:
+        if linked and task.input_alias:
+            try:
+                task.input_alias.unlink(missing_ok=True)
+            except OSError:
+                logging.exception("清理 Jasna 临时输入名失败，任务编号 %s", task.id)
         task.finished_at = time.time()
         if task.status == "completed" and task.output_signature:
             try:
