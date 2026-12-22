@@ -48,7 +48,7 @@ from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
 from server import desk_browser, grafana_proxy, jasna_manager, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
-from server import gaussian_viewer
+from server import gaussian_viewer, html_relay
 from core.compression import SelectiveGZipMiddleware
 from core.frontend import FrontendCacheMiddleware, FrontendStaticFiles
 import model_manager.app as model_manager_app
@@ -2557,6 +2557,7 @@ app.mount("/prompt", prompt_service_app.app)
 
 # 3DGS PLY 查看器：宿主页面 + GaussianViewer 子仓库的静态资源（需登录，默认仅管理员）
 app.include_router(gaussian_viewer.router)
+app.include_router(html_relay.router)
 app.mount(gaussian_viewer.MEDIA_MOUNT, gaussian_viewer.media_app(), name="gaussian-viewer-media")
 
 # 静态文件挂载必须在全部 API 与子服务之后，防止根路径覆盖业务路由。

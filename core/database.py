@@ -259,6 +259,19 @@ _MIGRATIONS: list[str] = [
     );
     CREATE INDEX jasna_results_history ON jasna_results(owner, created DESC);
     """,
+    # v16：HTML 中转发布的单文件页面（内容直接存库，id 即公开链接）
+    """
+    CREATE TABLE html_relay_pages (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL PRIMARY KEY,
+        title TEXT NOT NULL,
+        content BLOB NOT NULL,
+        size INTEGER NOT NULL,
+        created REAL NOT NULL,
+        updated REAL NOT NULL
+    );
+    CREATE INDEX html_relay_pages_owner ON html_relay_pages(owner, updated DESC);
+    """,
 ]
 
 _init_lock = threading.Lock()

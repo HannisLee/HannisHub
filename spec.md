@@ -360,6 +360,12 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 | DELETE | `/api/todos/spaces/{id}` | 删除自己的分区。分区里还有待办时须带查询参数 `move_to=<另一个分区编号>`（待办移过去）或 `delete_todos=true`（连同删除），否则返回 400；至少保留一个分区。返回 `{spaces, moved, deleted}` |
 | GET | `/api/todos/api-key` | 获取当前账号的待办 PA API 密钥 `{api_key, username}`（`htodo_` 前缀，存 SQLite `user_settings` 键 `todo_api_token`，首次访问自动生成；仅限浏览器登录会话访问，不支持 Bearer 密钥调用） |
 | POST | `/api/todos/api-key/rotate` | 重新生成当前账号的待办 PA API 密钥，旧密钥立即失效（仅限浏览器登录会话访问） |
+| GET | `/api/html-relay` | HTML 中转状态（仅管理员会话）：`{api_key, public_base_url, effective_base_url, publish_url, max_bytes, pages:[{id,title,size,created,updated,url}]}`；首次读取自动生成密钥 |
+| PUT | `/api/html-relay/settings` | 接收 `public_base_url`（`http(s)://host[:port]`，不带路径，空字符串表示使用请求 Host），返回最新状态 |
+| POST | `/api/html-relay/rotate-key` | 重新生成上传密钥 `hrelay_...`，旧密钥立即失效 |
+| DELETE | `/api/html-relay/pages/{id}` | 删除已发布页面，公开链接立即失效 |
+| POST | `/api/html-relay/publish` | Agent 上传入口：`Authorization: Bearer hrelay_...`（或 `X-Html-Relay-Key`），请求体为 HTML 原文（也接受 multipart `file` 字段），上限 20 MB；可选 `?title=` 指定标题（默认取 `<title>`）、`?id=` 覆盖已有页面保持链接不变；不走会话与同源校验；返回 `{id, title, size, updated, url}` |
+| GET | `/p/{id}` | 公开访问已发布的 HTML（无需登录）；响应带 `Content-Security-Policy: sandbox allow-scripts …`（不含 `allow-same-origin`），页面脚本运行在不透明源中，无法读取 Hub Cookie 或调用同源接口；另带 `nosniff`、`no-referrer`、`noindex` |
 | WS | `/api/chat-lobby/ws` | 聊天大厅多人同步通道，所有登录账号可连接（校验会话与 `Origin`，失败以 4401 / 4403 关闭；连接数上限 200，超出以 4429 关闭）。客户端发送 `{"type":"state","room","x","y","dir","moving","pose"}`（`room` 为 `foyer`/`hall` 时需带坐标，为 `room` 时只需房间；`pose` 可省略，`"sit"` 表示坐着，其他值按站立处理）、`{"type":"emote","key"}`（表情键为 1–16 位小写字母，只在主连接位于公共房间时广播，每连接两次间隔至少 0.5 秒）与 `{"type":"say","text"}`（回车说话，去控制字符并合并空白后最多 60 字，规则同表情，每连接两次间隔至少 0.8 秒；单条最多 4096 字符，每连接每秒最多处理 30 条，30 秒无消息断开）。台球桌消息为 `{"type":"pool","op",...}`：`watch` / `unwatch` 订阅球桌变化，`sit`（`seat` 为 `left` / `right`）入座，`solo` 单人练习，`leave` 离座（双人对局中判负），`aim`（`a` 弧度、`p` 力度 0–1、可选白球摆放坐标 `x`/`y`，仅当前轮次可发）转发瞄准，`shot`（`shot`：`vx,vy,sx,sy,w,cx,cy`；`game`：对局状态）提交一杆，`rematch` 再来一局；服务端回发 `{"type":"pool","ev":"table","table":{seats,status,solo,game,version,you,rematch}}`（给观看者）、`{"type":"pool","ev":"shot","shot","game","version"}` 与 `{"type":"pool","ev":"aim",...}`（给击球连接以外的观看者），以及发给所有连接的 `{"type":"pool-summary","left","right","status","solo"}`（连接建立时紧随快照发送一次）。服务端发送：连接时 `{"type":"snapshot","players":[…]}`（公共房间内的其他人）；`{"type":"player","player":{id,name,avatar,room,x,y,dir,moving,pose}}` 有人出现在公共房间；`{"type":"move","id",room,x,y,dir,moving,pose}` 位置与姿势更新；`{"type":"emote","id","key"}` 表情气泡；`{"type":"say","id","text"}` 说话气泡；`{"type":"desks"}` 工位归属变化、`{"type":"notes"}` 留言板变化（都发给所有连接，包括自己）；`{"type":"hide","id"}` 走进私有房间；`{"type":"leave","id"}` 下线（最后一个连接断开 3 秒后）；`{"type":"profile","id","name","avatar"}` 名字或形象变化。`id` 为服务端为每个账号随机生成的角色编号（进程内不变），不暴露登录用户名；不会收到自己账号的消息。在线状态只存内存，不落盘 |
 | GET | `/api/file-manager/settings` | 读取文件管理组件已暴露的顶层目录、展开后的 `resolved_roots` 与本机用户主目录 `home_dir`；未显式配置时默认返回 `~` |
 | PUT | `/api/file-manager/settings` | 保存顶层目录数组；仅接受存在的绝对路径或以 `~/` 开头的路径，保存后清空缓存 |
@@ -835,6 +841,7 @@ GPU 进程表只展示模型管理模块当前运行期启动的受管实例，�
 | `auth.session_max_age_seconds` | number | `604800` | 会话有效期，默认 7 天 |
 | `file_manager.roots` | array | `["~"]` | 文件管理组件允许浏览与下载的顶层目录数组；路径保留 `~`，读取时展开 |
 | `file_favorites` | array | `[]` | 目录收藏，包含 `id`、`name`、`root_path` 和相对目录 `path` |
+| `html_relay.api_key` / `html_relay.public_base_url` | string | 自动生成 / `""` | HTML 中转上传密钥与返回链接的公网前缀；页面内容存 SQLite 表 `html_relay_pages`（`owner, id, title, content, size, created, updated`） |
 
 ### 根目录 data/hannishub.db（SQLite，不入 Git）
 

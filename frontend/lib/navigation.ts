@@ -79,6 +79,7 @@ export const navigation: NavGroup[] = [
       { href: "/t3code", label: "T3 Code", icon: "code", adminOnly: true },
       { href: "/settings/proxy", label: "代理服务", icon: "connections", adminOnly: true },
       { href: "/settings/relay", label: "中转站", icon: "connections", adminOnly: true },
+      { href: "/settings/html-relay", label: "HTML 中转", icon: "documents", adminOnly: true },
       { href: "/settings", label: "AI 能力", icon: "settings" },
       { href: "/settings/big-label", label: "大Label", icon: "settings" },
       { href: "/settings/users", label: "用户管理", icon: "users" },

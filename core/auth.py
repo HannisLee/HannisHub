@@ -596,6 +596,17 @@ class AuthMiddleware:
             else:
                 await JSONResponse({"detail": "终端通知内部认证失败"}, status_code=403)(scope, receive, send)
             return
+        # HTML 中转：公开页面匿名只读（沙箱 CSP 隔离），上传接口由模块自行校验专用密钥，均不走会话与同源校验。
+        if path.startswith("/p/") and scope.get("method") in {"GET", "HEAD"}:
+            await self.app(scope, receive, send)
+            return
+        if path == "/api/html-relay/publish" and scope.get("method") == "POST":
+            from server.html_relay import bearer_token, verify_token
+            if verify_token(bearer_token(scope)):
+                await self.app(scope, receive, send)
+            else:
+                await JSONResponse({"detail": "HTML 中转密钥无效"}, status_code=401)(scope, receive, send)
+            return
         # LLM 中转站对外转发接口：不走浏览器会话与同源校验，由中转站自行校验中转 API Key。
         if path == "/relay" or path.startswith("/relay/"):
             await self.app(scope, receive, send)
