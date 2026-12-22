@@ -30,20 +30,14 @@ export function DownloadLinks({ original, result }: { original?: string; result?
     setMessage("");
     setManual("");
     try {
-      const link = await apiFetch<{ path: string; expires_at: number }>(API_PATHS.jasna + "/download-links", {
+      const link = await apiFetch<{ path: string }>(API_PATHS.jasna + "/download-links", {
         method: "POST",
         body: jsonBody(file.id ? { task_id: file.id } : { path: file.path }),
       });
       const url = new URL(link.path, window.location.origin).href;
       const copied = await copyToClipboard(url);
       if (!copied) setManual(url);
-      const until = new Date(link.expires_at * 1000).toLocaleString("zh-CN", {
-        month: "numeric",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-      setMessage((copied ? label + "直链已复制" : "请手动复制" + label + "直链") + "，有效至 " + until);
+      setMessage(copied ? label + "直链已复制" : "请手动复制" + label + "直链");
     } catch (err) {
       setMessage(errorMessage(err));
     } finally {
@@ -64,7 +58,7 @@ export function DownloadLinks({ original, result }: { original?: string; result?
           </button>
         )}
       </div>
-      <small>可粘贴至迅雷，24 小时内持链接即可下载，请勿分享。</small>
+      <small>直链长期有效，文件删除或替换后失效。持链接即可下载，请勿分享。</small>
       {message && <small role="status">{message}</small>}
       {manual && <input readOnly aria-label="下载直链" value={manual} onFocus={(e) => e.currentTarget.select()} />}
     </div>

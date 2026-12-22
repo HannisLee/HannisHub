@@ -1,4 +1,4 @@
-"""Jasna 单文件限时下载票据，供不能携带 Hub 会话的下载器使用。"""
+"""Jasna 单文件长期下载票据，供不能携带 Hub 会话的下载器使用。"""
 
 import hashlib
 import json
@@ -18,7 +18,7 @@ from core import auth, database
 from server import file_manager, jasna_manager
 
 router = APIRouter(prefix="/api/jasna")
-TTL = 24 * 3600
+PERMANENT = (1 << 63) - 1  # 与 v18 迁移使用相同的永久标记
 DIRECT = "/api/jasna/direct/"
 
 
@@ -83,10 +83,10 @@ def issue_link(target: LinkTarget, request: Request):
         conn.execute("DELETE FROM jasna_links WHERE expires <= ?", (now,))
         conn.execute(
             "INSERT INTO jasna_links(digest,owner,task_id,path,signature,expires) VALUES(?,?,?,?,?,?)",
-            (_digest(ticket), owner, target.task_id, str(path), json.dumps(signature), now + TTL),
+            (_digest(ticket), owner, target.task_id, str(path), json.dumps(signature), PERMANENT),
         )
     # 有些下载器只读取地址末段，保留实际文件名并对单个路径段编码。
-    return JSONResponse({"path": DIRECT + ticket + "/" + quote(path.name, safe=""), "expires_at": now + TTL},
+    return JSONResponse({"path": DIRECT + ticket + "/" + quote(path.name, safe=""), "expires_at": None},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -118,7 +118,7 @@ class _PinnedFile(FileResponse):
 
 @router.api_route("/direct/{ticket}/{filename}", methods=["GET", "HEAD"])
 def direct_download(ticket: str, filename: str):
-    missing = HTTPException(404, "下载链接已过期或文件已变更", headers={"Cache-Control": "no-store"})
+    missing = HTTPException(404, "下载链接无效或文件已变更", headers={"Cache-Control": "no-store"})
     with database.connect() as conn:
         row = conn.execute(
             "SELECT owner,task_id,path,signature FROM jasna_links WHERE digest=? AND expires>?",

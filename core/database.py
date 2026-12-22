@@ -284,6 +284,17 @@ _MIGRATIONS: list[str] = [
     );
     CREATE INDEX jasna_links_expiry ON jasna_links(expires);
     """,
+    # v18：已有下载不断线，旧 Hub 仍按 expires > 当前时间检查票据。
+    # 用 SQLite 最大整数表示永久；只转换尚未过期的票据，兼容旧进程后续签发。
+    """
+    UPDATE jasna_links SET expires = 9223372036854775807 WHERE expires > unixepoch();
+    CREATE TRIGGER jasna_links_legacy_insert AFTER INSERT ON jasna_links
+    WHEN NEW.expires > unixepoch() AND NEW.expires < 9223372036854775807
+    BEGIN
+        UPDATE jasna_links SET expires = 9223372036854775807
+        WHERE digest = NEW.digest AND owner = NEW.owner;
+    END;
+    """,
 ]
 
 _init_lock = threading.Lock()

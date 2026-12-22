@@ -59,7 +59,7 @@ class JasnaLinksTest(unittest.TestCase):
         for path in (link, partial, temp, self.library / ".." / ".." / "test.db", self.library):
             self.assertEqual(self.issue(path=str(path)).status_code, 404)
 
-    def test_raw_ranges_expiry_and_signature(self):
+    def test_raw_ranges_permanent_and_signature(self):
         response = self.issue(path=str(self.source))
         self.assertEqual(response.status_code, 200)
         url = response.json()["path"]
@@ -77,11 +77,39 @@ class JasnaLinksTest(unittest.TestCase):
         self.assertEqual(self.client.get(url, headers={"Range": "bytes=12-"}).status_code, 416)
         self.assertEqual(self.client.get(url.replace(".MP4", ".avi")).status_code, 404)
         self.assertEqual(self.client.get(url.replace(url.split("/")[-2], "A" * 43)).status_code, 404)
-        with patch.object(jasna_links.time, "time", return_value=response.json()["expires_at"]):
-            self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertIsNone(response.json()["expires_at"])
+        with patch.object(jasna_links.time, "time", return_value=4102444800):
+            self.issue(path=str(self.source))
+            self.assertEqual(self.client.get(url).content, b"0123456789")
         self.source.unlink()
+        self.assertEqual(self.client.get(url).status_code, 404)
         self.source.write_bytes(b"replacement")
         self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_migrate_active_ticket_and_issue_from_old_hub(self):
+        # 用旧版表验证原网址续传，在迁移前已过期的票据不能重新生效。
+        active, expired, later = ("a" * 43, "b" * 43, "c" * 43)
+        def insert(conn, token, delta):
+            conn.execute(
+                "INSERT INTO jasna_links VALUES(?,?,?,?,?,unixepoch()+?)",
+                (jasna_links._digest(token), "lihan", None, str(self.source),
+                 json.dumps(jasna_manager._output_signature(self.source)), delta),
+            )
+
+        with patch.object(database, "_MIGRATIONS", database._MIGRATIONS[:17]):
+            with database.connect() as conn:
+                insert(conn, active, 3600)
+                insert(conn, expired, -3600)
+        database._initialized_path = None
+        with database.connect() as conn:
+            insert(conn, later, 86400)
+        with patch.object(jasna_links.time, "time", return_value=4102444800):
+            for token in (active, later):
+                url = jasna_links.DIRECT + token + "/jasna.mp4"
+                result = self.client.get(url, headers={"Range": "bytes=5-"})
+                self.assertEqual(result.status_code, 206)
+                self.assertEqual(result.content, b"56789")
+            self.assertEqual(self.client.get(jasna_links.DIRECT + expired + "/jasna.mp4").status_code, 404)
 
     def test_original_name_and_legacy_resume(self):
         source = self.source.rename(self.source.with_name("日文 あ #1 + 100% & ?%.MP4"))
