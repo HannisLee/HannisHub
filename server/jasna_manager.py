@@ -22,7 +22,7 @@ from core import database
 from server import file_manager
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-SETTINGS_PATH = ROOT_DIR / "settings.json"
+SETTINGS_PATH = Path(os.environ.get("HANNISHUB_JASNA_SETTINGS_PATH") or ROOT_DIR / "settings.json").expanduser()
 DEFAULT_BINARY_PATH = "~/jasna/jasna-linux-nvidia-0.13.2/jasna"
 PROFILES_SETTING_KEY = "jasna_profiles"
 
@@ -878,18 +878,22 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
             task.input_alias.hardlink_to(_expand_path_if_needed(task.config["input"]))
             linked = True
         before = _output_signature(task.output_alias or task.output_path)
-        proc = subprocess.Popen(
-            task.args,
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            start_new_session=True,
-        )
-        task.proc = proc
+        # 同步启动与停止，防止用户立即点击停止后仍创建 CLI。
+        with _tasks_lock:
+            if task.status != "running":
+                return
+            proc = subprocess.Popen(
+                task.args,
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                start_new_session=True,
+            )
+            task.proc = proc
         if proc.stdout is not None:
             with proc.stdout:
                 for raw_line in proc.stdout:
@@ -908,8 +912,8 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
             after = _output_signature(task.output_path)
             if after != before:
                 task.output_signature = after
-        if task.status == "running":
-            task.status = "completed" if rc == 0 else "failed"
+        if task.status == "running" and rc != 0:
+            task.status = "failed"
     except Exception as exc:
         task.append_log(f"[错误] 启动失败：{exc}")
         task.status = "failed"
@@ -920,18 +924,23 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
             except OSError:
                 logging.exception("清理 Jasna 临时输入名失败，任务编号 %s", task.id)
         task.finished_at = time.time()
-        if task.status == "completed" and task.output_signature:
-            try:
-                with _tasks_lock:
-                    if _tasks.get(task.id) is task:
+        # Hub 从共享库读取成片，发布「已完成」前必须先提交下载记录。
+        if task.status == "running":
+            with _tasks_lock:
+                if task.output_signature and _tasks.get(task.id) is task:
+                    try:
+                        summary = {**task.snapshot(), "status": "completed", "downloadable": True}
                         with database.connect() as conn:
                             conn.execute(
                                 "INSERT INTO jasna_results(owner,id,created,summary,path,signature) VALUES(?,?,?,?,?,?)",
-                                (task.owner, task.id, task.created_at, json.dumps(task.snapshot(), ensure_ascii=False),
+                                (task.owner, task.id, task.created_at, json.dumps(summary, ensure_ascii=False),
                                  str(task.output_path), json.dumps(task.output_signature)),
                             )
-            except Exception:
-                logging.exception("保存 Jasna 下载记录失败，任务编号 %s", task.id)
+                    except Exception:
+                        logging.exception("保存 Jasna 下载记录失败，任务编号 %s", task.id)
+                        task.append_log("[错误] 文件已输出，但下载记录写入失败，请检查服务器文件。")
+                        task.output_signature = None
+                task.status = "completed"
 
 
 def start_task(owner: str, raw_config: dict[str, Any], profile_name: str = "") -> dict[str, Any]:
@@ -1010,8 +1019,11 @@ def download_path(task_id: str, owner: str) -> Path | None:
 def stop_task(task_id: str, owner: str) -> dict[str, Any]:
     with _tasks_lock:
         task = _tasks.get(task_id)
-    if task is None or task.owner != owner:
-        raise KeyError("任务不存在")
+        if task is None or task.owner != owner:
+            raise KeyError("任务不存在")
+        if task.status == "running" and task.proc is None:
+            task.status = "stopped"
+            task.append_log("[系统] 已取消启动")
     if task.status == "running" and task.proc is not None and task.proc.poll() is None:
         task.status = "stopped"
         task.append_log("[系统] 收到停止请求，正在终止进程…")

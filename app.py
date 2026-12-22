@@ -47,6 +47,8 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
+from server import jasna_links
+from server.jasna_client import task_request as jasna_task_request
 from server import desk_browser, grafana_proxy, jasna_manager, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer, html_relay
 from core.compression import SelectiveGZipMiddleware
@@ -175,6 +177,7 @@ async def lifespan(_: FastAPI):
 LOGGER = logging.getLogger("hannishub")
 
 app = FastAPI(title="HannisHub", lifespan=lifespan)
+app.include_router(jasna_links.router)
 
 # 先添加 AuthMiddleware，再添加 SessionMiddleware，
 # Starlette 会把最后添加的中间件放在最外层，因此 AuthMiddleware 可以读取已解析的会话。
@@ -530,7 +533,7 @@ async def jasna_upload_init(request: Request, payload: dict[str, Any] = Body(...
 async def jasna_list_tasks(request: Request):
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(403, "Jasna 仅对管理员开放")
-    return {"tasks": await run_in_threadpool(jasna_manager.list_tasks, current_username(request.session))}
+    return await run_in_threadpool(jasna_task_request, "list", current_username(request.session))
 
 
 @app.post("/api/jasna/tasks")
@@ -543,20 +546,14 @@ async def jasna_start_task(request: Request):
     profile_name = str((body or {}).get("profile_name") or "") if isinstance(body, dict) else ""
     if not isinstance(config, dict):
         raise HTTPException(400, "config 必须是对象")
-    try:
-        return jasna_manager.start_task(username or "lihan", config, profile_name=profile_name)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return await run_in_threadpool(jasna_task_request, "start", username, config=config, profile_name=profile_name)
 
 
 @app.get("/api/jasna/tasks/{task_id}")
 async def jasna_get_task(task_id: str, request: Request):
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(403, "Jasna 仅对管理员开放")
-    try:
-        return await run_in_threadpool(jasna_manager.get_task, task_id, current_username(request.session))
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+    return await run_in_threadpool(jasna_task_request, "get", current_username(request.session), task_id)
 
 
 @app.api_route("/api/jasna/tasks/{task_id}/download", methods=["GET", "HEAD"])
@@ -576,23 +573,14 @@ async def jasna_download(task_id: str, request: Request):
 async def jasna_stop_task(task_id: str, request: Request):
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(403, "Jasna 仅对管理员开放")
-    try:
-        return await run_in_threadpool(jasna_manager.stop_task, task_id, current_username(request.session))
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
+    return await run_in_threadpool(jasna_task_request, "stop", current_username(request.session), task_id)
 
 
 @app.delete("/api/jasna/tasks/{task_id}")
 async def jasna_delete_task(task_id: str, request: Request):
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(403, "Jasna 仅对管理员开放")
-    try:
-        await run_in_threadpool(jasna_manager.delete_task, task_id, current_username(request.session))
-        return {"ok": True}
-    except KeyError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    return await run_in_threadpool(jasna_task_request, "delete", current_username(request.session), task_id)
 
 
 @app.get("/t3code", include_in_schema=False)

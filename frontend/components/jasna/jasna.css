@@ -744,3 +744,23 @@
   width: 100%;
   margin-top: 10px;
 }
+.js-direct > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.js-client .js-direct button {
+  flex: 1 1 124px;
+  padding: 4px 6px;
+  color: var(--accent);
+  background: transparent;
+  font-size: 13px;
+}
+.js-direct small {
+  display: block;
+  white-space: normal;
+  font-size: 12px;
+}
+.js-direct small[role="status"] {
+  color: var(--accent);
+}

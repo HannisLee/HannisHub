@@ -576,6 +576,12 @@ class AuthMiddleware:
             return
 
         path = scope.get("path", "")
+        # 仅该只读路由使用单文件票据鉴权。下载处理器逐次核对票据和文件版本。
+        if scope.get("method") in {"GET", "HEAD"} and re.fullmatch(
+            r"/api/jasna/direct/[A-Za-z0-9_-]{43}/jasna\.[a-z0-9]{1,10}", path
+        ):
+            await self.app(scope, receive, send)
+            return
         # 交互文档采用无同源权限的沙箱，仅通过短期目录票据读取预览资源。
         if path.startswith("/api/file-manager/html-preview/"):
             from server.html_preview import authorize_scope

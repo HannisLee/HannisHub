@@ -8,7 +8,7 @@ import { JasnaQueue, type Entry, useJasnaUploads, localOutput } from "./jasna-qu
 import { Icon } from "../ui/icon";
 import type { GpuResponse } from "../../lib/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
+import { API_PATHS, ApiError, apiFetch, jsonBody } from "../../lib/api";
 import { copyToClipboard } from "../../lib/clipboard";
 import { errorMessage } from "../../lib/format";
 import { Badge, Button, Card, CardHeader, EmptyState, Field, LoadingState } from "../ui/primitives";
@@ -24,6 +24,13 @@ function formatTime(ts?: number | null): string {
   if (!ts) return "-";
   const d = new Date(ts * 1000);
   return d.toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+function temporaryDisconnect(error: unknown) {
+  return (
+    error instanceof TypeError ||
+    (error instanceof ApiError && (error.status >= 500 || [408, 429].includes(error.status)))
+  );
 }
 
 function statusMeta(status: JasnaTaskSummary["status"]): {
@@ -97,6 +104,7 @@ export function JasnaPanel() {
   const [selectedTask, setSelectedTask] = useState<JasnaTaskSummary | null>(null);
   const [drawer, setDrawer] = useState<"history" | "tools" | null>(null);
   const [starting, setStarting] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const logBoxRef = useRef<HTMLPreElement | null>(null);
@@ -175,12 +183,13 @@ export function JasnaPanel() {
         setTracked((prev) => (prev?.taskId === finished.id ? repairProgress(finished) : prev));
       }
       setTasks(res.tasks.map((t) => (t.id === detail?.id ? detail : t)));
+      setReconnecting(false);
       if (selectedTaskId && drawer === "history") {
         const selected = detail?.id === selectedTaskId ? detail : await loadDetail(selectedTaskId);
         setSelectedTask((prev) => (prev?.id === selected.id ? selected : prev));
       }
-    } catch {
-      // 忽略瞬时轮询错误
+    } catch (err) {
+      if (temporaryDisconnect(err)) setReconnecting(true);
     }
   }, [selectedTaskId, drawer, observeTask]);
 
@@ -405,6 +414,7 @@ export function JasnaPanel() {
     entry.status !== "completed" && (!!entry.input || !entry.status || entry.status === "uploading");
   const canStart =
     !!info?.exists &&
+    !reconnecting &&
     !starting &&
     !running &&
     !!(entries.length ? pending.some(eligible) : config.input.trim()) &&
@@ -489,9 +499,21 @@ export function JasnaPanel() {
           setSelectedTask((prev) => (prev?.id === snapshot.id ? snapshot : prev));
           setTasks((prev) => [snapshot, ...prev.filter((t) => t.id !== snapshot.id)]);
           if (task.status !== "running") break;
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          abort.signal.throwIfAborted();
-          task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + task.id);
+          // Hub 重启期间只重试读取同一任务，保留当前进度和后续队列，不重复提交修复。
+          for (;;) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            abort.signal.throwIfAborted();
+            try {
+              task = await apiFetch<JasnaTaskSummary>(API_PATHS.jasna + "/tasks/" + task.id, {
+                signal: abort.signal,
+              });
+              setReconnecting(false);
+              break;
+            } catch (err) {
+              if (!temporaryDisconnect(err)) throw err;
+              setReconnecting(true);
+            }
+          }
         }
         if (task.status === "failed") throw new Error("处理失败，请查看日志");
         if (task.status === "stopped") break;
@@ -502,6 +524,7 @@ export function JasnaPanel() {
       if (!abort.signal.aborted) setError(errorMessage(err));
     } finally {
       setStarting(false);
+      setReconnecting(false);
       controller.current = null;
     }
   }
@@ -605,7 +628,8 @@ export function JasnaPanel() {
         )}
         <div className="js-progress">
           <span>
-            {running?.input ||
+            {(reconnecting && "正在重新连接 Hub，等待同步任务状态…") ||
+              running?.input ||
               (uploading
                 ? "正在上传 " + uploading.file.name
                 : starting

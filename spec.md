@@ -1231,13 +1231,19 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 - Jasna 左栏通过文件管理的设置、目录及下载接口读取 `~/jasna/file/` 和其下的上传编号目录，沿用文件管理的访问范围。打开、窗口重新聚焦、上传及任务状态变化、手动刷新和前台每 30 秒同步。跳过符号链接、分片文件及修复临时文件。服务器文件可直接下载或手动加入队列，跨设备不会自动重复执行任务。
 - 修复进度按任务跟踪，LTX 四阶段按等份估算总进度，同时显示当前阶段的进度及预计剩余时间。忽略无关的百分比和倒退的进度，成功完成才显示 100%。
 - 上传文件通过临时硬链接 `input_<任务编号>.<扩展名>` 交给 CLI，避免为大文件额外复制一份。成功后将临时输出 `output_<任务编号>.<扩展名>` 更名为模板指定的名称，默认 `原名_out.扩展名`，同名时从 `_2` 起递增。下载和历史记录使用最终名称。反斜杠与控制字符替换为下划线，过长文件名按 UTF-8 字节截短并保留默认后缀和扩展名。
+- 独立修复后台由 `hannishub-jasna.service` 持有 CLI 进程、单任务互斥锁、进度与最近 400 行日志。首次启动修复时 Hub 按需执行 `systemctl --user start hannishub-jasna.service`，空闲时后台驻留，只有修复时才启动 CLI。Hub 重启不影响已经提交的修复，重新打开页面后可接回任务。尚未提交的排队项仍由浏览器管理。后台未启动时 Hub 可直接查询或移除数据库中已完成的下载记录，不会在 Hub 进程内启动修复。
+- Hub 负责登录和管理员权限检查，通过私有 Unix 套接字 `$XDG_RUNTIME_DIR/hannishub-jasna/tasks.sock` 发送内部 `POST /task`，含 `action`（list、get、start、stop、delete）、会话账号 `owner` 及对应的任务编号或配置。目录权限为 0700，仅限同一 Linux 账号，不开放 TCP 端口。单进程运行，禁止多 worker 或热重载。下载使用共享 SQLite 成片记录，独立服务退出后仍可下载。
+- 安装时将 `scripts/systemd/hannishub-jasna.service` 复制到 `~/.config/systemd/user/`，执行 `systemctl --user daemon-reload`，无需 enable。只更新 Hub 时不要联动重启修复服务。更新修复服务代码前需确认没有正在运行的修复，重启该服务或主机将中断当前修复。诊断使用 `systemctl --user status hannishub-jasna.service` 和 `journalctl --user -u hannishub-jasna.service`。
+- 隔离测试通过 `HANNISHUB_DB_PATH`、`HANNISHUB_JASNA_SETTINGS_PATH`、`HANNISHUB_JASNA_SOCKET` 和临时 `HOME` 指定模拟环境。设置独立套接字或数据库时 Hub 不调用线上 systemd 服务，需以相同环境运行 `python -m server.jasna_service`。回归命令为 `python -m unittest tests.test_jasna_service tests.test_jasna_manager tests.test_jasna_links -v`。构建前端后在 llama-manager 环境中设置 `PW_CORE` 指向 Playwright 模块、`CHROME` 指向 Chromium 可执行文件，执行 `node scripts/e2e/jasna_restart.test.cjs`。该脚本使用模拟 CLI 和临时 Hub，分别在修复中和下载分段间重启 Hub，核对重连、任务编号、进程和续传内容。
 - 后端模块：`server/jasna_manager.py`，默认调用 `~/jasna/jasna-linux-nvidia-0.13.2/jasna`（可在 `settings.json` 通过 `jasna.binary_path` 覆盖，自动 `expanduser()`），所有参数经严格枚举/范围校验并通过 `subprocess` 参数列表传递，不经 shell 拼接。
 - 配置文件（预设）：按登录账号持久化在 SQLite `user_settings`（key 为 `jasna_profiles`），内置「LTX 默认」「LTX 4-Step 高质量」「BasicVSR++ 快速」预设，支持新建/覆盖保存、另存为、删除、切换生效及 JSON 文件导入/导出。
-- API 端点（全部仅限管理员访问）：
+- 除持单文件票据的下载请求外，以下 API 均要求管理员登录。
   - `GET /api/jasna/info`：检测可执行文件、版本、已安装 `model_weights/` 权重与激活状态（`--activation-status`）。
   - `POST /api/jasna/activate`：调用 `--license-code`（可选 `--online`）激活许可证。
   - `GET /api/jasna/profiles`、`POST /api/jasna/profiles`、`PUT /api/jasna/profiles/active`、`DELETE /api/jasna/profiles/{name}`：配置文件预设的读取、保存、切换与删除。
   - `POST /api/jasna/preview-command`：根据当前表单参数生成等效 CLI 命令预览。
   - `POST /api/jasna/uploads`：管理员提交 `file_path`（单个文件名）、`size`、`modified`（修改时间毫秒数）和 `chunk_size`。服务端经 SQLite 表 `jasna_uploads` 按账号及文件元数据恢复上传，返回新会话、`concurrency`（16）和 `checksums`。客户端提交 `integrity: "crc32"` 时，写入分片须带 8 位十六进制 `X-Chunk-CRC32`，服务端校验失败返回 409，超过并发上限返回 429，客户端可重试。浏览器比对 CRC32 后跳过已匹配分片。服务端在工作线程按偏移直接写入同一个临时文件，逐片核对长度及校验值，完成时检查分片齐全、总长度并同步落盘，原子更名后返回绝对路径。写入、合并、取消复用 `/api/file-manager/uploads/{upload_id}` 系列接口，普通文件管理上传上限不变。
-  - `GET/HEAD /api/jasna/tasks/{task_id}/download`：队列和历史对 `downloadable` 为真的任务显示下载入口。仅创建任务的管理员可下载成功任务在明确输出路径生成或更新的单个普通文件，支持浏览器通过 Range、If-Range、ETag 和 Last-Modified 续传。文件缺失、已被替换或记录已移除时返回 404。SQLite 表 `jasna_results` 按账号保存可下载的结果摘要及文件标识，原链接跨 Hub 重启有效，历史展示最近 50 项。完整日志与运行中的任务仍只保留在当前进程。
+  - `POST /api/jasna/download-links` 仅管理员可签发单文件直链。请求体为 `{"task_id":"任务编号"}` 或 `{"path":"原片绝对路径"}`，两者选一。前者核对当前账号的成片下载记录，后者只接受 `~/jasna/file/` 及其上传编号子目录中的普通文件，跳过软链接、分片和修复临时文件。返回相对地址 `path` 与秒级到期时间 `expires_at`，页面按当前访问域名构建完整 HTTP(S) 地址。SQLite 表 `jasna_links` 持久化随机票据的摘要、账号、文件路径和文件版本，签发时清理过期记录。
+  - `GET/HEAD /api/jasna/direct/{ticket}/jasna.{ext}` 使用单文件票据，无需登录 Cookie。24 小时内可供迅雷等下载工具重复请求，支持 Range、If-Range、ETag 和分段续传，原始文件名通过 Content-Disposition 提供。每次请求校验到期时间和文件身份，失效返回 404。Hub 重启后有效期内可继续请求，过期需重新复制。任何持有链接的人都能下载该文件，请勿转发或提交给不可信的离线下载服务。Hub 的 Uvicorn 访问日志已隐藏票据，外部代理需单独配置路径脱敏。
+  - `GET/HEAD /api/jasna/tasks/{task_id}/download`：队列和历史对 `downloadable` 为真的任务显示下载入口。仅创建任务的管理员可下载成功任务在明确输出路径生成或更新的单个普通文件，支持浏览器通过 Range、If-Range、ETag 和 Last-Modified 续传。文件缺失、已被替换或记录已移除时返回 404。SQLite 表 `jasna_results` 按账号保存可下载的结果摘要及文件标识，原链接跨 Hub 重启有效，历史展示最近 50 项。最近的日志与运行中的任务由独立修复服务持有。
   - `GET /api/jasna/tasks`、`POST /api/jasna/tasks`、`GET /api/jasna/tasks/{task_id}`、`POST /api/jasna/tasks/{task_id}/stop`、`DELETE /api/jasna/tasks/{task_id}`：启动后台 Jasna 任务、轮询状态与实时日志、终止及清理任务。

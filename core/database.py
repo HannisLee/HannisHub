@@ -272,6 +272,18 @@ _MIGRATIONS: list[str] = [
     );
     CREATE INDEX html_relay_pages_owner ON html_relay_pages(owner, updated DESC);
     """,
+    # v17：下载器使用的限时单文件票据，仅存摘要
+    """
+    CREATE TABLE jasna_links (
+        digest TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        task_id TEXT,
+        path TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        expires INTEGER NOT NULL
+    );
+    CREATE INDEX jasna_links_expiry ON jasna_links(expires);
+    """,
 ]
 
 _init_lock = threading.Lock()

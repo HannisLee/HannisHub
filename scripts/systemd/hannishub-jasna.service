@@ -1,0 +1,13 @@
+[Unit]
+Description=HannisHub 独立 Jasna 修复后台
+
+[Service]
+Type=exec
+WorkingDirectory=%h/run/HannisHub
+RuntimeDirectory=hannishub-jasna
+RuntimeDirectoryMode=0700
+ExecStart=%h/miniconda3/envs/llama-manager/bin/python -m server.jasna_service
+Environment=PYTHONUNBUFFERED=1
+KillMode=control-group
+Restart=on-failure
+RestartSec=3

@@ -1,0 +1,173 @@
+// 使用临时目录和模拟 CLI 验证独立修复、Hub 重启重连、免登录分段续传。
+const assert = require("node:assert/strict");
+const { spawn, execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const { once } = require("node:events");
+const { setTimeout: delay } = require("node:timers/promises");
+const { chromium } = require(process.env.PW_CORE);
+
+async function main() {
+  const python = process.env.PYTHON || "python";
+  const root = path.resolve(__dirname, "../..");
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "hub-jasna-"));
+  const settings = path.join(work, "settings.json");
+  const cli = path.join(work, "fake-cli");
+  const env = {
+    ...process.env,
+    HOME: work,
+    PYTHONPATH: root,
+    HANNISHUB_DB_PATH: path.join(work, "test.db"),
+    HANNISHUB_JASNA_SETTINGS_PATH: settings,
+    HANNISHUB_JASNA_SOCKET: path.join(work, "tasks.sock"),
+    HANNISHUB_TEST_EXTERNAL_TERMINAL: "1",
+  };
+  const probe = net.createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const origin = "http://127.0.0.1:" + port;
+  const api = origin + "/api/jasna";
+  const run = (args) => spawn(python, args, { cwd: root, env, stdio: "inherit" });
+  async function stop(proc) {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+    const exit = once(proc, "exit");
+    proc.kill("SIGTERM");
+    await exit;
+  }
+  let hub, worker, browser;
+  async function startHub() {
+    hub = run(["scripts/e2e/launch_test_hub.py", work, String(port)]);
+    for (let i = 0; i < 150; i++) {
+      if (hub.exitCode !== null) throw Error("临时 Hub 启动失败");
+      if ((await fetch(origin + "/api/auth/status").catch(() => null))?.ok) return;
+      await delay(100);
+    }
+    throw Error("临时 Hub 未就绪");
+  }
+  try {
+    fs.writeFileSync(
+      cli,
+      `#!/usr/bin/env python3
+import pathlib,sys,time,os
+if "--input" not in sys.argv:
+    print("activated")
+    sys.exit(0)
+with open("runs","a") as file:
+    print(os.getpid(),file=file)
+print("LTX 2/4 restore: 40%",flush=True)
+for _ in range(600):
+    if pathlib.Path("finish").exists():
+        break
+    time.sleep(.1)
+else:
+    sys.exit(1)
+pathlib.Path(sys.argv[sys.argv.index("--output")+1]).write_bytes(b"RESTORED")
+`,
+      { mode: 0o700 },
+    );
+    execFileSync(
+      python,
+      [
+        "-c",
+        `from core import auth
+import os,pathlib
+auth.SETTINGS_PATH=pathlib.Path(os.environ["HANNISHUB_JASNA_SETTINGS_PATH"])
+auth.configure_admin("lihan","e2e-test-pass-123")
+auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.parent/"fake-cli")})`,
+      ],
+      { env, cwd: root },
+    );
+    worker = run(["-m", "server.jasna_service"]);
+    await startHub();
+    browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome" });
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    const login = await page.request.post(origin + "/api/auth/login", {
+      headers: { Origin: origin },
+      data: { username: "lihan", password: "e2e-test-pass-123" },
+    });
+    assert.equal(login.status(), 200);
+    await page.goto(origin + "/jasna");
+    const queue = page.locator(".js-queue");
+    await queue
+      .locator('input[type="file"]')
+      .first()
+      .setInputFiles({ name: "测试 #1.MP4", mimeType: "video/mp4", buffer: Buffer.from("ORIGINAL") });
+    await queue.getByText("等待修复", { exact: true }).waitFor();
+    await page.getByTitle("开始处理").click();
+    await queue.getByText("35%", { exact: true }).waitFor();
+    const tasks = async () => (await (await page.request.get(api + "/tasks")).json()).tasks;
+    const [task] = await tasks();
+    assert.equal(task.status, "running");
+    const runs = () => fs.readFileSync(path.join(work, "runs"), "utf8").trim().split("\n");
+    const pid = Number(runs()[0]);
+    await stop(hub);
+    await page.getByText(/正在重新连接 Hub/).waitFor();
+    process.kill(pid, 0);
+    await startHub();
+    assert.equal((await tasks())[0].id, task.id);
+    await page.getByText(/正在重新连接 Hub/).waitFor({ state: "detached" });
+    assert.equal(
+      (
+        await page.request.post(api + "/tasks", {
+          headers: { Origin: origin },
+          data: { config: { input: task.input } },
+        })
+      ).status(),
+      400,
+    );
+    fs.writeFileSync(path.join(work, "finish"), "");
+    await queue.getByText("已完成", { exact: true }).waitFor();
+    assert.deepEqual(runs(), [String(pid)]);
+    assert.equal((await tasks())[0].downloadable, true);
+    await page.reload();
+    const card = page.locator(".js-library .js-item");
+    await card.getByText("修复完成", { exact: true }).waitFor();
+    assert.equal(await card.count(), 1);
+    async function copy(label) {
+      const [issued] = await Promise.all([
+        page.waitForResponse(response => response.url() === api + "/download-links"),
+        card.getByRole("button", { name: label }).click(),
+      ]);
+      assert.equal(issued.status(), 200);
+      const link = origin + (await issued.json()).path;
+      await card.getByRole("status").filter({ hasText: label.slice(2) + "已复制" }).waitFor();
+      await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, link);
+      return link;
+    }
+    const original = await copy("复制原片直链");
+    const result = await copy("复制修复直链");
+    assert.equal(await (await fetch(original)).text(), "ORIGINAL");
+    const head = await fetch(result, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), "8");
+    const etag = head.headers.get("etag");
+    assert.ok(etag);
+    async function range(bytes) {
+      const res = await fetch(result, { headers: { Range: "bytes=" + bytes, "If-Range": etag } });
+      assert.equal(res.status, 206);
+      return res.text();
+    }
+    const first = await range("0-2");
+    await stop(hub);
+    await startHub();
+    const rest = await Promise.all([range("3-5"), range("6-")]);
+    assert.equal(first + rest.join(""), "RESTORED");
+    console.log("修复进程、网页重连及直链跨 Hub 重启续传验证通过");
+  } finally {
+    fs.writeFileSync(path.join(work, "finish"), "");
+    await browser?.close();
+    await stop(hub);
+    await stop(worker);
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

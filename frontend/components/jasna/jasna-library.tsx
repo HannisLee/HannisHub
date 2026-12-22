@@ -1,4 +1,4 @@
-import { JasnaDownload } from "./jasna-download";
+import { DownloadLinks, JasnaDownload } from "./jasna-download";
 import { useEffect, useState } from "react";
 import { API_PATHS, ApiError, apiFetch } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
@@ -112,6 +112,7 @@ export function FileDownloads({ group }: { group?: FileGroup }) {
         )}
         {result && <JasnaDownload id={result.id} url={result.url} filename={result.path} />}
       </div>
+      <DownloadLinks key={result?.path ?? file?.absolute} original={file?.absolute} result={result} />
     </>
   );
 }
