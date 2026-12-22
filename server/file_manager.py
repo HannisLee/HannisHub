@@ -24,6 +24,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
+from starlette.concurrency import run_in_threadpool
 
 from core import database
 from core.auth import get_settings_section, update_settings_section
@@ -70,6 +71,8 @@ class UploadSession:
     created: float
     updated: float
     checkpoint: str = ""
+    check_crc: bool = False
+    finalizing: bool = False
     writing: set[int] = field(default_factory=set)
 
 
@@ -981,7 +984,7 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
         if row:
             previous = active.get(row["id"])
             if previous:
-                if previous.writing:
+                if previous.writing or previous.finalizing:
                     raise HTTPException(409, "该文件正在上传，请等待分片写入结束后重试")
                 _UPLOAD_SESSIONS.pop(previous.id, None)
             folder = root / row["id"]
@@ -1004,9 +1007,11 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
             conn.execute("INSERT INTO jasna_uploads(owner,id,name,size,modified,chunk_size,updated) VALUES(?,?,?,?,?,?,?)",
                          (owner, uid, name, size, modified, chunk_size, now))
         session = UploadSession(uuid4().hex, owner, root, -1, "", f"{uid}/{filename}", folder / filename, temp, size,
-                                chunk_size, total, False, set(map(int, chunks)), now, now, checkpoint=uid)
+                                chunk_size, total, False, set(map(int, chunks)), now, now, checkpoint=uid,
+                                check_crc=payload.get("integrity") == "crc32")
         _UPLOAD_SESSIONS[session.id] = session
-    return {"upload_id": session.id, "chunk_size": chunk_size, "total_chunks": total, "checksums": chunks}
+    return {"upload_id": session.id, "chunk_size": chunk_size, "total_chunks": total, "checksums": chunks,
+            "concurrency": 16, "integrity": "crc32" if session.check_crc else None}
 
 
 def _forget_upload(session: UploadSession) -> None:
@@ -1058,7 +1063,9 @@ async def upload_chunk(upload_id: str, index: int, request: Request) -> dict[str
     if not session.checkpoint:
         return await _write_chunk(session, index, request)
     with _UPLOAD_LOCK:
-        if index in session.writing or _UPLOAD_SESSIONS.get(upload_id) is not session:
+        if len(session.writing) >= 16:
+            raise HTTPException(429, "同时上传的分片过多，请稍后重试")
+        if session.finalizing or index in session.writing or _UPLOAD_SESSIONS.get(upload_id) is not session:
             raise HTTPException(409, "分片正在写入或上传已经暂停")
         session.writing.add(index)
     try:
@@ -1068,18 +1075,47 @@ async def upload_chunk(upload_id: str, index: int, request: Request) -> dict[str
             session.writing.discard(index)
 
 
+def _write_upload_block(fd: int, data: bytes, offset: int, checksum: int | None) -> int | None:
+    """在工作线程中定点写入，处理短写，避免磁盘阻塞其他网络请求。"""
+    view = memoryview(data)
+    while view:
+        count = os.pwrite(fd, view, offset)
+        if not count:
+            raise OSError("写入上传分片未取得进展")
+        offset += count
+        view = view[count:]
+    return zlib.crc32(data, checksum) if checksum is not None else None
+
+
+def _save_chunk_checksum(session: UploadSession, index: int, checksum: int | None) -> None:
+    # 当前分片在 writing 集合中，保存完成前不会切换会话或提交文件。
+    key = f'$."{index}"'
+    with database.connect() as conn:
+        if checksum is None:
+            conn.execute("UPDATE jasna_uploads SET chunks=json_remove(chunks, ?) WHERE owner=? AND id=?",
+                         (key, session.username, session.checkpoint))
+        else:
+            conn.execute("UPDATE jasna_uploads SET chunks=json_set(chunks, ?, ?),updated=? WHERE owner=? AND id=?",
+                         (key, checksum, time.time(), session.username, session.checkpoint))
+
+
 async def _write_chunk(session: UploadSession, index: int, request: Request) -> dict[str, Any]:
     upload_id = session.id
     offset = index * session.chunk_size
     expected = min(session.chunk_size, session.size - offset)
     written = 0
-    checksum = 0
+    checksum = 0 if session.checkpoint else None
+    expected_crc = None
+    if session.check_crc:
+        header = request.headers.get("x-chunk-crc32", "")
+        if not re.fullmatch("[0-9a-fA-F]{8}", header):
+            raise HTTPException(422, "缺少有效的分片校验值")
+        expected_crc = int(header, 16)
     if session.checkpoint and index in session.received:
         # 重传前先撤销已完成标记，避免连接中断后把半片当成完整分片。
-        with _UPLOAD_LOCK, database.connect() as conn:
+        with _UPLOAD_LOCK:
             session.received.discard(index)
-            conn.execute("UPDATE jasna_uploads SET chunks=json_remove(chunks, ?) WHERE owner=? AND id=?",
-                         (f'$."{index}"', session.username, session.checkpoint))
+        await run_in_threadpool(_save_chunk_checksum, session, index, None)
     try:
         fd = os.open(session.temp_path, os.O_WRONLY | os.O_NOFOLLOW)
     except OSError as exc:
@@ -1091,15 +1127,10 @@ async def _write_chunk(session: UploadSession, index: int, request: Request) -> 
                 continue
             if written + len(chunk) > expected:
                 raise HTTPException(status_code=422, detail="分片长度超过预期")
-            if session.checkpoint:
-                checksum = zlib.crc32(chunk, checksum)
-            view = memoryview(chunk)
-            while view:
-                count = os.pwrite(fd, view, offset + written)
-                if not count:
-                    raise OSError("写入上传分片未取得进展")
-                written += count
-                view = view[count:]
+            checksum = await run_in_threadpool(_write_upload_block, fd, chunk, offset + written, checksum)
+            written += len(chunk)
+        if expected_crc is not None and checksum != expected_crc:
+            raise HTTPException(409, "分片校验失败")
         if written != expected:
             raise HTTPException(status_code=422, detail=f"分片长度不完整：{written}/{expected} 字节")
     except HTTPException as exc:
@@ -1113,13 +1144,11 @@ async def _write_chunk(session: UploadSession, index: int, request: Request) -> 
         raise HTTPException(status_code=500, detail=f"写入上传分片失败：{exc}") from exc
     finally:
         os.close(fd)
+    if session.checkpoint:
+        await run_in_threadpool(_save_chunk_checksum, session, index, checksum)
     with _UPLOAD_LOCK:
-        if session.checkpoint:
-            if _UPLOAD_SESSIONS.get(session.id) is not session:
-                raise HTTPException(409, "上传已由其他页面接管，请重新选择文件")
-            with database.connect() as conn:
-                conn.execute("UPDATE jasna_uploads SET chunks=json_set(chunks, ?, ?),updated=? WHERE owner=? AND id=?",
-                             (f'$."{index}"', checksum, time.time(), session.username, session.checkpoint))
+        if _UPLOAD_SESSIONS.get(session.id) is not session:
+            raise HTTPException(409, "上传会话已失效")
         session.received.add(index)
         session.updated = time.time()
         received = len(session.received)
@@ -1130,14 +1159,21 @@ def complete_chunked_upload(upload_id: str, request: Request) -> dict[str, Any]:
     """确认所有分片到齐后，把临时文件原子替换为目标文件。"""
     session = _upload_session(upload_id, _request_username(request))
     with _UPLOAD_LOCK:
-        if session.writing or _UPLOAD_SESSIONS.get(upload_id) is not session:
+        if session.finalizing or session.writing or _UPLOAD_SESSIONS.get(upload_id) is not session:
             raise HTTPException(409, "分片正在写入或上传已经暂停")
         missing = [index for index in range(session.total_chunks) if index not in session.received]
+        if not missing:
+            session.finalizing = True
     if missing:
         logger.warning("分片上传合并失败 id=%s path=%r 缺少 %s 片（如 %s）", upload_id, session.full_path, len(missing), missing[:5])
         raise HTTPException(status_code=409, detail=f"仍有 {len(missing)} 个分片未上传")
     target = session.target
     try:
+        if session.checkpoint:
+            with session.temp_path.open("rb") as temp:
+                if os.fstat(temp.fileno()).st_size != session.size:
+                    raise HTTPException(409, "临时文件长度不正确，请重新上传")
+                os.fsync(temp.fileno())
         if target.exists() and (target.is_symlink() or not target.is_file()):
             raise HTTPException(status_code=409, detail="上传目标在传输期间发生变化，已取消")
         if target.exists() and not session.overwrite:

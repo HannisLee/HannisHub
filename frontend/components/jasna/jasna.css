@@ -108,7 +108,7 @@
   height: 38px;
 }
 .js-list {
-  flex: 1 0 226px;
+  flex: 1 0 268px;
   overflow: auto;
   padding-top: 10px;
 }
@@ -412,7 +412,7 @@
   }
   .js-list {
     flex: none;
-    max-height: 315px;
+    max-height: 400px;
     padding: 0;
   }
   .js-list button.js-drop {
@@ -506,12 +506,12 @@
   justify-content: space-between;
 }
 .js-item {
-  padding: 10px 12px 13px;
+  padding: 13px 14px 12px;
   background: var(--base);
   border: 1px solid var(--color-border);
   border-radius: 9px;
   margin-bottom: 10px;
-  min-height: 102px;
+  min-height: 158px;
 }
 .js-item:is([data-stage="uploading"], [data-stage="running"]) {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--color-border));
@@ -529,7 +529,7 @@
   font-weight: 600;
 }
 .js-item .js-file-meta {
-  margin: 6px 0 8px;
+  margin: 10px 0;
   color: var(--muted);
 }
 .js-item:is([data-stage="uploading"], [data-stage="running"]) .js-file-meta span {
@@ -557,7 +557,7 @@
   display: block;
   min-width: 0;
   flex: 1;
-  height: 8px;
+  height: 9px;
   border: 0;
   border-radius: 10px;
   overflow: hidden;
@@ -603,4 +603,64 @@
 }
 .js-item small {
   white-space: nowrap;
+}
+
+.js-item .js-file-head > svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.js-item .js-file-head button[title="移除"] {
+  background: transparent;
+  font-size: 18px;
+  color: var(--muted);
+  padding: 0 4px;
+}
+.js-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.js-stage::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.js-item .js-file-meta small {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.js-item .js-meter output {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.js-upload-stats {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr 1fr;
+  padding-top: 10px;
+  margin: 12px 0 0;
+  border-top: 1px solid var(--color-border);
+  gap: 4px;
+  font-size: 12px;
+}
+.js-upload-stats dt {
+  color: var(--muted);
+}
+.js-upload-stats dd {
+  margin: 3px 0 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+}
+.js-upload-stats div:last-child {
+  text-align: right;
+}
+.js-item[data-stage="uploading"] .js-upload-stats div:first-child dd {
+  color: var(--accent);
 }

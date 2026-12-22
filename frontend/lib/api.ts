@@ -64,7 +64,7 @@ export function uploadBinary<T>(
   path: string,
   body: XMLHttpRequestBodyInit,
   headers: Record<string, string>,
-  onProgress: (percent: number) => void,
+  onProgress: (percent: number, bytes: number) => void,
   timeoutMs = 0,
   method = "POST",
   signal?: AbortSignal,
@@ -76,7 +76,7 @@ export function uploadBinary<T>(
     request.timeout = timeoutMs;
     for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
     request.upload.addEventListener("progress", event => {
-      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100), event.loaded);
     });
     request.addEventListener("load", () => {
       let payload: ApiErrorShape = {};

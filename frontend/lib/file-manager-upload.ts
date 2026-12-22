@@ -13,6 +13,8 @@ interface UploadInitResponse {
   chunk_size: number;
   total_chunks: number;
   checksums?: Record<number, number>;
+  concurrency?: number;
+  integrity?: string;
 }
 
 interface ChunkedUploadOptions {
@@ -26,30 +28,62 @@ interface ChunkedUploadOptions {
   initEndpoint?: string;
   signal?: AbortSignal;
   /** 已确认写入及正在传输的字节数之和 */
-  onProgress: (loadedBytes: number) => void;
+  onProgress: (loadedBytes: number, reusedBytes: number) => void;
 }
 
 /** 网络错误、超时、代理 5xx 与限流可以重试；参数或冲突类 4xx 直接失败。 */
 function retryable(error: unknown): boolean {
   if (!(error instanceof ApiError)) return !(error instanceof Error && error.message === "上传已取消");
-  return error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500;
+  return (
+    (error.status === 409 && error.message === "分片校验失败") ||
+    error.status === 0 ||
+    error.status === 408 ||
+    error.status === 429 ||
+    error.status >= 500
+  );
 }
 
 function wait(ms: number): Promise<void> {
-  return new Promise(resolve => window.setTimeout(resolve, ms));
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
-// 浏览器恢复上传时用 CRC32 与服务器已保存的分片比对，避免混入同名文件的数据。
-const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
-  for (let i = 0; i < 8; i++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
-  return n;
-});
-
-async function chunkChecksum(blob: Blob) {
-  let crc = 0xffffffff;
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[i]) & 255];
-  return (crc ^ 0xffffffff) >>> 0;
+// 校验线程只接收 Blob 引用。先算好的分片直接发送，不等待整个文件。
+function createChecksums(count: number, signal?: AbortSignal) {
+  const jobs = new Map<number, { resolve: (crc: number) => void; reject: (reason: Error) => void }>();
+  const workers: Worker[] = [];
+  let failure: Error | undefined;
+  function close(reason = new Error("上传已取消")) {
+    failure = reason;
+    signal?.removeEventListener("abort", cancel);
+    workers.forEach((worker) => worker.terminate());
+    jobs.forEach((job) => job.reject(reason));
+    jobs.clear();
+  }
+  function cancel() {
+    close();
+  }
+  for (let i = 0; i < Math.min(2, count); i++) {
+    const worker = new Worker(new URL("./upload-checksum.worker.ts", import.meta.url));
+    worker.onmessage = ({ data }) => {
+      const job = jobs.get(data.index);
+      jobs.delete(data.index);
+      if (data.error) job?.reject(new Error(data.error));
+      else job?.resolve(data.crc);
+    };
+    worker.onerror = () => close(new Error("分片校验线程启动失败，请刷新页面"));
+    workers.push(worker);
+  }
+  signal?.addEventListener("abort", cancel, { once: true });
+  return {
+    close,
+    calculate(index: number, blob: Blob) {
+      return new Promise<number>((resolve, reject) => {
+        if (failure) return reject(failure);
+        jobs.set(index, { resolve, reject });
+        workers[index % workers.length].postMessage({ index, blob });
+      });
+    },
+  };
 }
 
 /** 分片并发上传单个文件：创建会话 → 并发写入各分片（失败自动重试）→ 服务端合并。 */
@@ -71,32 +105,56 @@ export async function uploadFileInChunks({
   signal?.throwIfAborted();
   const session = await apiFetch<UploadInitResponse>(initEndpoint ?? initUrl, {
     method: "POST",
-    body: jsonBody({ file_path: relativePath, size: file.size, chunk_size: UPLOAD_CHUNK_BYTES, overwrite, modified: initEndpoint ? file.lastModified : undefined }),
+    body: jsonBody({
+      file_path: relativePath,
+      size: file.size,
+      chunk_size: UPLOAD_CHUNK_BYTES,
+      overwrite,
+      modified: initEndpoint ? file.lastModified : undefined,
+      integrity: initEndpoint ? "crc32" : undefined,
+    }),
   });
   const base = isRemote
     ? `${API_PATHS.fileManager}/remote/${encodeURIComponent(connectionId!)}/uploads/${encodeURIComponent(session.upload_id)}`
     : `${API_PATHS.fileManager}/uploads/${encodeURIComponent(session.upload_id)}`;
   const inflight = new Map<number, number>();
+  signal?.throwIfAborted();
+  const checksums = session.checksums ? createChecksums(session.total_chunks, signal) : null;
   let confirmedBytes = 0;
-  const report = () => onProgress(confirmedBytes + [...inflight.values()].reduce((sum, value) => sum + value, 0));
+  let reusedBytes = 0;
+  const report = () =>
+    onProgress(confirmedBytes + [...inflight.values()].reduce((sum, value) => sum + value, 0), reusedBytes);
 
   async function sendChunk(index: number) {
     const start = index * session.chunk_size;
     const blob = file.slice(start, Math.min(file.size, start + session.chunk_size));
     const saved = session.checksums?.[index];
     signal?.throwIfAborted();
-    if (saved !== undefined && saved === await chunkChecksum(blob)) {
+    const checksum = await checksums?.calculate(index, blob);
+    if (saved !== undefined && saved === checksum) {
+      reusedBytes += blob.size;
       confirmedBytes += blob.size;
       report();
       return;
     }
+    const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
+    if (session.integrity === "crc32" && checksum !== undefined)
+      headers["X-Chunk-CRC32"] = checksum.toString(16).padStart(8, "0");
     for (let attempt = 1; ; attempt += 1) {
       signal?.throwIfAborted();
       try {
-        await uploadBinary(`${base}/chunks/${index}`, blob, { "Content-Type": "application/octet-stream" }, percent => {
-          inflight.set(index, blob.size * percent / 100);
-          report();
-        }, CHUNK_TIMEOUT_MS, "PUT", signal);
+        await uploadBinary(
+          `${base}/chunks/${index}`,
+          blob,
+          headers,
+          (_, bytes) => {
+            inflight.set(index, bytes);
+            report();
+          },
+          CHUNK_TIMEOUT_MS,
+          "PUT",
+          signal,
+        );
         inflight.delete(index);
         confirmedBytes += blob.size;
         report();
@@ -128,7 +186,12 @@ export async function uploadFileInChunks({
         }
       }
     };
-    const results = await Promise.allSettled(Array.from({ length: Math.min(UPLOAD_CHUNK_CONCURRENCY, session.total_chunks) }, worker));
+    const results = await Promise.allSettled(
+      Array.from(
+        { length: Math.min(session.concurrency ?? UPLOAD_CHUNK_CONCURRENCY, 16, session.total_chunks) },
+        worker,
+      ),
+    );
     const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
     if (rejected) throw rejected.reason;
     signal?.throwIfAborted();
@@ -138,7 +201,11 @@ export async function uploadFileInChunks({
     if (session.checksums) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     // 尽力通知服务端清理临时文件并记录失败原因，清理失败不覆盖原始错误。
-    void apiFetch(`${base}?${new URLSearchParams({ reason: reason.slice(0, 200) })}`, { method: "DELETE" }).catch(() => undefined);
+    void apiFetch(`${base}?${new URLSearchParams({ reason: reason.slice(0, 200) })}`, { method: "DELETE" }).catch(
+      () => undefined,
+    );
     throw error;
+  } finally {
+    checksums?.close();
   }
 }

@@ -12,6 +12,8 @@ export interface Entry {
   status?: JasnaTaskSummary["status"] | "uploading";
   task?: string;
   loaded?: number;
+  elapsed?: number;
+  speed?: number;
   downloadable?: boolean;
   repairPercent?: number;
 }
@@ -38,7 +40,7 @@ export function JasnaDownload({ id }: { id: string }) {
   );
 }
 
-async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number) => void) {
+async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number, reused: number) => void) {
   const result = await uploadFileInChunks({
     rootIndex: 0,
     directory: "",
@@ -78,19 +80,35 @@ export function useJasnaUploads(report: (message: string) => void) {
     const patch = (changes: Partial<Entry>) => {
       if (!abort.signal.aborted) patchEntry(active, changes);
     };
+    let loaded = 0;
+    let reused = 0;
+    let interval: number | undefined;
     const timer = window.setTimeout(async () => {
-      patch({ status: "uploading", loaded: 0 });
+      const start = performance.now();
+      // 每 200 毫秒合并显示一次进度，续传命中的分片不计入本次平均速度。
+      const sample = () => {
+        const elapsed = (performance.now() - start) / 1000;
+        return { loaded, elapsed, speed: (loaded - reused) / Math.max(0.001, elapsed) };
+      };
+      patch({ status: "uploading", loaded: 0, elapsed: 0, speed: 0 });
+      interval = window.setInterval(() => patch(sample()), 200);
       try {
-        const input = await upload(active, abort.signal, (loaded) => patch({ loaded }));
-        patch({ input, loaded: active.size, status: undefined });
+        const input = await upload(active, abort.signal, (bytes, skipped) => {
+          loaded = bytes;
+          reused = skipped;
+        });
+        patch({ ...sample(), input, loaded: active.size, status: undefined });
       } catch (error) {
         if (abort.signal.aborted) return;
-        patch({ status: "failed" });
+        patch({ ...sample(), status: "failed" });
         report(active.name + " 上传失败，" + errorMessage(error));
+      } finally {
+        window.clearInterval(interval);
       }
     }, 0);
     return () => {
       window.clearTimeout(timer);
+      window.clearInterval(interval);
       abort.abort();
     };
   }, [active, patchEntry, report]);
@@ -109,6 +127,37 @@ export function localOutput(input: string, config: JasnaConfig) {
     pattern.replaceAll("{original}", () => stem) + (/\.[a-z0-9]{2,5}$/i.test(pattern) ? "" : extension);
   const filename = result === name ? stem + "_out" + extension : result;
   return folder.replace(/\/$/, "") + "/" + filename;
+}
+
+function clockText(seconds: number) {
+  const whole = Math.floor(seconds);
+  const parts = [Math.floor(whole / 60) % 60, whole % 60];
+  if (whole >= 3600) parts.unshift(Math.floor(whole / 3600));
+  return parts.map((value) => String(value).padStart(2, "0")).join(":");
+}
+
+function UploadStats({ entry }: { entry: Entry }) {
+  const { speed = 0, elapsed = 0, loaded = 0, file } = entry;
+  const eta =
+    entry.status === "uploading" && speed > 0 && loaded < file.size
+      ? Math.ceil((file.size - loaded) / speed)
+      : null;
+  return (
+    <dl className="js-upload-stats">
+      <div>
+        <dt>平均速度</dt>
+        <dd>{speed ? formatBytes(speed) + "/s" : "—"}</dd>
+      </div>
+      <div>
+        <dt>上传用时</dt>
+        <dd>{clockText(elapsed)}</dd>
+      </div>
+      <div>
+        <dt>预计剩余</dt>
+        <dd>{entry.input ? "00:00" : eta !== null ? clockText(eta) : "—"}</dd>
+      </div>
+    </dl>
+  );
 }
 
 export function JasnaQueue({
@@ -225,7 +274,7 @@ export function JasnaQueue({
               : "等待修复"
             : uploading
               ? loaded >= entry.file.size
-                ? "合并中"
+                ? "确认完整性"
                 : "上传中"
               : retry
                 ? entry.status === "failed"
@@ -235,7 +284,8 @@ export function JasnaQueue({
           const repair = entry.status === "completed" ? 100 : entry.repairPercent;
           return (
             <div className="js-item" key={i} data-stage={entry.status}>
-              <div className="js-line">
+              <div className="js-line js-file-head">
+                <Icon name={entry.file.type.startsWith("image/") ? "file" : "video"} />
                 <button
                   className="js-name"
                   title={entry.input || entry.file.name}
@@ -267,7 +317,7 @@ export function JasnaQueue({
                 </button>
               </div>
               <div className="js-line js-file-meta">
-                <span>{stage}</span>
+                <span className="js-stage">{stage}</span>
                 <small>
                   {!uploaded && (loaded ? formatBytes(loaded) : "0 B") + " / "}
                   {formatBytes(entry.file.size)}
@@ -293,6 +343,7 @@ export function JasnaQueue({
                   <output>{running && repair === undefined ? "…" : (repair ?? 0) + "%"}</output>
                 </div>
               )}
+              <UploadStats entry={entry} />
               {entry.status === "completed" && !entry.downloadable && (
                 <small>未检测到可下载的输出文件，请查看日志</small>
               )}

@@ -1220,7 +1220,7 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
 
 - 侧栏入口：在左侧导航栏「模型管理」分组下提供「Jasna 修复」（`/jasna`，仅管理员可见），前端组件位于 `frontend/app/jasna/page.tsx` 与 `frontend/components/jasna/`。
 - 网页客户端采用左侧文件队列、右侧预设与五个参数页、底部任务状态栏布局。简洁、高级、专家模式仅改变参数可见性。右上角「⋯」提供 JSON 导入导出、命令预览与许可证管理。
-- 本地文件可多选、拖放或通过文件夹按钮批量添加。添加后自动按顺序上传，点击开始后按队列逐个修复，请保持页面打开。修复时可继续添加文件，上传和修复各自显示进度，文件可单独暂停和续传。普通修复队列会自动接收后续上传的文件；指定队列结束动作时锁定本批次范围。Hub 对所有页面同时只允许一个 Jasna 修复进程。单文件上限 20 GB（20 × 1024³ 字节），每片 8 MB，最多并发 4 片，每片最多尝试 3 次。队列显示上传进度与字节数，原文件固定写入 `~/jasna/file/<随机编号>/`，不依赖文件管理根目录。暂停或中断后可在 24 小时内继续，页面关闭后需重新选择原文件并开始。过期分片在该账号下一次初始化时清理。默认输出到同一服务器目录，可在历史中查看实际命令和输出路径，清理队列不删除文件。队列为空时仍可直接指定服务器输入路径。
+- 本地文件可多选、拖放或通过文件夹按钮批量添加。添加后自动按顺序上传，点击开始后按队列逐个修复，请保持页面打开。修复时可继续添加文件，上传和修复各自显示进度，文件可单独暂停和续传。普通修复队列会自动接收后续上传的文件；指定队列结束动作时锁定本批次范围。Hub 对所有页面同时只允许一个 Jasna 修复进程。单文件上限 20 GB（20 × 1024³ 字节），每片 8 MB，浏览器按需切片，两个后台线程计算 CRC32，每片校验值算好即发送。单文件最多并发 16 片，实际传输并发受浏览器和代理影响，每片最多尝试 3 次。队列每 200 毫秒更新上传进度、字节数、本轮平均速度、上传用时与预计剩余时间，平均速度排除续传命中的字节。原文件固定写入 `~/jasna/file/<随机编号>/`，不依赖文件管理根目录。暂停或中断后可在 24 小时内继续，页面关闭后需重新选择原文件并开始。过期分片在该账号下一次初始化时清理。默认输出到同一服务器目录，可在历史中查看实际命令和输出路径，清理队列不删除文件。队列为空时仍可直接指定服务器输入路径。
 - 上传文件通过临时硬链接 `input_<任务编号>.<扩展名>` 交给 CLI，避免为大文件额外复制一份。成功后将临时输出 `output_<任务编号>.<扩展名>` 更名为模板指定的名称，默认 `原名_out.扩展名`，同名时从 `_2` 起递增。下载和历史记录使用最终名称。反斜杠与控制字符替换为下划线，过长文件名按 UTF-8 字节截短并保留默认后缀和扩展名。
 - 后端模块：`server/jasna_manager.py`，默认调用 `~/jasna/jasna-linux-nvidia-0.13.2/jasna`（可在 `settings.json` 通过 `jasna.binary_path` 覆盖，自动 `expanduser()`），所有参数经严格枚举/范围校验并通过 `subprocess` 参数列表传递，不经 shell 拼接。
 - 配置文件（预设）：按登录账号持久化在 SQLite `user_settings`（key 为 `jasna_profiles`），内置「LTX 默认」「LTX 4-Step 高质量」「BasicVSR++ 快速」预设，支持新建/覆盖保存、另存为、删除、切换生效及 JSON 文件导入/导出。
@@ -1229,6 +1229,6 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/jasna/activate`：调用 `--license-code`（可选 `--online`）激活许可证。
   - `GET /api/jasna/profiles`、`POST /api/jasna/profiles`、`PUT /api/jasna/profiles/active`、`DELETE /api/jasna/profiles/{name}`：配置文件预设的读取、保存、切换与删除。
   - `POST /api/jasna/preview-command`：根据当前表单参数生成等效 CLI 命令预览。
-  - `POST /api/jasna/uploads`：管理员提交 `file_path`（单个文件名）、`size`、`modified`（修改时间毫秒数）和 `chunk_size`。服务端经 SQLite 表 `jasna_uploads` 按账号及文件元数据恢复上传，返回新会话和 `checksums`。浏览器比对 CRC32 后跳过已匹配分片，合并接口返回绝对路径。写入、合并、取消复用 `/api/file-manager/uploads/{upload_id}` 系列接口，普通文件管理上传上限不变。
+  - `POST /api/jasna/uploads`：管理员提交 `file_path`（单个文件名）、`size`、`modified`（修改时间毫秒数）和 `chunk_size`。服务端经 SQLite 表 `jasna_uploads` 按账号及文件元数据恢复上传，返回新会话、`concurrency`（16）和 `checksums`。客户端提交 `integrity: "crc32"` 时，写入分片须带 8 位十六进制 `X-Chunk-CRC32`，服务端校验失败返回 409，超过并发上限返回 429，客户端可重试。浏览器比对 CRC32 后跳过已匹配分片。服务端在工作线程按偏移直接写入同一个临时文件，逐片核对长度及校验值，完成时检查分片齐全、总长度并同步落盘，原子更名后返回绝对路径。写入、合并、取消复用 `/api/file-manager/uploads/{upload_id}` 系列接口，普通文件管理上传上限不变。
   - `GET/HEAD /api/jasna/tasks/{task_id}/download`：队列和历史对 `downloadable` 为真的任务显示下载入口。仅创建任务的管理员可下载成功任务在明确输出路径生成或更新的单个普通文件，支持浏览器通过 Range、If-Range、ETag 和 Last-Modified 续传。文件缺失、已被替换或记录已移除时返回 404。SQLite 表 `jasna_results` 按账号保存可下载的结果摘要及文件标识，原链接跨 Hub 重启有效，历史展示最近 50 项。完整日志与运行中的任务仍只保留在当前进程。
   - `GET /api/jasna/tasks`、`POST /api/jasna/tasks`、`GET /api/jasna/tasks/{task_id}`、`POST /api/jasna/tasks/{task_id}/stop`、`DELETE /api/jasna/tasks/{task_id}`：启动后台 Jasna 任务、轮询状态与实时日志、终止及清理任务。

@@ -11,6 +11,8 @@ import zlib
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from fastapi import HTTPException
+
 from core import database
 from server import file_manager, jasna_manager
 
@@ -84,6 +86,56 @@ class JasnaManagerTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), chunk + b"b")
             with database.connect() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM jasna_uploads").fetchone()[0], 0)
+
+    def test_parallel_chunks_integrity_and_retry(self) -> None:
+        size = 1024**2
+        root = Path(self._tmpdir.name) / "jasna/file"
+        params = {"file_path": "并发.mp4", "size": 16 * size + 3, "chunk_size": size, "integrity": "crc32"}
+
+        class Chunk:
+            def __init__(self, data, gate=None):
+                self.headers = {"x-chunk-crc32": f"{zlib.crc32(data):08x}"}
+                self.data = data
+                self.gate = gate
+
+            async def stream(self):
+                if self.gate:
+                    await self.gate.wait()
+                yield self.data[:100]
+                yield self.data[100:]
+
+        async def transfer():
+            chunks = [bytes([i]) * size for i in range(16)]
+            tail = Chunk(b"end")
+            session = file_manager.init_jasna_upload(params, tail)
+            uid = session["upload_id"]
+            self.assertEqual(session["concurrency"], 16)
+            gate = asyncio.Event()
+            # 同时保持 16 个请求，倒序写入以验证按偏移拼装。
+            writes = [asyncio.create_task(file_manager.upload_chunk(uid, i, Chunk(chunks[i], gate)))
+                      for i in reversed(range(16))]
+            await asyncio.sleep(0)
+            self.assertEqual(len(file_manager._UPLOAD_SESSIONS[uid].writing), 16)
+            with self.assertRaises(HTTPException) as busy:
+                await file_manager.upload_chunk(uid, 16, tail)
+            self.assertEqual(busy.exception.status_code, 429)
+            gate.set()
+            await asyncio.gather(*writes)
+            bad = Chunk(b"end")
+            bad.data = b"bad"
+            with self.assertRaises(HTTPException) as corrupt:
+                await file_manager.upload_chunk(uid, 16, bad)
+            self.assertEqual(corrupt.exception.detail, "分片校验失败")
+            with self.assertRaises(HTTPException):
+                file_manager.complete_chunked_upload(uid, tail)
+            await file_manager.upload_chunk(uid, 16, tail)
+            result = file_manager.complete_chunked_upload(uid, tail)
+            self.assertEqual(Path(result["path"]).read_bytes(), b"".join(chunks) + tail.data)
+
+        with (patch.object(file_manager, "JASNA_UPLOAD_ROOT", root),
+              patch.object(file_manager, "_request_username", return_value="lihan"),
+              patch.dict(file_manager._UPLOAD_SESSIONS, {}, clear=True)):
+            asyncio.run(transfer())
 
     def test_uploaded_names_and_collision(self) -> None:
         root = Path(self._tmpdir.name)
