@@ -25,6 +25,8 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 SETTINGS_PATH = Path(os.environ.get("HANNISHUB_JASNA_SETTINGS_PATH") or ROOT_DIR / "settings.json").expanduser()
 DEFAULT_BINARY_PATH = "~/jasna/jasna-linux-nvidia-0.13.2/jasna"
 PROFILES_SETTING_KEY = "jasna_profiles"
+# 每个任务一份完整日志，成功、失败或停止后均保留，不随服务重启丢失
+LOG_DIR = Path("~/jasna/logs")
 
 # 与 `jasna --help` 对齐的合法枚举值
 RESTORATION_MODELS = {
@@ -769,6 +771,10 @@ def _output_signature(path: Path | None) -> tuple[int, int, int, int] | None:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _log_path(task_id: str) -> Path:
+    return LOG_DIR.expanduser() / f"{task_id}.log"
+
+
 class JasnaTask:
     def __init__(self, task_id: str, owner: str, profile_name: str, config: dict[str, Any], args: list[str]) -> None:
         self.id = task_id
@@ -786,12 +792,24 @@ class JasnaTask:
         self.created_at = time.time()
         self.finished_at: float | None = None
         self.logs: deque[str] = deque(maxlen=400)
+        self.log_write_failed = False
         self.proc: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
 
     def append_log(self, line: str) -> None:
         with self._lock:
             self.logs.append(line)
+            # 磁盘写满等日志写入错误不能中断任务，内存中仍保留最近日志。
+            try:
+                path = _log_path(self.id)
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with open(fd, "a", encoding="utf-8") as stream:
+                    stream.write(line + "\n")
+            except OSError:
+                if not self.log_write_failed:
+                    self.log_write_failed = True
+                    logging.exception("Jasna 日志写入失败，任务编号 %s", self.id)
 
     def snapshot(self, include_logs: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -996,7 +1014,12 @@ def get_task(task_id: str, owner: str) -> dict[str, Any]:
         row = conn.execute("SELECT summary FROM jasna_results WHERE owner=? AND id=?", (owner, task_id)).fetchone()
     if not row:
         raise KeyError("任务不存在")
-    return {**json.loads(row["summary"]), "logs": ["已恢复下载记录，完整日志仅在原进程中保留。"]}
+    try:
+        with _log_path(task_id).open(encoding="utf-8", errors="replace") as stream:
+            logs = [line.rstrip("\n") for line in deque(stream, maxlen=400)]
+    except OSError:
+        logs = ["已恢复下载记录，未找到该任务的日志文件。"]
+    return {**json.loads(row["summary"]), "logs": logs}
 
 
 def download_path(task_id: str, owner: str) -> Path | None:

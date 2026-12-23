@@ -23,6 +23,26 @@ class JasnaManagerTest(unittest.TestCase):
         self._old_db = os.environ.get("HANNISHUB_DB_PATH")
         os.environ["HANNISHUB_DB_PATH"] = str(Path(self._tmpdir.name) / "test.db")
         database._initialized_path = None
+        logs = patch.object(jasna_manager, "LOG_DIR", Path(self._tmpdir.name) / "logs")
+        logs.start()
+        self.addCleanup(logs.stop)
+
+    def test_full_log_survives_failure_and_write_error(self) -> None:
+        work = Path(self._tmpdir.name)
+        script = "for i in range(1000): print(i)\nraise SystemExit(1)"
+        task = jasna_manager.JasnaTask("failed", "lihan", "", {}, [sys.executable, "-c", script])
+        jasna_manager._run_task_thread(task, work)
+        self.assertEqual(task.status, "failed")
+        self.assertEqual(len(task.logs), 400)
+        path = work / "logs/failed.log"
+        self.assertEqual(path.read_text().splitlines(), [str(i) for i in range(1000)])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        # 日志目录不可写时任务仍正常结束。
+        with (patch.object(jasna_manager.os, "open", side_effect=OSError(28, "No space left on device")),
+              self.assertLogs(level="ERROR")):
+            task = jasna_manager.JasnaTask("full", "lihan", "", {}, [sys.executable, "-c", "print('ok')"])
+            jasna_manager._run_task_thread(task, work)
+        self.assertEqual((task.status, list(task.logs)), ("completed", ["ok"]))
 
     def tearDown(self) -> None:
         if self._old_db is None:
