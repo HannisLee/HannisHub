@@ -525,6 +525,7 @@ export interface AuthStatus {
   username?: string | null;
   /** 是否可使用网页终端（管理员与终端账号） */
   terminal?: boolean;
+  terminal_permissions?: string[];
   /** 账号角色：admin 管理员、terminal 终端账号、regular 普通账号 */
   role?: "admin" | "terminal" | "regular" | null;
 }

@@ -4,7 +4,7 @@
   带 `?id=` 时覆盖已有页面（链接不变）。不走浏览器会话，由本模块自行校验密钥。
 - 访问：`GET /p/{id}` 匿名可读。响应带 CSP `sandbox`（不含 allow-same-origin），
   页面脚本运行在不透明源中，无法读取 Hub 的 Cookie 或调用同源 API。
-- 管理：`/api/html-relay`（仅管理员会话）查看密钥、Skill 所需信息与已发布页面，可轮换密钥、删除页面。
+- 管理：`/api/html-relay`（管理员与已授权终端账号）查看密钥、Skill 所需信息与已发布页面，可轮换密钥、删除页面。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from core import database
+from core import auth, database
 from core.auth import ADMIN_USERNAME, current_username, get_settings_section, is_terminal_admin, update_settings_section
 
 SETTINGS_SECTION = "html_relay"
@@ -69,10 +69,19 @@ def set_public_base_url(value: str) -> dict[str, Any]:
     return cfg
 
 
+def token_owner(token: str) -> str | None:
+    if not token.isascii() or not token.startswith(TOKEN_PREFIX):
+        return None
+    if hmac.compare_digest(token, str(_config().get("api_key") or "")):
+        return ADMIN_USERNAME
+    for owner, key in auth.terminal_relay_keys().items():
+        if hmac.compare_digest(token, key):
+            return owner
+    return None
+
+
 def verify_token(token: str) -> bool:
-    """常量时间比较上传密钥；未生成密钥时一律拒绝。"""
-    expected = str(_config().get("api_key") or "")
-    return bool(token) and expected.startswith(TOKEN_PREFIX) and hmac.compare_digest(token, expected)
+    return token_owner(token) is not None
 
 
 def bearer_token(scope: dict[str, Any]) -> str:
@@ -98,7 +107,7 @@ def _extract_title(content: bytes, fallback: str) -> str:
     return title or fallback
 
 
-def save_page(content: bytes, page_id: str | None, title: str | None, filename: str | None) -> dict[str, Any]:
+def save_page(content: bytes, page_id: str | None, title: str | None, filename: str | None, owner: str) -> dict[str, Any]:
     if not content.strip():
         raise HTTPException(status_code=400, detail="HTML 内容为空")
     if len(content) > MAX_HTML_BYTES:
@@ -111,7 +120,7 @@ def save_page(content: bytes, page_id: str | None, title: str | None, filename: 
                 raise HTTPException(status_code=400, detail="页面 id 格式无效")
             cur = conn.execute(
                 "UPDATE html_relay_pages SET content = ?, title = ?, size = ?, updated = ? WHERE owner = ? AND id = ?",
-                (content, final_title, len(content), now, ADMIN_USERNAME, page_id),
+                (content, final_title, len(content), now, owner, page_id),
             )
             if cur.rowcount == 0:
                 raise HTTPException(status_code=404, detail="要覆盖的页面不存在")
@@ -119,7 +128,7 @@ def save_page(content: bytes, page_id: str | None, title: str | None, filename: 
             page_id = secrets.token_urlsafe(9)
             conn.execute(
                 "INSERT INTO html_relay_pages (owner, id, title, content, size, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (ADMIN_USERNAME, page_id, final_title, content, len(content), now, now),
+                (owner, page_id, final_title, content, len(content), now, now),
             )
     return {"id": page_id, "title": final_title, "size": len(content), "updated": now}
 
@@ -156,14 +165,22 @@ def _require_admin(request: Request) -> str:
     return str(username)
 
 
+def _require_owner(request: Request) -> str:
+    username = current_username(request.session)
+    if username and "html_relay" in auth.terminal_permissions(username):
+        return username
+    return _require_admin(request)
+
+
 def _snapshot(request: Request) -> dict[str, Any]:
-    cfg = _ensure_key()
+    owner = _require_owner(request)
+    cfg = _ensure_key() if owner == ADMIN_USERNAME else _config()
     base = _base_url(request)
-    pages = list_pages(ADMIN_USERNAME)
+    pages = list_pages(owner)
     for page in pages:
         page["url"] = f"{base}{PAGE_PREFIX}{page['id']}"
     return {
-        "api_key": cfg["api_key"],
+        "api_key": cfg["api_key"] if owner == ADMIN_USERNAME else auth.terminal_relay_key(owner),
         "public_base_url": str(cfg.get("public_base_url") or ""),
         "effective_base_url": base,
         "publish_url": f"{base}{PUBLISH_PATH}",
@@ -174,7 +191,6 @@ def _snapshot(request: Request) -> dict[str, Any]:
 
 @router.get("/api/html-relay")
 async def html_relay_status(request: Request):
-    _require_admin(request)
     return JSONResponse(await run_in_threadpool(_snapshot, request))
 
 
@@ -188,15 +204,18 @@ async def html_relay_settings(request: Request):
 
 @router.post("/api/html-relay/rotate-key")
 async def html_relay_rotate(request: Request):
-    _require_admin(request)
-    await run_in_threadpool(rotate_key)
+    owner = _require_owner(request)
+    if owner == ADMIN_USERNAME:
+        await run_in_threadpool(rotate_key)
+    else:
+        await run_in_threadpool(auth.terminal_relay_key, owner, True)
     return JSONResponse(await run_in_threadpool(_snapshot, request))
 
 
 @router.delete("/api/html-relay/pages/{page_id}")
 async def html_relay_delete(page_id: str, request: Request):
-    _require_admin(request)
-    if not await run_in_threadpool(delete_page, ADMIN_USERNAME, page_id):
+    owner = _require_owner(request)
+    if not await run_in_threadpool(delete_page, owner, page_id):
         raise HTTPException(status_code=404, detail="页面不存在")
     return JSONResponse({"ok": True})
 
@@ -204,7 +223,8 @@ async def html_relay_delete(page_id: str, request: Request):
 @router.post(PUBLISH_PATH)
 async def html_relay_publish(request: Request):
     """Agent 上传入口：请求体为 HTML 原文（也接受 multipart 的 file 字段）；中间件已校验密钥。"""
-    if not verify_token(bearer_token(request.scope)):
+    owner = token_owner(bearer_token(request.scope))
+    if not owner:
         raise HTTPException(status_code=401, detail="HTML 中转密钥无效")
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_HTML_BYTES + 1024 * 1024:
@@ -220,7 +240,7 @@ async def html_relay_publish(request: Request):
     else:
         content = await request.body()
     page = await run_in_threadpool(
-        save_page, content, request.query_params.get("id"), request.query_params.get("title"), filename,
+        save_page, content, request.query_params.get("id"), request.query_params.get("title"), filename, owner,
     )
     page["url"] = f"{_base_url(request)}{PAGE_PREFIX}{page['id']}"
     return JSONResponse(page)

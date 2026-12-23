@@ -61,6 +61,7 @@ python3 -c "import sys,urllib.request as u;print(u.urlopen(u.Request('${url}',da
 
 export function HtmlRelayPanel() {
   const shell = useShell();
+  const allowed = shell?.admin || shell?.permissions?.includes("html_relay");
   const [status, setStatus] = useState<RelayStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -84,12 +85,12 @@ export function HtmlRelayPanel() {
   }, []);
 
   useEffect(() => {
-    if (shell?.admin) void refresh();
-  }, [shell?.admin, refresh]);
+    if (allowed) void refresh();
+  }, [allowed, refresh]);
 
   const skill = useMemo(() => (status ? buildSkill(status) : ""), [status]);
 
-  if (!shell?.admin) return null;
+  if (!allowed) return null;
 
   async function run(action: () => Promise<RelayStatus | null>, success: string) {
     setBusy(true);
@@ -166,7 +167,7 @@ export function HtmlRelayPanel() {
             </div>
           </Card>
 
-          <Card>
+          {shell?.admin ? <Card>
             <CardHeader title="公网地址" description={`返回给 Agent 的链接前缀，当前生效：${status.effective_base_url}`} />
             <form
               style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}
@@ -180,7 +181,7 @@ export function HtmlRelayPanel() {
               ) : null}
               <Button type="submit" disabled={busy}>保存</Button>
             </form>
-          </Card>
+          </Card> : null}
 
           <Card>
             <CardHeader title="已发布页面" description={`共 ${status.pages.length} 个；链接无需登录即可访问，页面脚本在隔离沙箱中运行。`} actions={<Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void refresh()}>刷新</Button>} />

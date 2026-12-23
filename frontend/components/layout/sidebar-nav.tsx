@@ -24,6 +24,7 @@ type DragState = { kind: "group"; groupId: string } | { kind: "item"; groupId: s
 interface SidebarNavProps {
   pathname: string;
   username: string | null | undefined;
+  permissions?: string[];
   role?: AccountRole | null;
   unread: number;
   /** 侧栏整体收起为图标列时，忽略分组折叠并关闭拖动排序 */
@@ -31,7 +32,7 @@ interface SidebarNavProps {
   onNavigate: () => void;
 }
 
-export function SidebarNav({ pathname, username, role, unread, iconMode, onNavigate }: SidebarNavProps) {
+export function SidebarNav({ pathname, username, role, permissions, unread, iconMode, onNavigate }: SidebarNavProps) {
   const layout = useSyncExternalStore(subscribeNavLayout, readNavLayout, serverSnapshot);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropGroupId, setDropGroupId] = useState<string | null>(null);
@@ -42,9 +43,9 @@ export function SidebarNav({ pathname, username, role, unread, iconMode, onNavig
   const groups = useMemo(() => orderNavGroups(navigation, layout)
     .map(group => ({
       ...group,
-      items: orderNavItems(group.items, group.id, layout).filter(item => canVisitPage(username, item.href, role)),
+      items: orderNavItems(group.items, group.id, layout).filter(item => canVisitPage(username, item.href, role, permissions)),
     }))
-    .filter(group => group.items.length), [layout, username, role]);
+    .filter(group => group.items.length), [layout, username, role, permissions]);
 
   function toggleGroup(event: MouseEvent<HTMLButtonElement>, groupId: string) {
     event.stopPropagation();

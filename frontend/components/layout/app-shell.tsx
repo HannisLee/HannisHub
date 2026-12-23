@@ -119,7 +119,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
   }, [router]);
 
   useEffect(() => {
-    if (auth?.authenticated && !canVisitPage(auth.username, pathname, auth.role)) router.replace(homeFor(auth.username, auth.role));
+    if (auth?.authenticated && !canVisitPage(auth.username, pathname, auth.role, auth.terminal_permissions)) router.replace(homeFor(auth.username, auth.role));
   }, [auth, pathname, router]);
 
   /** 桌面端切换侧栏的展开/收起，移动端切换抽屉 */
@@ -140,8 +140,8 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
 
   const immersive = immersiveForRegular && !!auth?.authenticated && !admin;
   const shellInfo = useMemo<ShellInfo>(
-    () => ({ username: auth?.username ?? "", admin, role: auth?.role ?? null, immersive, logout }),
-    [auth?.username, admin, auth?.role, immersive, logout],
+    () => ({ username: auth?.username ?? "", admin, permissions: auth?.terminal_permissions, role: auth?.role ?? null, immersive, logout }),
+    [auth?.username, admin, auth?.terminal_permissions, auth?.role, immersive, logout],
   );
 
   if (authError) return <div className="app-error-screen"><DocumentTitle title="无法连接" />{authError}</div>;
@@ -149,7 +149,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
     return <div className="app-loading-screen"><DocumentTitle title="载入中" /><span className="loading-line" />正在载入 HannisHub…</div>;
   }
 
-  if (!canVisitPage(auth.username, pathname, auth.role)) {
+  if (!canVisitPage(auth.username, pathname, auth.role, auth.terminal_permissions)) {
     return <div className="app-loading-screen"><DocumentTitle title="载入中" />{auth.role === "terminal" ? "正在前往终端…" : "正在前往聊天大厅…"}</div>;
   }
 
@@ -196,6 +196,7 @@ export function AppShell({ children, contentClassName = "", immersiveForRegular 
             pathname={pathname}
             username={auth.username}
             role={auth.role}
+            permissions={auth.terminal_permissions}
             unread={unread}
             iconMode={collapsed}
             onNavigate={closeDrawer}

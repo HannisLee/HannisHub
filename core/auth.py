@@ -344,6 +344,32 @@ def terminal_linux_user(username: str | None) -> str | None:
     return value or None
 
 
+def terminal_permissions(username: str | None) -> list[str]:
+    """附加权限只对绑定中的终端账号生效。"""
+    if not username or not terminal_linux_user(username):
+        return []
+    values = _user_map()[username].get("terminal_permissions")
+    return [key for key in ("home_files", "prompt_voice", "html_relay") if isinstance(values, list) and key in values]
+
+
+def terminal_relay_keys() -> dict[str, str]:
+    return {name: user["html_relay_key"] for name, user in _user_map().items()
+            if user.get("html_relay_key") and "html_relay" in terminal_permissions(name)}
+
+
+def terminal_relay_key(username: str, rotate: bool = False) -> str:
+    """终端账号的上传密钥随绑定解除一并清除。"""
+    with _SETTINGS_LOCK:
+        data = ensure_auth_settings()
+        for user in _users_unlocked(data["auth"]):
+            if user.get("username") == username and "html_relay" in terminal_permissions(username):
+                if rotate or not user.get("html_relay_key"):
+                    user["html_relay_key"] = "hrelay_" + secrets.token_urlsafe(32)
+                    _write_settings_unlocked(data)
+                return user["html_relay_key"]
+    raise PermissionError("未开通 HTML 中转")
+
+
 def account_role(username: str | None) -> str:
     """账号角色：admin（管理员）、terminal（终端账号）或 regular（普通账号）。"""
     if is_terminal_admin(username):
@@ -390,6 +416,8 @@ def set_terminal_linux_user(username: str, linux_user: str | None) -> None:
             if user.get("username") == username:
                 if str(user.get("terminal_linux_user") or "") == value:
                     return
+                user.pop("terminal_permissions", None)
+                user.pop("html_relay_key", None)
                 if value:
                     user["terminal_linux_user"] = value
                 else:
@@ -468,12 +496,28 @@ TERMINAL_HOME = "/terminal"
 TERMINAL_ACCOUNT_PAGES = {"/terminal", "/settings/users", "/gpu-monitor"}
 
 
-def _terminal_user_allowed(path: str, method: str) -> bool:
-    """终端账号只放行网页终端、自己家目录的只读文件接口与修改自己的密码。"""
+def _terminal_user_allowed(path: str, method: str, username: str | None = None) -> bool:
+    permissions = terminal_permissions(username)
+    pages = TERMINAL_ACCOUNT_PAGES.copy()
+    if "home_files" in permissions:
+        pages.add("/files/documents")
+    if "prompt_voice" in permissions:
+        if path == "/prompt/api/asr/availability":
+            return method == "GET"
+        if path == "/prompt/api/asr/realtime":
+            return method == "POST"
+    if "html_relay" in permissions:
+        pages.add("/settings/html-relay")
+        if path == "/api/html-relay":
+            return method == "GET"
+        if path == "/api/html-relay/rotate-key":
+            return method == "POST"
+        if path.startswith("/api/html-relay/pages/"):
+            return method == "DELETE"
     page_path, _, filename = path.rpartition("/")
     if filename == "index.txt" or (filename.startswith("__next.") and filename.endswith(".txt")):
-        return page_path in TERMINAL_ACCOUNT_PAGES and method in {"GET", "HEAD"}
-    if path.rstrip("/") in TERMINAL_ACCOUNT_PAGES:
+        return page_path in pages and method in {"GET", "HEAD"}
+    if path.rstrip("/") in pages:
         return method in {"GET", "HEAD"}
     # 会话、命令组接口内部按当前账号隔离；终端任务通知设置等管理接口不在此列
     if path.startswith(("/api/terminal/sessions", "/api/terminal/commands")):
@@ -651,7 +695,7 @@ class AuthMiddleware:
             role = account_role(username)
             method = scope.get("method", "GET")
             allowed = role == "admin" or (
-                _terminal_user_allowed(path, method) if role == "terminal" else _regular_user_allowed(path, method)
+                _terminal_user_allowed(path, method, username) if role == "terminal" else _regular_user_allowed(path, method)
             )
             if not allowed:
                 if _accepts_html(scope):

@@ -1,7 +1,6 @@
 // 实时语音输入引擎：Web Audio 16kHz PCM 采集 + 轻量能量 VAD + 滚动预览与停顿定稿。
 import { API_PATHS, apiFetch } from "./api";
 import { errorMessage } from "./format";
-import type { ExternalAsrSettings } from "./prompt-audio";
 
 const TARGET_SAMPLE_RATE = 16_000;
 const SPEECH_RMS_THRESHOLD = 0.012;
@@ -124,7 +123,7 @@ function frameRms(samples: Float32Array): number {
 
 async function detectLocalAsr(): Promise<boolean> {
   try {
-    const settings = await apiFetch<ExternalAsrSettings>(`${API_PATHS.prompts}/asr-settings`);
+    const settings = await apiFetch<{ local_asr: { available: boolean } }>(`${API_PATHS.prompts}/asr/availability`);
     return Boolean(settings.local_asr?.available);
   } catch {
     return true;

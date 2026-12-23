@@ -78,6 +78,7 @@ class AudioService:
         self.router = APIRouter()
         self.router.add_api_route("/asr-settings", self.settings, methods=["GET"])
         self.router.add_api_route("/asr-settings", self.save_settings, methods=["PUT"])
+        self.router.add_api_route("/asr/availability", self.availability, methods=["GET"])
         self.router.add_api_route("/asr/realtime", self.realtime_transcribe, methods=["POST"])
         self.router.add_api_route("/recordings", self.list_recordings, methods=["GET"])
         self.router.add_api_route("/recordings/{recording_id}", self.upload, methods=["POST"])
@@ -93,6 +94,10 @@ class AudioService:
 
     def config(self):
         return {**DEFAULT_ASR, **self.read_settings().get("external_asr", {})}
+
+    async def availability(self):
+        """语音输入仅需判断本机引擎是否可用。"""
+        return {"local_asr": {"available": bool(self.local_asr())}}
 
     async def settings(self):
         config = self.config()

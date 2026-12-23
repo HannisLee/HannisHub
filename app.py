@@ -34,6 +34,7 @@ from core.auth import (
     list_users,
     set_terminal_linux_user,
     terminal_account,
+    terminal_permissions,
     login_session,
     login_account_key,
     migrate_legacy_admin,
@@ -1780,6 +1781,7 @@ async def auth_status(request: Request):
             "authenticated": bool(username),
             "configured": is_configured(),
             "username": username,
+            "terminal_permissions": terminal_permissions(username),
             "terminal": terminal_account(username) is not None,
             "role": account_role(username) if username else None,
         }

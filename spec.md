@@ -360,8 +360,8 @@ ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服�
 | DELETE | `/api/todos/spaces/{id}` | 删除自己的分区。分区里还有待办时须带查询参数 `move_to=<另一个分区编号>`（待办移过去）或 `delete_todos=true`（连同删除），否则返回 400；至少保留一个分区。返回 `{spaces, moved, deleted}` |
 | GET | `/api/todos/api-key` | 获取当前账号的待办 PA API 密钥 `{api_key, username}`（`htodo_` 前缀，存 SQLite `user_settings` 键 `todo_api_token`，首次访问自动生成；仅限浏览器登录会话访问，不支持 Bearer 密钥调用） |
 | POST | `/api/todos/api-key/rotate` | 重新生成当前账号的待办 PA API 密钥，旧密钥立即失效（仅限浏览器登录会话访问） |
-| GET | `/api/html-relay` | HTML 中转状态（仅管理员会话）：`{api_key, public_base_url, effective_base_url, publish_url, max_bytes, pages:[{id,title,size,created,updated,url}]}`；首次读取自动生成密钥 |
-| PUT | `/api/html-relay/settings` | 接收 `public_base_url`（`http(s)://host[:port]`，不带路径，空字符串表示使用请求 Host），返回最新状态 |
+| GET | `/api/html-relay` | HTML 中转状态（管理员及获授权终端账号仅获取本人的密钥与页面）：`{api_key, public_base_url, effective_base_url, publish_url, max_bytes, pages:[{id,title,size,created,updated,url}]}`；首次读取自动生成密钥 |
+| PUT | `/api/html-relay/settings` | 仅管理员可设置，接收 `public_base_url`（`http(s)://host[:port]`，不带路径，空字符串表示使用请求 Host），返回最新状态 |
 | POST | `/api/html-relay/rotate-key` | 重新生成上传密钥 `hrelay_...`，旧密钥立即失效 |
 | DELETE | `/api/html-relay/pages/{id}` | 删除已发布页面，公开链接立即失效 |
 | POST | `/api/html-relay/publish` | Agent 上传入口：`Authorization: Bearer hrelay_...`（或 `X-Html-Relay-Key`），请求体为 HTML 原文（也接受 multipart `file` 字段），上限 20 MB；可选 `?title=` 指定标题（默认取 `<title>`）、`?id=` 覆盖已有页面保持链接不变；不走会话与同源校验；返回 `{id, title, size, updated, url}` |
@@ -841,6 +841,8 @@ GPU 进程表只展示模型管理模块当前运行期启动的受管实例，�
 | `auth.session_max_age_seconds` | number | `604800` | 会话有效期，默认 7 天 |
 | `file_manager.roots` | array | `["~"]` | 文件管理组件允许浏览与下载的顶层目录数组；路径保留 `~`，读取时展开 |
 | `file_favorites` | array | `[]` | 目录收藏，包含 `id`、`name`、`root_path` 和相对目录 `path` |
+| `auth.users[].terminal_permissions` | string[] | `[]` | 绑定终端账号可额外开通 `home_files`（文档查看页，复用只读家目录接口）、`prompt_voice`（仅 GET /prompt/api/asr/availability 与 POST /prompt/api/asr/realtime）、`html_relay`（本人密钥及页面管理）。重新绑定或解绑会清除附加权限和个人中转密钥 |
+| `auth.users[].html_relay_key` | string | 首次使用生成 | 个人 HTML 中转上传密钥，仅授权有效时可使用，按密钥对应账号发布、覆盖页面。公开链接仍可匿名查看 |
 | `html_relay.api_key` / `html_relay.public_base_url` | string | 自动生成 / `""` | HTML 中转上传密钥与返回链接的公网前缀；页面内容存 SQLite 表 `html_relay_pages`（`owner, id, title, content, size, created, updated`） |
 
 ### 根目录 data/hannishub.db（SQLite，不入 Git）
@@ -1054,6 +1056,7 @@ GPU 进程表只展示模型管理模块当前运行期启动的受管实例，�
 | PUT | `/api/polish-settings` | 保存三档润色指令与推理强度，请求体 `{ "prompts": { "light": string, "standard": string, "deep": string }, "reasoning_effort": "auto" \| "low" \| "medium" \| "high" }` |
 | GET | `/api/asr-settings` | 读取外部 ASR 配置，按单用户要求明文回显 Key，同时返回 `ffmpeg_available`、自动识别的协议 `openai` / `chat_audio`、实际请求端点 `resolved_api_url`、归档位置 `resolved_archive_dir`，以及本机 ASR 运行状态 `local_asr.available` / `name` / `pid` |
 | PUT | `/api/asr-settings` | 保存 `{ "api_url": string, "api_key": string, "model": string, "language": string }`，自动继续等待配置的录音；地址支持基础地址或完整端点。仍兼容 `archive_dir` 与 `timeout_seconds` 字段，省略的字段保留原值，界面不展示超时设置 |
+| GET | `/api/asr/availability` | 仅返回本机语音引擎可用性 `{local_asr: {available: boolean}}`，不含外部接口配置 |
 | POST | `/api/asr/realtime` | 实时语音低延迟转写接口，接收 16 kHz 单声道 `audio/wav`（最大 16 MB），跳过磁盘归档与长音频切片，优先直接调用本机受管 ASR（如 `Qwen3-ASR-1.7B`），未运行时自动回退外部 ASR 配置，返回 `{ "text": string, "engine": "local" \| "external" \| "" }` |
 | GET | `/api/recordings` | 返回录音存档列表、处理状态、归档目录、转写文本、错误信息、实际转写引擎 `engine` 与进度说明 `progress_detail`，并返回 `deleted_recordings` ID 列表用于同步清理浏览器副本 |
 | POST | `/api/recordings/{recording_id}` | 接收整段原始音频请求体，`Content-Type` 指定音频格式，最大 512 MB；完整写入原音频后返回 JSON，并后台执行转码和转写。支持可选请求头 `X-Realtime-Text`（UTF-8 Base64）与 `X-Realtime-Engine`，携带时保留原音频与 MP3 归档并直接以实时文本定稿，不再重复调用离线 ASR。Hub 检测到唯一运行中的受管本机 ASR 时优先本机转写，否则使用外部配置；相同 ID 和 SHA-256 的重试复用原记录，不同音频返回 409，已删除 ID 返回 410 |

@@ -75,7 +75,9 @@ interface PromptPadProps {
  */
 export function PromptPad({ extraAction = null, autoFocus = false, className = "", onEscape }: PromptPadProps) {
   // 终端账号只保留草稿、复制与粘贴到终端：提示词归档库与 ASR 不对其开放
-  const archiveEnabled = useShell()?.role !== "terminal";
+  const shell = useShell();
+  const archiveEnabled = shell?.role !== "terminal";
+  const voiceEnabled = archiveEnabled || shell?.permissions?.includes("prompt_voice");
   const [text, setText] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -296,8 +298,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
         <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status">
           {voiceStatusText || message || (text ? `${text.length} 字` : "")}
         </span>
-        {/* 语音输入依赖 ASR 接口，终端账号不开放 */}
-        {archiveEnabled ? <Button
+        {voiceEnabled ? <Button
           variant={recording ? "danger" : "secondary"}
           size="sm"
           onClick={() => void toggleVoice()}

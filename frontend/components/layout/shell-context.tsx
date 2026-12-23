@@ -6,6 +6,7 @@ import { createContext, useContext } from "react";
 export interface ShellInfo {
   username: string;
   admin: boolean;
+  permissions?: string[];
   /** 账号角色：admin / terminal / regular */
   role: "admin" | "terminal" | "regular" | null;
   immersive: boolean;

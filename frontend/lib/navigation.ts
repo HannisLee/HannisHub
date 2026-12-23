@@ -118,9 +118,14 @@ export function homeFor(username: string | null | undefined, role?: AccountRole 
   return role === "terminal" ? TERMINAL_HOME : REGULAR_HOME;
 }
 
-/** 普通用户只能使用聊天大厅、聊天室、ASR、OCR 和工位待办页面；终端账号只能使用终端和用户管理中的修改密码。 */
-export function canVisitPage(username: string | null | undefined, pathname: string, role?: AccountRole | null): boolean {
+/** 普通用户只能使用聊天大厅、聊天室、ASR、OCR 和工位待办页面；终端账号按授权显示额外页面。 */
+export function canVisitPage(username: string | null | undefined, pathname: string, role?: AccountRole | null, permissions: string[] = []): boolean {
   if (isAdmin(username)) return true;
+  if (role === "terminal") {
+    const path = pathname.replace(/\/$/, "");
+    if (path === "/files/documents") return permissions.includes("home_files");
+    if (path === "/settings/html-relay") return permissions.includes("html_relay");
+  }
   const pages = role === "terminal" ? TERMINAL_PAGES : [REGULAR_HOME, "/chat", "/llama/asr", "/llama/ocr", "/todo"];
   return pages.some(path => pathname === path || pathname === `${path}/`);
 }

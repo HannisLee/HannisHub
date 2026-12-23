@@ -42,7 +42,13 @@ target = os.path.realpath(os.path.join(home, rel)) if rel else home
 if target != home and not target.startswith(home + os.sep):
     fail(403, "只能访问自己的家目录")
 try:
-    info = os.stat(target)
+    # 固定已解析的对象，防止检查后路径被软链接替换。后续读取也使用同一描述符。
+    fd = os.open(target, os.O_PATH)
+    target = "/proc/self/fd/%d" % fd
+    actual = os.readlink(target)
+    if actual != home and not actual.startswith(home + os.sep):
+        fail(403, "只能访问自己的家目录")
+    info = os.fstat(fd)
 except OSError:
     fail(404, "文件不存在或无法读取")
 
@@ -57,13 +63,20 @@ if op == "list":
                     break
                 try:
                     symlink = item.is_symlink()
-                    if item.is_dir():
+                    child = os.open(item.name, os.O_PATH, dir_fd=fd)
+                    try:
+                        actual = os.readlink("/proc/self/fd/%d" % child)
+                        if actual != home and not actual.startswith(home + os.sep):
+                            continue
+                        st = os.fstat(child)
+                    finally:
+                        os.close(child)
+                    if stat.S_ISDIR(st.st_mode):
                         kind = "directory"
-                    elif item.is_file():
+                    elif stat.S_ISREG(st.st_mode):
                         kind = "file"
                     else:
                         kind = "other"
-                    st = item.stat() if kind != "other" else item.stat(follow_symlinks=False)
                 except OSError:
                     continue
                 name = item.name

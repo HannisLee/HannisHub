@@ -24,6 +24,26 @@ PASSWORD = "e2e-test-pass-123"
 
 
 class TerminalAccountTest(unittest.TestCase):
+    def test_home_symlinks(self):
+        from fastapi import HTTPException
+        from server import user_files
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "home"
+            home.mkdir()
+            (home / "file.txt").write_text("ok")
+            (home / "inside").symlink_to(home / "file.txt")
+            (home / "outside").symlink_to(home.parent)
+            helper = user_files.HELPER.replace("pwd.getpwuid(os.getuid()).pw_dir", repr(str(home)))
+            with patch.object(user_files, "HELPER", helper):
+                user = getpass.getuser()
+                entries = user_files.list_directory(user, "")["entries"]
+                self.assertEqual({entry["name"] for entry in entries}, {"file.txt", "inside"})
+                self.assertEqual(user_files.resource_response(user, "inside", True).body, b"ok")
+                with self.assertRaises(HTTPException) as error:
+                    user_files.list_directory(user, "outside")
+                self.assertEqual(error.exception.status_code, 403)
+
     def test_sudo_shell_has_job_control(self):
         """用会另起子进程的假 sudo 验证：子 shell 有作业控制，Ctrl+C 能中断前台命令。"""
         from server import terminal_manager
@@ -61,6 +81,7 @@ class TerminalAccountTest(unittest.TestCase):
                 if user["username"] == "mate":
                     # 管理接口不允许绑定 Hub 自身用户，测试直接写配置
                     user["terminal_linux_user"] = getpass.getuser()
+                    user["terminal_permissions"] = ["home_files", "prompt_voice", "html_relay"]
             (work / "settings.json").write_text(json.dumps(config))
             processes = []
 
@@ -96,6 +117,31 @@ class TerminalAccountTest(unittest.TestCase):
                 status = mate.get("/api/auth/status").json()
                 self.assertTrue(status["terminal"])
                 self.assertEqual(status["role"], "terminal")
+
+                self.assertEqual(status["terminal_permissions"], ["home_files", "prompt_voice", "html_relay"])
+                for path in ("/files/documents", "/settings/html-relay"):
+                    self.assertIn(mate.get(path).status_code, (200, 307, 308))
+                self.assertEqual(mate.get("/prompt/api/asr-settings").status_code, 403)
+                self.assertEqual(set(mate.get("/prompt/api/asr/availability").json()), {"local_asr"})
+                self.assertEqual(mate.post("/prompt/api/asr/realtime", content=b"").status_code, 200)
+                self.assertEqual(guest.post("/prompt/api/asr/realtime", content=b"").status_code, 403)
+
+                # 上传、轮换和管理只影响本人
+                relay = "/api/html-relay"
+                key = mate.get(relay).json()["api_key"]
+                admin_key = admin.get(relay).json()["api_key"]
+                self.assertNotEqual(key, admin_key)
+                self.assertEqual(mate.put(relay + "/settings", json={}).status_code, 403)
+                headers = {"Authorization": "Bearer " + key}
+                page = mate.post(relay + "/publish", headers=headers, content=b"<p>hello</p>").json()
+                self.assertEqual(admin.get(relay).json()["pages"], [])
+                self.assertEqual(mate.get(relay).json()["pages"][0]["id"], page["id"])
+                self.assertEqual(admin.delete(relay + "/pages/" + page["id"]).status_code, 404)
+                self.assertEqual(admin.post(relay + "/publish?id=" + page["id"], content=b"changed",
+                                            headers={"Authorization": "Bearer " + admin_key}).status_code, 404)
+                self.assertEqual(mate.post(relay + "/rotate-key").status_code, 200)
+                self.assertEqual(mate.post(relay + "/publish", headers=headers, content=b"x").status_code, 401)
+                self.assertEqual(mate.delete(relay + "/pages/" + page["id"]).status_code, 200)
 
                 # 会话按账号隔离
                 admin_sid = admin.post("/api/terminal/sessions", json={"title": "管理员"}).json()["session"]["id"]
