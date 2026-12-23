@@ -1,11 +1,9 @@
-import { DownloadLinks, JasnaDownload } from "./jasna-download";
+import { JasnaDownload } from "./jasna-download";
 import { useEffect, useState } from "react";
 import { API_PATHS, ApiError, apiFetch } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
 import type { FileManagerDirectoryResponse, FileManagerEntry } from "../../lib/types";
 import type { JasnaTaskSummary, QueuedFile } from "./jasna-config";
-
-import { Icon } from "../ui/icon";
 
 type SavedFile = FileManagerEntry & { absolute: string };
 
@@ -82,10 +80,9 @@ function groupFiles(files: SavedFile[], tasks: JasnaTaskSummary[], queued: strin
 
 export function FileDownloads({ group }: { group?: FileGroup }) {
   const [selection, setSelection] = useState("");
-  if (!group) return null;
-  const { file, results } = group;
+  if (!group?.results.length) return null;
+  const { results } = group;
   const result = results.find((r) => r.path === selection) ?? results[0];
-  const image = file && /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(file.name);
   return (
     <>
       {results.length > 1 && (
@@ -102,16 +99,7 @@ export function FileDownloads({ group }: { group?: FileGroup }) {
           ))}
         </select>
       )}
-      <div className="js-downloads">
-        {file?.download_url && (
-          <a className="js-download" download href={file.download_url}>
-            <Icon name="download" />
-            {image ? "下载原始图片" : "下载原始视频"}
-          </a>
-        )}
-        {result && <JasnaDownload id={result.id} url={result.url} filename={result.path} />}
-      </div>
-      <DownloadLinks key={result?.path ?? file?.absolute} original={file?.absolute} result={result} />
+      <JasnaDownload key={result.path} id={result.id} url={result.url} filename={result.path} />
     </>
   );
 }

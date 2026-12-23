@@ -1,6 +1,7 @@
 """仅使用临时库和临时目录验证 Jasna 单文件票据及断点下载。"""
 
 import json
+from types import SimpleNamespace
 import logging
 import tempfile
 import unittest
@@ -127,6 +128,27 @@ class JasnaLinksTest(unittest.TestCase):
         self.assertEqual(resumed.status_code, 206)
         self.assertEqual(resumed.content, b"56789")
         self.assertEqual(self.client.get(prefix + "/another.mp4").status_code, 404)
+
+    def test_lan_only_link(self):
+        host = "192.168.3.191"
+        with patch.object(jasna_links.socket, "socket") as socket:
+            socket.return_value.__enter__.return_value.getsockname.return_value = (host, 43210)
+            origin = jasna_links._lan_origin(SimpleNamespace(scope={"server": ("127.0.0.1", 18090)}))
+        self.assertEqual(origin, "http://192.168.3.191:18090")
+        with patch.object(jasna_links, "_lan_origin", return_value=origin):
+            link = self.issue(path=str(self.source), lan=True).json()
+        self.assertEqual(link["lan_origin"], origin)
+        url = origin + link["path"]
+        local = TestClient(self.client.app, client=("192.168.3.42", 51000))
+        remote = TestClient(self.client.app, client=("203.0.113.1", 51001))
+        head = local.head(url)
+        self.assertEqual(head.status_code, 200)
+        resumed = local.get(url, headers={"Range": "bytes=5-", "If-Range": head.headers["etag"]})
+        self.assertEqual(resumed.status_code, 206)
+        self.assertEqual(resumed.content, b"56789")
+        self.assertEqual(remote.get(url).status_code, 404)
+        self.assertEqual(local.get(url, headers={"Host":"external.invalid"}).status_code, 404)
+        self.assertEqual(remote.get(url.replace("lan.", "")).status_code, 404)
 
     def test_output_and_access_log(self):
         result = self.library.parent / "测试 #1_out_2.mp4"

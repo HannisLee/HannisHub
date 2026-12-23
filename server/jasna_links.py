@@ -1,11 +1,13 @@
 """Jasna 单文件长期下载票据，供不能携带 Hub 会话的下载器使用。"""
 
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import re
 import secrets
+import socket
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -37,6 +39,39 @@ logging.getLogger("uvicorn.access").addFilter(_HideTicket())
 class LinkTarget(BaseModel):
     task_id: str | None = None
     path: str | None = None
+    lan: bool = False
+
+
+_PRIVATE = tuple(ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def _private_ipv4(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return any(address in network for network in _PRIVATE)
+
+
+def _lan_origin(request: Request) -> str:
+    # UDP connect 只查询系统默认出口，不发送报文，也不采用浏览器传入的 Host。
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            host = sock.getsockname()[0]
+    except OSError:
+        host = ""
+    server = request.scope.get("server")
+    if not server or not server[1] or not _private_ipv4(host):
+        raise HTTPException(503, "未找到服务器内网地址，请使用普通下载")
+    return f"http://{host}:{server[1]}"
+
+
+def _direct_lan_request(request: Request) -> bool:
+    # 要求下载器从私网直接访问 Hub 的私网地址，拒绝经公网域名或回环代理转发。
+    server = request.scope.get("server")
+    return bool(server and _private_ipv4(server[0]) and request.url.hostname == server[0]
+                and request.client and _private_ipv4(request.client.host))
 
 
 def _library_file(raw: str) -> Path | None:
@@ -78,7 +113,9 @@ def issue_link(target: LinkTarget, request: Request):
     if not path or not signature:
         raise HTTPException(404, "文件不存在或不可下载")
     now = int(time.time())
-    ticket = secrets.token_urlsafe(32)
+    origin = _lan_origin(request) if target.lan else None
+    # 前缀也参与摘要，移除前缀不能将内网票据改成普通票据。
+    ticket = ("lan." if target.lan else "") + secrets.token_urlsafe(32)
     with database.transaction() as conn:
         conn.execute("DELETE FROM jasna_links WHERE expires <= ?", (now,))
         conn.execute(
@@ -86,8 +123,10 @@ def issue_link(target: LinkTarget, request: Request):
             (_digest(ticket), owner, target.task_id, str(path), json.dumps(signature), PERMANENT),
         )
     # 有些下载器只读取地址末段，保留实际文件名并对单个路径段编码。
-    return JSONResponse({"path": DIRECT + ticket + "/" + quote(path.name, safe=""), "expires_at": None},
-                        headers={"Cache-Control": "no-store"})
+    result = {"path": DIRECT + ticket + "/" + quote(path.name, safe=""), "expires_at": None}
+    if origin:
+        result["lan_origin"] = origin
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 class _PinnedFile(FileResponse):
@@ -117,8 +156,10 @@ class _PinnedFile(FileResponse):
 
 
 @router.api_route("/direct/{ticket}/{filename}", methods=["GET", "HEAD"])
-def direct_download(ticket: str, filename: str):
+def direct_download(ticket: str, filename: str, request: Request):
     missing = HTTPException(404, "下载链接无效或文件已变更", headers={"Cache-Control": "no-store"})
+    if ticket.startswith("lan.") and not _direct_lan_request(request):
+        raise missing
     with database.connect() as conn:
         row = conn.execute(
             "SELECT owner,task_id,path,signature FROM jasna_links WHERE digest=? AND expires>?",

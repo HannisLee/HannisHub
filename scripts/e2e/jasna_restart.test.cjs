@@ -40,7 +40,17 @@ async function main() {
   }
   let hub, worker, dispatcher, browser;
   async function startHub() {
-    hub = run(["scripts/e2e/launch_test_hub.py", work, String(port)]);
+    // 仅在隔离进程中用回环接口模拟办公室网络，临时 Hub 不对外监听。
+    hub = run([
+      "-c",
+      `import ipaddress,runpy
+from server import jasna_links
+jasna_links._PRIVATE = (ipaddress.ip_network("127.0.0.0/8"),)
+jasna_links._lan_origin = lambda request: "http://127.0.0.1:" + str(request.scope["server"][1])
+runpy.run_path("scripts/e2e/launch_test_hub.py",run_name="__main__")`,
+      work,
+      String(port),
+    ]);
     for (let i = 0; i < 150; i++) {
       if (hub.exitCode !== null) throw Error("临时 Hub 启动失败");
       if ((await fetch(origin + "/api/auth/status").catch(() => null))?.ok) return;
@@ -171,11 +181,19 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       await page.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, link);
       return link;
     }
-    const original = await copy("复制原片直链");
+    assert.equal(await library.getByText(/下载原始视频|复制原片直链/).count(), 0);
+    const lan = await copy("复制内网直链");
+    assert.ok(new URL(lan).pathname.includes("/direct/lan."));
+    const [lanDownload] = await Promise.all([
+      page.waitForEvent("download"),
+      card.getByRole("button", { name: "内网下载", exact: true }).click(),
+    ]);
+    assert.equal(lanDownload.suggestedFilename(), "测试 #1 + 100%25_out.MP4");
+    assert.equal(fs.readFileSync(await lanDownload.path(), "utf8"), "RESTORED");
     const result = await copy("复制修复直链");
     // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
     for (const [url, filename] of [
-      [original, "测试 #1 + 100%25.MP4"],
+      [lan, "测试 #1 + 100%25_out.MP4"],
       [result, "测试 #1 + 100%25_out.MP4"],
     ]) {
       assert.equal(decodeURIComponent(new URL(url).pathname.split("/").pop()), filename);
@@ -189,7 +207,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       assert.equal(file.suggestedFilename(), filename);
       assert.equal(await file.failure(), null);
     }
-    assert.equal(await (await fetch(original)).text(), "ORIGINAL");
+    assert.equal(await (await fetch(lan)).text(), "RESTORED");
     const head = await fetch(result, { method: "HEAD" });
     assert.equal(head.status, 200);
     assert.equal(head.headers.get("content-length"), "8");

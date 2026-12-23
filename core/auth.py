@@ -578,7 +578,7 @@ class AuthMiddleware:
         path = scope.get("path", "")
         # 仅该只读路由使用单文件票据鉴权。下载处理器逐次核对票据和文件版本。
         if scope.get("method") in {"GET", "HEAD"} and re.fullmatch(
-            r"/api/jasna/direct/[A-Za-z0-9_-]{43}/[^/]+", path
+            r"/api/jasna/direct/(?:lan\.)?[A-Za-z0-9_-]{43}/[^/]+", path
         ):
             await self.app(scope, receive, send)
             return

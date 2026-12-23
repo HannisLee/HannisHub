@@ -841,3 +841,12 @@
     font-size: 13px;
   }
 }
+.js-result-actions {
+  flex: 1;
+  min-width: 0;
+}
+.js-client .js-downloads button.js-download {
+  min-height: 36px;
+  padding: 6px;
+  font-size: 13px;
+}
