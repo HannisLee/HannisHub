@@ -14,10 +14,10 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core import auth, database
-from server import file_manager, jasna_manager
+from server import file_manager, jasna_client, jasna_manager
 
 router = APIRouter(prefix="/api/jasna")
 PERMANENT = (1 << 63) - 1  # 与 v18 迁移使用相同的永久标记
@@ -88,6 +88,44 @@ def _library_file(raw: str) -> Path | None:
     if path.parent.is_symlink() or path.is_symlink() or root.is_symlink():
         return None
     return path
+
+
+class DeleteFiles(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=200)
+
+
+@router.post("/files/delete")
+def delete_files(payload: DeleteFiles, request: Request):
+    """永久删除文件列表中的原片或成片；先校验整批，处理中或排队中的文件一律拒绝。"""
+    owner = auth.current_username(request.session)
+    if not auth.is_terminal_admin(owner):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    files = []
+    for raw in payload.paths:
+        path = _library_file(raw)
+        if path is None:
+            raise HTTPException(400, "只能删除 ~/jasna/file/ 中的普通文件")
+        if path.exists() and not path.is_file():
+            raise HTTPException(400, "只能删除普通文件")
+        files.append(path)
+    busy = [t[key] for t in jasna_client.task_request("list", owner)["tasks"] if t["status"] == "running"
+            for key in ("input", "output") if t.get(key)]
+    with database.transaction() as conn:
+        busy.extend(row["input"] for row in conn.execute("SELECT input FROM jasna_queue WHERE error IS NULL"))
+        # 任务也可能以整个目录为输入或输出
+        if any(path == Path(item) or path.is_relative_to(item) for path in files for item in busy):
+            raise HTTPException(409, "文件正在修复或排队，请先停止或移出队列")
+        for path in files:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise HTTPException(500, f"删除 {path.name} 失败：{exc.strerror}") from exc
+    for folder in {path.parent for path in files} - {file_manager.JASNA_UPLOAD_ROOT.expanduser()}:
+        try:
+            folder.rmdir()  # 仅清理已空的上传编号目录
+        except OSError:
+            pass
+    return {"deleted": len(files)}
 
 
 def _digest(ticket: str) -> str:

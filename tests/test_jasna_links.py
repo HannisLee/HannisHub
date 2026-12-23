@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from starlette.middleware.sessions import SessionMiddleware
 
 from core import auth, database
-from server import file_manager, jasna_links, jasna_manager
+from server import file_manager, jasna_client, jasna_links, jasna_manager
 
 
 class JasnaLinksTest(unittest.TestCase):
@@ -59,6 +59,39 @@ class JasnaLinksTest(unittest.TestCase):
         temp.write_bytes(b"input")
         for path in (link, partial, temp, self.library / ".." / ".." / "test.db", self.library):
             self.assertEqual(self.issue(path=str(path)).status_code, 404)
+
+    def delete(self, *paths, owner="lihan", tasks=()):
+        with patch.object(auth, "current_username", return_value=owner), \
+                patch.object(jasna_client, "task_request", return_value={"tasks": list(tasks)}):
+            return self.client.post("/api/jasna/files/delete", json={"paths": [str(p) for p in paths]},
+                                    headers=self.origin).status_code
+
+    def test_delete_files(self):
+        result = self.source.with_name("测试 #1_out.MP4")
+        result.write_bytes(b"result")
+        outside = self.library.parent.parent / "outside.mp4"
+        outside.write_bytes(b"keep")
+        link = self.library / "link.mp4"
+        link.symlink_to(outside)
+        self.assertEqual(self.delete(self.source, owner="guest"), 403)
+        # 整批校验：混入任一非法路径时，合法文件也不删除
+        for bad in (outside, link, self.library / ".." / ".." / "outside.mp4", self.source.parent, self.library):
+            self.assertEqual(self.delete(self.source, bad), 400)
+        for task in ({"input": str(self.source)}, {"input": "/x", "output": str(result)},
+                     {"input": str(self.library)}):
+            self.assertEqual(self.delete(self.source, result, tasks=[{"status": "running", **task}]), 409)
+        with database.transaction() as conn:
+            conn.execute("INSERT INTO jasna_queue(owner,input,profile,config) VALUES('lihan',?,'','{}')",
+                         (str(self.source),))
+        self.assertEqual(self.delete(self.source), 409)
+        self.assertTrue(self.source.exists() and result.exists() and outside.exists())
+        with database.transaction() as conn:
+            conn.execute("DELETE FROM jasna_queue")
+        self.assertEqual(self.delete(result, tasks=[{"status": "completed", "input": str(self.source)}]), 200)
+        self.assertTrue(self.source.exists())
+        self.assertEqual(self.delete(self.source), 200)
+        self.assertFalse(self.source.parent.exists())
+        self.assertTrue(self.library.is_dir() and outside.exists())
 
     def test_raw_ranges_permanent_and_signature(self):
         response = self.issue(path=str(self.source))

@@ -1,6 +1,6 @@
 import { JasnaDownload } from "./jasna-download";
 import { useEffect, useState } from "react";
-import { API_PATHS, ApiError, apiFetch } from "../../lib/api";
+import { API_PATHS, ApiError, apiFetch, jsonBody } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
 import type { FileManagerDirectoryResponse, FileManagerEntry } from "../../lib/types";
 import type { JasnaTaskSummary, QueuedFile } from "./jasna-config";
@@ -151,14 +151,36 @@ export function JasnaLibrary({
   selected,
   setSelection,
   history,
+  report,
 }: {
   library: Library;
   tasks: JasnaTaskSummary[];
   selected: string[];
   setSelection: (paths: string[]) => void;
   history: (id: string) => void;
+  report: (message: string) => void;
 }) {
-  const { saved, files, error } = library;
+  const { saved, files, error, refresh } = library;
+  const [deleting, setDeleting] = useState("");
+  // 一张卡片对应原片和它的全部成片，一起删除；自定义输出目录中的成片不在此列表内，不受影响。
+  async function remove(path: string, group: FileGroup) {
+    const paths = [...new Set([path, ...group.results.map((r) => r.path)])].filter((p) =>
+      files.some((f) => f.absolute === p),
+    );
+    const names = paths.map((p) => p.split("/").pop()).join("\n");
+    if (!window.confirm("将从服务器永久删除以下 " + paths.length + " 个文件，无法恢复：\n\n" + names)) return;
+    setDeleting(path);
+    report("");
+    try {
+      await apiFetch(API_PATHS.jasna + "/files/delete", { method: "POST", body: jsonBody({ paths }) });
+      setSelection(selected.filter((s) => s !== path));
+    } catch (err) {
+      report("删除失败，" + errorMessage(err));
+    } finally {
+      setDeleting("");
+      refresh((n) => n + 1);
+    }
+  }
   return (
     <section className="js-library">
       {error && <small role="alert">{error}</small>}
@@ -175,14 +197,19 @@ export function JasnaLibrary({
             data-selected={checked}
             data-stage={failed ? "failed" : group.results.length ? "completed" : undefined}
           >
-            <label className="js-pick" title={path}>
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={() => setSelection(checked ? selected.filter((s) => s !== path) : [...selected, path])}
-              />
-              <strong>{file.name}</strong>
-            </label>
+            <div className="js-line js-file-head">
+              <label className="js-pick" title={path}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => setSelection(checked ? selected.filter((s) => s !== path) : [...selected, path])}
+                />
+                <strong>{file.name}</strong>
+              </label>
+              <button title="从服务器删除原片和成片" disabled={!!deleting} onClick={() => void remove(path, group)}>
+                {deleting === path ? "删除中…" : "删除"}
+              </button>
+            </div>
             <div className="js-line js-file-meta">
               <span className="js-stage">
                 {failed

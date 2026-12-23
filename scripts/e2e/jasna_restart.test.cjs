@@ -249,6 +249,28 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await startHub();
     const rest = await Promise.all([range("3-5"), range("6-")]);
     assert.equal(first + rest.join(""), "RESTORED");
+    // 左上角不再有添加按钮；删除需确认，一次清理原片与成片，不影响其他文件。
+    await page.goto(origin + "/jasna");
+    await card.getByText("修复完成", { exact: true }).waitFor();
+    assert.equal(await queue.getByText("添加文件").count(), 0);
+    assert.equal(await queue.getByTitle("添加本地文件夹").count(), 0);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    const folder = path.dirname(initial.input);
+    assert.equal(fs.readdirSync(folder).filter((name) => name.startsWith("测试")).length, 2);
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await card.getByText("删除", { exact: true }).click();
+    assert.ok(fs.existsSync(initial.input));
+    let message = "";
+    page.once("dialog", (dialog) => {
+      message = dialog.message();
+      void dialog.accept();
+    });
+    await card.getByText("删除", { exact: true }).click();
+    await card.waitFor({ state: "detached" });
+    assert.match(message, /永久删除以下 2 个文件/);
+    assert.ok(!fs.existsSync(folder));
+    assert.ok(fs.existsSync(second.input));
+    await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
     console.log("修复进程、网页重连及直链跨 Hub 重启续传验证通过");
   } finally {
     fs.writeFileSync(path.join(work, "finish"), "");

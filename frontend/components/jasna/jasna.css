@@ -104,9 +104,6 @@
 .js-queue > * {
   flex-shrink: 0;
 }
-.js-queue > .js-line:first-child button {
-  height: 38px;
-}
 .js-list {
   flex: 1 0 268px;
   overflow: auto;
@@ -849,4 +846,11 @@
   min-height: 36px;
   padding: 6px;
   font-size: 13px;
+}
+.js-library .js-file-head .js-pick {
+  flex: 1;
+  min-width: 0;
+}
+.js-library .js-file-head button {
+  flex: none;
 }

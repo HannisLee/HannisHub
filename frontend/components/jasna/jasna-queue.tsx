@@ -170,11 +170,7 @@ export function JasnaQueue({
   const allSelected = library.saved.length > 0 && selected.length === library.saved.length;
   const basename = (path: string) => path.split("/").pop() || path;
   const picker = useRef<HTMLInputElement>(null);
-  const folder = useRef<HTMLInputElement>(null);
   const [server, setServer] = useState(false);
-  useEffect(() => {
-    folder.current?.setAttribute("webkitdirectory", "");
-  }, []);
   function add(files: FileList) {
     const added: Entry[] = [];
     let oversized = 0;
@@ -213,36 +209,17 @@ export function JasnaQueue({
         add(e.dataTransfer.files);
       }}
     >
-      <div className="js-line">
-        <button className="js-primary" onClick={() => picker.current?.click()}>
-          <Icon name="folder" />
-          添加文件
-        </button>
-        <button title="添加本地文件夹" onClick={() => folder.current?.click()}>
-          <Icon name="folder" />
-        </button>
-        <input
-          hidden
-          ref={picker}
-          type="file"
-          multiple
-          accept="video/*,image/*,.mkv,.m2ts"
-          onChange={(e) => {
-            if (e.target.files) add(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <input
-          hidden
-          ref={folder}
-          type="file"
-          multiple
-          onChange={(e) => {
-            if (e.target.files) add(e.target.files);
-            e.target.value = "";
-          }}
-        />
-      </div>
+      <input
+        hidden
+        ref={picker}
+        type="file"
+        multiple
+        accept="video/*,image/*,.mkv,.m2ts"
+        onChange={(e) => {
+          if (e.target.files) add(e.target.files);
+          e.target.value = "";
+        }}
+      />
       <div className="js-list">
         <section className="js-dispatch">
           <div className="js-line js-section-title">
@@ -294,13 +271,11 @@ export function JasnaQueue({
           </button>
           <button onClick={() => library.refresh((n) => n + 1)}>刷新</button>
         </div>
-        {!entries.length && !library.saved.length && (
-          <button className="js-drop" onClick={() => picker.current?.click()}>
-            拖放文件到这里 · 单文件最大 20 GB
-            <br />
-            仅上传，不自动入队
-          </button>
-        )}
+        <button className="js-drop" onClick={() => picker.current?.click()}>
+          点击选择或拖放文件上传 · 单文件最大 20 GB
+          <br />
+          仅上传，不自动入队
+        </button>
         {entries.map((entry, i) => {
           const loaded = entry.loaded ?? 0;
           const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
@@ -361,6 +336,7 @@ export function JasnaQueue({
           selected={selected}
           setSelection={setSelection}
           history={history}
+          report={report}
         />
       </div>
       <div className="js-line">
