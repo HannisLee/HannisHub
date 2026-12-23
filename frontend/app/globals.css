@@ -1704,8 +1704,8 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
 .prompt-pad.is-docked .prompt-float-input { font-size: 14px; line-height: 1.7; }
 .prompt-float-input { min-height: 0; flex: 1 1 auto; resize: none; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); background: var(--color-bg); color: var(--color-text-primary); font: 400 14px/1.6 var(--font-ui); }
 .prompt-float-input:focus { border-color: var(--color-brand); outline: none; }
-.prompt-float-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-2); }
-.prompt-float-status { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--color-text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-float-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
+.prompt-float-status { min-width: 0; flex: 1 1 80px; overflow: hidden; color: var(--color-text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .prompt-float-status.is-error { color: var(--color-error); }
 /* 触屏设备上输入控件字号至少 16px：iOS Safari 对小于 16px 的输入框聚焦时会自动放大页面，之后常无法缩回 */
 @media (pointer: coarse) {

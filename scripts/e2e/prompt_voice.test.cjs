@@ -84,7 +84,7 @@ function writeFakeSpeech(file) {
     await button("语音").click();
     await waitValue("滚动");
     await page.waitForTimeout(6000);
-    for (const name of ["复制", "转英文", "归档"]) assert.ok(await button(name).isDisabled(), name);
+    for (const name of ["复制", "转英文", "归档", "删除"]) assert.ok(await button(name).isDisabled(), name);
     await input.focus();
     await page.keyboard.press("Control+A");
     await page.keyboard.press("Control+C");
@@ -119,6 +119,21 @@ function writeFakeSpeech(file) {
     assert.equal(await input.inputValue(), "前文\n完整转写结果");
     await button("转英文").waitFor();
     console.log("PASS 转英文与还原");
+
+    await button("删除").click();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.evaluate(() => localStorage.getItem("hannishub_prompt_float_draft")), null);
+    await button("恢复").click();
+    assert.equal(await input.inputValue(), "前文\n完整转写结果");
+    if (process.env.SHOT) {
+      await page.locator(".prompt-float-panel").screenshot({ path: path.join(OUT, "desktop.png") });
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.waitForTimeout(500);
+      if (!await page.locator(".prompt-float-panel").isVisible()) await page.click(".prompt-float-bubble");
+      await page.locator(".prompt-float-panel").screenshot({ path: path.join(OUT, "mobile.png") });
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
+    console.log("PASS 删除与恢复");
 
     // 重转写失败：重试一次后保留滚动文本，不动剪贴板，并恢复手动复制
     finalFails = true; stopped = false; finalSizes = [];

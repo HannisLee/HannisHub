@@ -19,7 +19,7 @@ const DRAFT_KEY = "hannishub_prompt_float_draft";
 const BUBBLE = 44;
 const EDGE = 8;
 const GAP = 8;
-const PANEL_WIDTH = 380;
+const PANEL_WIDTH = 450;
 const PANEL_HEIGHT = 260;
 const DRAG_THRESHOLD = 4;
 
@@ -97,6 +97,8 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   const voiceSessionRef = useRef<RealtimeVoiceSession | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceBaseRef = useRef("");
+  // 最近一次删除的内容：输入框仍为空时可恢复
+  const [deleted, setDeleted] = useState("");
   const finalizingSessionRef = useRef<RealtimeVoiceSession | null>(null);
   // 滚动文本只供查看：整段重转写完成前禁止编辑、复制、粘贴到终端和归档
   const voiceLocked = recording || voiceBusy;
@@ -268,6 +270,20 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
     }
   }
 
+  function clearOrRestore() {
+    if (locked || archiving) return;
+    if (text) {
+      setDeleted(text);
+      update("");
+      showMessage("已删除");
+    } else if (deleted) {
+      update(deleted);
+      setDeleted("");
+      showMessage("已恢复");
+    }
+    textareaRef.current?.focus();
+  }
+
   function blockProvisionalCopy(event: SyntheticEvent) {
     if (!voiceLocked) return;
     event.preventDefault();
@@ -361,6 +377,15 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
         <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status" title={voiceStatusText || message || undefined}>
           {voiceStatusText || message || (text ? `${text.length} 字` : "")}
         </span>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={clearOrRestore}
+          disabled={locked || archiving || (!text && !deleted)}
+          title={!text && deleted ? "恢复刚删除的内容" : "删除输入框中的全部内容"}
+        >
+          {!text && deleted ? "恢复" : "删除"}
+        </Button>
         <Button
           variant="secondary"
           size="sm"
