@@ -92,6 +92,12 @@ export function JasnaSettings({
       cpu: "CPU",
       hevc: "HEVC (H.265)",
       ltx: "v2　标准画质 · 推荐",
+      "ltx-4step": "v2　高画质 · 约慢 1.5 倍",
+      "ltx-basic": "v1　基础画质 · 速度较快",
+      "ltx-v1": "v1　标准画质",
+      "ltx-4step-v1": "v1　高画质",
+      "ltx-8step": "v1　高阶画质 · 约慢 2.5 倍",
+      "ltx-undistilled": "v1　顶级画质 · 约慢 5 倍",
     };
     return row(
       key,
