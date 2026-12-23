@@ -29,7 +29,9 @@ async function main() {
   await once(probe, "listening");
   const port = probe.address().port;
   await new Promise((resolve) => probe.close(resolve));
-  const origin = "http://127.0.0.1:" + port;
+  // 页面和内网域名不同，内网页面没有 Hub 登录会话。
+  require("node:dns").setDefaultResultOrder("ipv4first");
+  const origin = "http://localhost:" + port;
   const api = origin + "/api/jasna";
   const run = (args) => spawn(python, args, { cwd: root, env, stdio: "inherit" });
   async function stop(proc) {
@@ -173,7 +175,8 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
         card.getByRole("button", { name: label }).click(),
       ]);
       assert.equal(issued.status(), 200);
-      const link = origin + (await issued.json()).path;
+      const data = await issued.json();
+      const link = (data.lan_origin || origin) + data.path;
       await card
         .getByRole("status")
         .filter({ hasText: label.slice(2) + "已复制" })
@@ -184,12 +187,35 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.equal(await library.getByText(/下载原始视频|复制原片直链/).count(), 0);
     const lan = await copy("复制内网直链");
     assert.ok(new URL(lan).pathname.includes("/direct/lan."));
-    const [lanDownload] = await Promise.all([
-      page.waitForEvent("download"),
-      card.getByRole("button", { name: "内网下载", exact: true }).click(),
-    ]);
+    const lanButton = card.getByRole("button", { name: "内网下载", exact: true });
+    // 在新页面发出下载事件前注册监听，兼容打开空白页和直接跳转两种路径。
+    async function openDownload(button) {
+      const download = new Promise((resolve) => {
+        context.once("page", (popup) => resolve(popup.waitForEvent("download", { timeout: 10000 })));
+      });
+      const [tab, file] = await Promise.all([page.waitForEvent("popup"), download, button.click()]);
+      return [tab, file];
+    }
+    const [tab, lanDownload] = await openDownload(lanButton);
+    assert.equal(new URL(tab.url()).origin, new URL(lan).origin);
     assert.equal(lanDownload.suggestedFilename(), "测试 #1 + 100%25_out.MP4");
     assert.equal(fs.readFileSync(await lanDownload.path(), "utf8"), "RESTORED");
+    const [manual] = await Promise.all([
+      tab.waitForEvent("download"),
+      tab.getByRole("link", { name: "手动下载" }).click(),
+    ]);
+    assert.equal(fs.readFileSync(await manual.path(), "utf8"), "RESTORED");
+    await tab.close();
+    await page.evaluate(() => {
+      window.open = () => null;
+    });
+    await lanButton.click();
+    await card.getByText(/下载窗口未打开/).waitFor();
+    const retry = card.getByRole("link", { name: "点击打开内网下载页" });
+    assert.equal(new URL(await retry.getAttribute("href")).origin, new URL(lan).origin);
+    const [retryTab, retried] = await openDownload(retry);
+    assert.equal(fs.readFileSync(await retried.path(), "utf8"), "RESTORED");
+    await retryTab.close();
     const result = await copy("复制修复直链");
     // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
     for (const [url, filename] of [
