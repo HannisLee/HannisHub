@@ -47,6 +47,7 @@ import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
 import { useShell } from "../layout/shell-context";
 import type { TerminalEndReason } from "./terminal-view";
+import { TerminalGuide } from "./terminal-guide";
 
 /** 本地会话：expiresAt 为按服务端剩余秒数换算的本地释放时刻（毫秒）；null 表示长期保留不自动释放 */
 type LocalSession = TerminalSession & { expiresAt: number | null };
@@ -936,6 +937,7 @@ export function TerminalWorkspace() {
   return (
     <div className="terminal-workspace">
       <div className="terminal-commandbar">
+        <TerminalGuide />
         <div className="terminal-command-list" aria-label="已保存的终端命令组">
           {commandGroups.map(group => (
             <button

@@ -2465,3 +2465,28 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
   height: 260px;
   overflow: auto;
 }
+
+/* 终端使用说明 */
+.terminal-commandbar .terminal-guide-trigger { color: var(--color-brand); border-color: color-mix(in srgb, var(--color-brand) 50%, transparent); }
+.terminal-guide { width: min(610px, calc(100vw - 24px)); max-height: 88dvh; margin: auto; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); color: var(--color-text-primary); background: var(--color-surface); }
+.terminal-guide::backdrop { background: rgb(0 0 0 / 55%); }
+.terminal-guide[open] { display: flex; flex-direction: column; }
+.terminal-guide header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 8px; }
+.terminal-guide h2 { margin: 0; font-size: 18px; }
+.terminal-guide nav { display: flex; padding: 0 12px; border-bottom: 1px solid var(--color-divider); }
+.terminal-guide nav button { flex: 1; padding: 10px 0; color: var(--color-text-secondary); background: none; border: 0; border-bottom: 2px solid transparent; font-size: 14px; }
+.terminal-guide nav button[aria-pressed="true"] { color: var(--color-brand); border-color: currentColor; }
+.terminal-guide section { overflow-y: auto; padding: 20px; color: var(--color-text-secondary); font-size: 14px; line-height: 1.75; }
+.terminal-guide h3 { color: var(--color-text-primary); margin: 0 0 10px; font-size: 16px; }
+.terminal-guide ol { padding-left: 22px; }
+.terminal-guide li + li { margin-top: 10px; }
+.terminal-guide a, .terminal-guide li::marker { color: var(--color-brand); }
+.terminal-guide-example { margin: 14px 0; padding: 14px; border-radius: var(--radius-md); background: var(--color-bg); }
+.terminal-guide-example pre { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.75 var(--font-mono); color: var(--color-text-primary); user-select: text; }
+.terminal-guide-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.terminal-guide-layout span { padding: 14px 8px; text-align: center; background: var(--color-bg); border-radius: var(--radius-sm); border-top: 3px solid var(--color-brand); }
+.terminal-guide-layout span + span { border-color: var(--color-info); }
+@media (max-width: 900px) {
+  .terminal-commandbar { flex-wrap: wrap; gap: 6px; padding: 6px; }
+  .terminal-command-list { order: 1; flex-basis: 100%; }
+}
