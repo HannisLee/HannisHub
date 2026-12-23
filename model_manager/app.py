@@ -1892,14 +1892,15 @@ def transcribe_with_managed_asr(
 def transcribe_realtime_with_managed_asr(
     item: dict, audio_bytes: bytes, duration: float = 10.0,
 ) -> str:
-    """将短 WAV 音频直接提交给受管本机 ASR，供实时语音输入低延迟转写。"""
+    """将 WAV 音频直接提交给受管本机 ASR，供实时语音输入的滚动转写与停止后的整段重转写。"""
     port = int(item.get("port") or 0)
     if not port:
         raise RuntimeError("本机 ASR 服务端口无效")
     endpoint = f"http://127.0.0.1:{port}/v1/audio/transcriptions"
     model = _qwen3_asr_model_from_command(item.get("command") or [])
-    safe_duration = max(1.0, min(60.0, float(duration or 10.0)))
-    timeout = httpx.Timeout(30.0, connect=3.0)
+    safe_duration = max(1.0, min(600.0, float(duration or 10.0)))
+    # 停止后的重转写片段较长，超时随音频时长放宽
+    timeout = httpx.Timeout(max(30.0, safe_duration), connect=3.0)
     with httpx.Client(timeout=timeout) as client:
         response = client.post(
             endpoint,

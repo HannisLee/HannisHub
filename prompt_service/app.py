@@ -254,6 +254,18 @@ async def polish_prompt(request: Request):
     return JSONResponse(await ai_settings.polish_prompt(payload.get("content"), payload.get("level")))
 
 
+@router.post("/translate")
+async def translate_prompt(request: Request):
+    """使用 DeepSeek 把当前文本润色并转成英文。"""
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求体必须是有效 JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    return JSONResponse(await ai_settings.translate_prompt(payload.get("content")))
+
+
 @router.get("/polish-settings")
 async def read_polish_settings():
     """读取提示词页面的三档润色指令。"""

@@ -1,16 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type SyntheticEvent } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { useShell } from "../layout/shell-context";
-import { copyToClipboard, singleLinePromptText } from "../../lib/clipboard";
+import { copyToClipboard, copyWhenReady, singleLinePromptText } from "../../lib/clipboard";
 import { errorMessage } from "../../lib/format";
 import { startRealtimeVoice, type RealtimeVoiceSession } from "../../lib/realtime-voice";
 import { Icon } from "../ui/icon";
 import { Button } from "../ui/primitives";
 
 /**
- * 可拖动的浮动提示词：点击展开输入框，仅提供复制与归档；终端页还可把同一编辑区停靠为分组面板。
+ * 可拖动的浮动提示词：点击展开输入框，提供转英文、语音、复制与归档；终端页还可把同一编辑区停靠为分组面板。
  * 归档写入提示词模块同一后台（/prompt/api/prompts），会出现在「提示词」页的归档列表中。
  */
 
@@ -74,7 +74,7 @@ interface PromptPadProps {
  * 草稿实时写入 localStorage，两种形态之间切换不丢内容。
  */
 export function PromptPad({ extraAction = null, autoFocus = false, className = "", onEscape }: PromptPadProps) {
-  // 终端账号只保留草稿、复制与粘贴到终端：提示词归档库与 ASR 不对其开放
+  // 终端账号不开放提示词归档库，语音按附加权限开放，转英文对所有账号开放
   const shell = useShell();
   const archiveEnabled = shell?.role !== "terminal";
   const voiceEnabled = archiveEnabled || shell?.permissions?.includes("prompt_voice");
@@ -84,6 +84,10 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   const [recording, setRecording] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [finalizing, setFinalizing] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  // 最近一次翻译的原文与译文：译文未被改动时可还原
+  const [translation, setTranslation] = useState<{ source: string; result: string } | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -93,6 +97,10 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   const voiceSessionRef = useRef<RealtimeVoiceSession | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceBaseRef = useRef("");
+  const finalizingSessionRef = useRef<RealtimeVoiceSession | null>(null);
+  // 滚动文本只供查看：整段重转写完成前禁止编辑、复制、粘贴到终端和归档
+  const voiceLocked = recording || voiceBusy;
+  const locked = voiceLocked || translating;
 
   useEffect(() => { textRef.current = text; }, [text]);
 
@@ -102,6 +110,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       aliveRef.current = false;
       voiceSessionRef.current?.abort();
       voiceSessionRef.current = null;
+      finalizingSessionRef.current?.abort();
       voiceStreamRef.current?.getTracks().forEach(track => track.stop());
       voiceStreamRef.current = null;
     };
@@ -142,7 +151,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   }
 
   async function toggleVoice() {
-    if (voiceBusy) return;
+    if (voiceBusy || translating) return;
     if (recording) {
       const session = voiceSessionRef.current;
       const stream = voiceStreamRef.current;
@@ -150,22 +159,36 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       voiceStreamRef.current = null;
       setRecording(false);
       setVoiceBusy(true);
+      setFinalizing(true);
+      finalizingSessionRef.current = session;
+      // 复制须在点击瞬间预约；只有完整转写成功才兑现，否则不改动剪贴板
+      let resolveCopy: (value: string) => void = () => undefined;
+      let rejectCopy: (reason: Error) => void = () => undefined;
+      const copied = copyWhenReady(new Promise<string>((resolve, reject) => { resolveCopy = resolve; rejectCopy = reject; }));
       try {
-        const result = session ? await session.stop() : { text: "", engine: "" as const, hadError: false };
-        stream?.getTracks().forEach(track => track.stop());
+        const result = session ? await session.stop() : { text: "", engine: "" as const, hadError: false, complete: false };
         if (!aliveRef.current) return;
         const finalLive = result.text.trim();
-        if (finalLive) {
-          update(composeVoiceDraft(finalLive));
-          showMessage("实时语音完成");
+        if (finalLive) update(composeVoiceDraft(finalLive));
+        if (finalLive && result.complete) {
+          resolveCopy(singleLinePromptText(textRef.current));
+          const ok = await copied;
+          if (aliveRef.current) showMessage(ok ? "已复制完整转写" : "请手动复制：浏览器拦截了自动复制", !ok);
+        } else if (finalLive) {
+          showMessage("完整转写失败，已保留滚动文本，未自动复制", true);
         } else if (!result.hadError) {
           showMessage("未检测到有效语音");
         }
       } catch (value) {
-        stream?.getTracks().forEach(track => track.stop());
         if (aliveRef.current) showMessage(`语音停止失败：${errorMessage(value)}`, true);
       } finally {
-        if (aliveRef.current) setVoiceBusy(false);
+        rejectCopy(new Error("没有完整转写结果")); // 已兑现时无影响
+        stream?.getTracks().forEach(track => track.stop());
+        finalizingSessionRef.current = null;
+        if (aliveRef.current) {
+          setFinalizing(false);
+          setVoiceBusy(false);
+        }
       }
       return;
     }
@@ -184,6 +207,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       voiceBaseRef.current = textRef.current;
       const session = await startRealtimeVoice({
         stream,
+        fullPass: true,
         onUpdate: live => {
           if (!aliveRef.current || !live.text) return;
           update(composeVoiceDraft(live.text));
@@ -220,7 +244,38 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
     }, 2400);
   }, []);
 
+  async function translate() {
+    if (locked || archiving) return;
+    const source = textRef.current;
+    if (!source.trim()) {
+      showMessage("当前提示词为空");
+      return;
+    }
+    setTranslating(true);
+    try {
+      const result = await apiFetch<{ content: string }>(`${API_PATHS.prompts}/translate`, {
+        method: "POST",
+        body: jsonBody({ content: source }),
+      });
+      if (!aliveRef.current) return;
+      update(result.content);
+      setTranslation({ source, result: result.content });
+      showMessage("已转成英文");
+    } catch (value) {
+      if (aliveRef.current) showMessage(`转英文失败：${errorMessage(value)}`, true);
+    } finally {
+      if (aliveRef.current) setTranslating(false);
+    }
+  }
+
+  function blockProvisionalCopy(event: SyntheticEvent) {
+    if (!voiceLocked) return;
+    event.preventDefault();
+    showMessage("完整转写完成后才能复制");
+  }
+
   function copy() {
+    if (locked) return;
     const content = singleLinePromptText(text);
     if (!content) {
       showMessage("当前提示词为空");
@@ -231,7 +286,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   }
 
   async function archive() {
-    if (archiving) return;
+    if (archiving || locked) return;
     if (!text.trim()) {
       showMessage("提示词为空，不能归档");
       return;
@@ -258,7 +313,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   }
 
   function runExtra() {
-    if (!extraAction) return;
+    if (!extraAction || locked) return;
     if (!text.trim()) {
       showMessage("当前提示词为空");
       return;
@@ -277,7 +332,12 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
     }
   }
 
-  const voiceStatusText = voiceBusy
+  const canRestore = translation !== null && translation.result === text;
+  const voiceStatusText = translating
+    ? "正在转英文…"
+    : finalizing
+    ? "正在完整转写…"
+    : voiceBusy
     ? "处理中…"
     : recording
       ? `实时语音 · ${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, "0")}`
@@ -289,30 +349,47 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
         ref={textareaRef}
         className="prompt-float-input"
         value={text}
-        onChange={event => { if (!recording) update(event.target.value); }}
+        onChange={event => { if (!locked) update(event.target.value); }}
+        onCopy={blockProvisionalCopy}
+        onCut={blockProvisionalCopy}
+        onDragStart={blockProvisionalCopy}
         placeholder={loaded ? "在这里输入或粘贴提示词…" : ""}
         spellCheck={false}
-        readOnly={recording}
+        readOnly={locked}
       />
       <div className="prompt-float-actions">
-        <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status">
+        <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status" title={voiceStatusText || message || undefined}>
           {voiceStatusText || message || (text ? `${text.length} 字` : "")}
         </span>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            if (canRestore) {
+              update(translation.source);
+              setTranslation(null);
+            } else void translate();
+          }}
+          disabled={locked || archiving}
+          title={canRestore ? "还原为翻译前的原文" : "润色当前内容并转成英文"}
+        >
+          {canRestore ? "还原" : "转英文"}
+        </Button>
         {voiceEnabled ? <Button
           variant={recording ? "danger" : "secondary"}
           size="sm"
           onClick={() => void toggleVoice()}
-          disabled={voiceBusy || archiving}
+          disabled={voiceBusy || translating || archiving}
           title={recording ? "停止实时语音输入" : "开始实时语音输入（追加到当前内容）"}
         >
           {recording ? "停止" : "语音"}
         </Button> : null}
         {extraAction ? (
-          <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled || recording || voiceBusy} title={extraAction.title}>{extraAction.label}</Button>
+          <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled || locked} title={extraAction.title}>{extraAction.label}</Button>
         ) : null}
-        <Button variant="secondary" size="sm" onClick={copy} disabled={recording || voiceBusy}>复制</Button>
+        <Button variant="secondary" size="sm" onClick={copy} disabled={locked}>复制</Button>
         {/* 终端账号无权访问提示词归档库，只保留草稿与复制 */}
-        {archiveEnabled ? <Button size="sm" onClick={() => void archive()} disabled={archiving || recording || voiceBusy}>{archiving ? "归档中…" : "归档"}</Button> : null}
+        {archiveEnabled ? <Button size="sm" onClick={() => void archive()} disabled={archiving || locked}>{archiving ? "归档中…" : "归档"}</Button> : null}
       </div>
     </div>
   );

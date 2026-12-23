@@ -501,6 +501,9 @@ def _terminal_user_allowed(path: str, method: str, username: str | None = None) 
     pages = TERMINAL_ACCOUNT_PAGES.copy()
     if "home_files" in permissions:
         pages.add("/files/documents")
+    # 提示词转英文对所有终端账号开放
+    if path == "/prompt/api/translate":
+        return method == "POST"
     if "prompt_voice" in permissions:
         if path == "/prompt/api/asr/availability":
             return method == "GET"

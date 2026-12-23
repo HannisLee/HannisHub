@@ -12,6 +12,10 @@ const LOCAL_PAUSE_MS = 750;
 const LOCAL_MAX_SEGMENT_SEC = 12;
 const EXTERNAL_PAUSE_MS = 950;
 const EXTERNAL_MAX_SEGMENT_SEC = 15;
+// 完整重转写的单次请求上限，超长录音在末段最安静处切开。
+// 不宜再加大：后端的噪声重复过滤按唯一字符占比判断，单段英文过长会被误判为无效语音。
+const FULL_MAX_SAMPLES = TARGET_SAMPLE_RATE * 90;
+const FULL_CUT_SEARCH_SAMPLES = TARGET_SAMPLE_RATE * 20;
 
 export type RealtimeAsrEngine = "local" | "external" | "";
 
@@ -26,6 +30,8 @@ export interface RealtimeVoiceResult {
   text: string;
   engine: RealtimeAsrEngine;
   hadError: boolean;
+  /** 文本来自整段录音的完整重转写；false 表示仅为滚动转写结果 */
+  complete: boolean;
 }
 
 export interface RealtimeVoiceSession {
@@ -114,6 +120,52 @@ function encodeWav16k(chunks: Int16Array[]): Blob {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+/** 把整段录音切成不超过单次请求上限的若干部分，切点选在每部分末尾最安静的采集块之后。 */
+function splitFullRecording(chunks: Int16Array[]): Int16Array[][] {
+  const parts: Int16Array[][] = [];
+  let part: Int16Array[] = [];
+  let samples = 0;
+  let quietest = Infinity;
+  let cut = 0;
+  for (const chunk of chunks) {
+    if (samples + chunk.length > FULL_MAX_SAMPLES) {
+      parts.push(part.slice(0, cut));
+      part = part.slice(cut);
+      samples = part.reduce((sum, item) => sum + item.length, 0);
+      quietest = Infinity;
+    }
+    part.push(chunk);
+    samples += chunk.length;
+    if (samples >= FULL_MAX_SAMPLES - FULL_CUT_SEARCH_SAMPLES) {
+      let energy = 0;
+      for (const value of chunk) energy += value * value;
+      energy /= chunk.length || 1;
+      if (energy <= quietest) {
+        quietest = energy;
+        cut = part.length;
+      }
+    }
+  }
+  if (part.length) parts.push(part);
+  return parts;
+}
+
+/** 完整重转写整段录音，每部分失败时重试一次。 */
+async function transcribeFull(chunks: Int16Array[], signal: AbortSignal): Promise<{ text: string; engine: RealtimeAsrEngine }> {
+  let text = "";
+  let engine: RealtimeAsrEngine = "";
+  for (const part of splitFullRecording(chunks)) {
+    const blob = encodeWav16k(part);
+    const result = await postRealtimeWav(blob, signal).catch(error => {
+      if (signal.aborted) throw error;
+      return postRealtimeWav(blob, signal);
+    });
+    text = joinTranscript(text, result.text || "");
+    engine = result.engine || engine;
+  }
+  return { text, engine };
+}
+
 function frameRms(samples: Float32Array): number {
   if (!samples.length) return 0;
   let sum = 0;
@@ -165,8 +217,10 @@ export async function startRealtimeVoice(options: {
   stream: MediaStream;
   onUpdate: (update: RealtimeTranscriptUpdate) => void;
   onError?: (message: string) => void;
+  /** 停止后用整段录音再完整转写一次，成功时以其结果取代滚动文本 */
+  fullPass?: boolean;
 }): Promise<RealtimeVoiceSession> {
-  const { stream, onUpdate, onError } = options;
+  const { stream, onUpdate, onError, fullPass = false } = options;
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) throw new Error("当前浏览器不支持 Web Audio 实时采集");
 
@@ -207,6 +261,9 @@ export async function startRealtimeVoice(options: {
   let previewInFlight = false;
   let previewAbort: AbortController | null = null;
   let finalQueue: Promise<void> = Promise.resolve();
+  const fullChunks: Int16Array[] = [];
+  let heardSpeech = false;
+  const fullAbort = new AbortController();
 
   const emit = () => {
     if (aborted) return;
@@ -298,8 +355,10 @@ export async function startRealtimeVoice(options: {
     const rms = frameRms(input);
     const pcm = downsampleTo16kInt16(input, audioContext.sampleRate);
     const now = Date.now();
+    if (fullPass) fullChunks.push(pcm);
 
     if (rms >= SPEECH_RMS_THRESHOLD) {
+      heardSpeech = true;
       if (!hasSpeech) {
         hasSpeech = true;
         segmentChunks = [...preRollChunks];
@@ -355,15 +414,28 @@ export async function startRealtimeVoice(options: {
     stop: async () => {
       teardownAudio();
       finalizeCurrentSegment();
+      // 全程未检测到人声时不提交，避免模型对静音产生幻觉文本
+      if (fullPass && heardSpeech) {
+        try {
+          const full = await transcribeFull(fullChunks, fullAbort.signal);
+          if (full.text) {
+            aborted = true; // 丢弃仍在排队的滚动结果，避免覆盖完整文本
+            return { text: full.text, engine: full.engine, hadError, complete: true };
+          }
+        } catch (value) {
+          reportError(value);
+        }
+      }
       await finalQueue;
       const finalText = joinTranscript(committed, partial);
       partial = "";
       committed = finalText;
       if (!aborted) emit();
-      return { text: finalText, engine: lastEngine, hadError };
+      return { text: finalText, engine: lastEngine, hadError, complete: false };
     },
     abort: () => {
       aborted = true;
+      fullAbort.abort();
       previewAbort?.abort();
       previewAbort = null;
       teardownAudio();

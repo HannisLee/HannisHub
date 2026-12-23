@@ -226,7 +226,8 @@ class AudioService:
         """调用外部 ASR 转写单个短 WAV 片段。"""
         protocol, endpoint = resolve_asr_endpoint(config)
         headers = {"Authorization": f"Bearer {config['api_key']}"} if config["api_key"] else {}
-        timeout = min(60, max(10, int(config.get("timeout_seconds") or 60)))
+        # 整段重转写的音频较长，超时不低于音频时长
+        timeout = max(min(60, max(10, int(config.get("timeout_seconds") or 60))), len(wav_bytes) / 32000)
         async with httpx.AsyncClient(timeout=timeout) as client:
             if protocol == "chat_audio":
                 audio_mime = "audio/wav"

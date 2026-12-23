@@ -31,6 +31,29 @@ export function copyToClipboard(value: string): Promise<boolean> {
 }
 
 /**
+ * 在用户点击时预约一次复制，文本稍后才就绪。
+ * 部分浏览器只允许在点击瞬间发起写入，因此必须在点击处理函数内、任何 await 之前调用；
+ * content 被拒绝时不改动剪贴板并返回 false。
+ */
+export async function copyWhenReady(content: Promise<string>): Promise<boolean> {
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    try {
+      const blob = content.then(value => new Blob([value], { type: "text/plain" }));
+      blob.catch(() => undefined);
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+      return true;
+    } catch {
+      // 不支持延迟写入时，等文本就绪后走普通复制
+    }
+  }
+  try {
+    return await copyToClipboard(await content);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 将多行提示词合并为单行文本，避免粘贴到终端 CLI 时换行符提前触发提交。
  * 仅把换行及其紧邻空白压缩为单个空格，保留行内原有的空格排版。
  */

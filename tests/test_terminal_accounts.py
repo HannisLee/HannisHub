@@ -125,6 +125,10 @@ class TerminalAccountTest(unittest.TestCase):
                 self.assertEqual(set(mate.get("/prompt/api/asr/availability").json()), {"local_asr"})
                 self.assertEqual(mate.post("/prompt/api/asr/realtime", content=b"").status_code, 200)
                 self.assertEqual(guest.post("/prompt/api/asr/realtime", content=b"").status_code, 403)
+                # 转英文对终端账号开放（空内容在调用模型前被拒绝），普通账号没有终端页，不开放
+                self.assertEqual(mate.post("/prompt/api/translate", json={"content": ""}).status_code, 400)
+                self.assertEqual(mate.post("/prompt/api/polish", json={"content": "x", "level": "light"}).status_code, 403)
+                self.assertEqual(guest.post("/prompt/api/translate", json={"content": ""}).status_code, 403)
 
                 # 上传、轮换和管理只影响本人
                 relay = "/api/html-relay"
