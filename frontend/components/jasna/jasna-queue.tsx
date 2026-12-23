@@ -2,7 +2,7 @@ import type { RepairProgress } from "./jasna-progress";
 import { JasnaLibrary, type Library } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API_PATHS } from "../../lib/api";
+import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
 import { errorMessage, formatBytes } from "../../lib/format";
 import { Icon } from "../ui/icon";
@@ -171,34 +171,56 @@ export function JasnaQueue({
   const basename = (path: string) => path.split("/").pop() || path;
   const picker = useRef<HTMLInputElement>(null);
   const [server, setServer] = useState(false);
-  function add(files: FileList) {
-    const added: Entry[] = [];
+  // 同名且字节数相同视为同一文件，与服务器端的判断一致。
+  const sameFile = (a: File, b: File) => a.name === b.name && a.size === b.size;
+  async function add(files: FileList) {
+    // 输入框随后会被清空，必须在首次 await 之前取出全部文件。
+    const picked: File[] = [];
     let oversized = 0;
+    let repeated = 0;
     for (const file of files) {
       if (
         !/^(video|image)\//.test(file.type) &&
         !/\.(mkv|avi|ts|m2ts|mov|mp4|webm|wmv|flv|m4v|jpg|jpeg|png|webp|bmp)$/i.test(file.name)
       )
         continue;
-      if (file.size > 20 * 1024 ** 3) {
-        oversized++;
-        continue;
-      }
-      if (
-        ![...entries, ...added].some(
-          (e) =>
-            e.file.name === file.name &&
-            e.file.size === file.size &&
-            e.file.lastModified === file.lastModified &&
-            e.file.webkitRelativePath === file.webkitRelativePath,
-        )
-      )
-        added.push({ file });
+      if (file.size > 20 * 1024 ** 3) oversized++;
+      else if (picked.some((f) => sameFile(f, file)) || entries.some((e) => sameFile(e.file, file))) repeated++;
+      else picked.push(file);
     }
+    let fresh = picked;
+    if (picked.length) {
+      report("");
+      try {
+        const { duplicates } = await apiFetch<{ duplicates: boolean[] }>(API_PATHS.jasna + "/uploads/check", {
+          method: "POST",
+          body: jsonBody({ files: picked.map(({ name, size }) => ({ name, size })) }),
+        });
+        fresh = picked.filter((_, i) => !duplicates[i]);
+      } catch (err) {
+        report("检查重复文件失败，未添加，请重试：" + errorMessage(err));
+        return;
+      }
+    }
+    const uploaded = picked.length - fresh.length;
+    const skipped = [
+      uploaded && `${uploaded} 个已上传过的文件`,
+      repeated && `${repeated} 个重复选择的文件`,
+      oversized && `${oversized} 个超过 20 GB 的文件`,
+    ].filter(Boolean);
     report(
-      oversized ? `已跳过 ${oversized} 个超过 20 GB 的文件` : !added.length ? "没有可添加的新视频或图片" : "",
+      skipped.length
+        ? `已跳过 ${skipped.join("、")}，新增 ${fresh.length} 个`
+        : !fresh.length
+          ? "没有可添加的新视频或图片"
+          : "",
     );
-    if (added.length) setEntries((previous) => [...previous, ...added]);
+    // 检查期间可能又添加了文件，写入时再按最新列表核对一次。
+    if (fresh.length)
+      setEntries((previous) => [
+        ...previous,
+        ...fresh.filter((file) => !previous.some((e) => sameFile(e.file, file))).map((file) => ({ file })),
+      ]);
   }
   return (
     <aside
@@ -206,7 +228,7 @@ export function JasnaQueue({
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        add(e.dataTransfer.files);
+        void add(e.dataTransfer.files);
       }}
     >
       <input
@@ -216,7 +238,7 @@ export function JasnaQueue({
         multiple
         accept="video/*,image/*,.mkv,.m2ts"
         onChange={(e) => {
-          if (e.target.files) add(e.target.files);
+          if (e.target.files) void add(e.target.files);
           e.target.value = "";
         }}
       />
@@ -274,7 +296,7 @@ export function JasnaQueue({
         <button className="js-drop" onClick={() => picker.current?.click()}>
           点击选择或拖放文件上传 · 单文件最大 20 GB
           <br />
-          仅上传，不自动入队
+          自动跳过已上传的文件，不自动入队
         </button>
         {entries.map((entry, i) => {
           const loaded = entry.loaded ?? 0;

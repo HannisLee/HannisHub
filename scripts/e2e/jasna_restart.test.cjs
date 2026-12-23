@@ -143,6 +143,23 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await upload.setInputFiles(
       ["第二个.mp4", "不处理.mp4"].map((name) => ({ name, mimeType: "video/mp4", buffer: Buffer.from("NEXT") })),
     );
+    // 整批重选：修复中的、已上传的都跳过，只新增没传过的；同名但大小不同仍会上传。
+    await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
+    await library.getByRole("checkbox", { name: "第二个.mp4" }).waitFor();
+    const video = (name, content) => ({ name, mimeType: "video/mp4", buffer: Buffer.from(content) });
+    await upload.setInputFiles([
+      video("测试 #1 + 100%25.MP4", "ORIGINAL"),
+      video("第二个.mp4", "NEXT"),
+      video("不处理.mp4", "NEXT"),
+      video("新增.mp4", "NEW"),
+    ]);
+    await page.getByText("已跳过 3 个已上传过的文件，新增 1 个").waitFor();
+    await library.getByRole("checkbox", { name: "新增.mp4" }).waitFor();
+    assert.equal(await library.locator(".js-item").count(), 3);
+    await upload.setInputFiles([video("新增.mp4", "NEW")]);
+    await page.getByText("已跳过 1 个已上传过的文件，新增 0 个").waitFor();
+    await upload.setInputFiles([video("新增.mp4", "CHANGED")]);
+    await page.waitForFunction(() => document.querySelectorAll(".js-library .js-item").length === 4);
     for (const name of ["第二个.mp4", "不处理.mp4"]) await library.getByRole("checkbox", { name }).check();
     assert.equal((await (await page.request.get(api + "/tasks")).json()).queue.length, 0);
     await enqueue.click();

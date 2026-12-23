@@ -947,6 +947,29 @@ def jasna_filename(stem: str, suffix: str) -> str:
     return (stem.encode()[:budget].decode(errors="ignore") or "_") + suffix
 
 
+def _jasna_stored_name(name: str) -> str:
+    """上传文件的落盘名称：替换路径分隔符与控制字符，并为后缀预留空间。"""
+    cleaned = re.sub(r"[\\\x00-\x1f\x7f]", "_", name).rstrip()
+    base, ext = os.path.splitext(cleaned)
+    if not re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", ext):
+        base, ext = cleaned, ""
+    return jasna_filename(base, ext)
+
+
+def find_jasna_duplicates(files: list[tuple[str, int]]) -> list[bool]:
+    """逐项判断 ~/jasna/file/ 是否已有同名且字节数相同的完整文件，未传完的分片不算。"""
+    root = JASNA_UPLOAD_ROOT.expanduser()
+    existing: set[tuple[str, int]] = set()
+    for pattern in ("*", "[0-9a-f]" * 32 + "/*"):
+        for path in root.glob(pattern):
+            try:
+                if path.name != ".upload" and path.is_file() and not path.is_symlink():
+                    existing.add((path.name, path.stat().st_size))
+            except FileNotFoundError:
+                continue  # 扫描期间被删除
+    return [(_jasna_stored_name(name), size) in existing for name, size in files]
+
+
 def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """在固定目录恢复同一账号的上传，已写完的分片由浏览器逐片核对。"""
     owner = _request_username(request)
@@ -955,11 +978,7 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
     if not name.strip() or "/" in name or name in (".", "..", ".upload") or len(name) > 4096:
         raise HTTPException(422, "无效的 Jasna 文件名")
     # 续传仍按原名匹配，落盘时替换路径分隔符与控制字符。
-    cleaned = re.sub(r"[\\\x00-\x1f\x7f]", "_", name).rstrip()
-    base, ext = os.path.splitext(cleaned)
-    if not re.fullmatch(r"\.[a-zA-Z0-9]{1,10}", ext):
-        base, ext = cleaned, ""
-    filename = jasna_filename(base, ext)
+    filename = _jasna_stored_name(name)
     if filename in (".", "..", ".upload"):
         raise HTTPException(422, "无效的 Jasna 文件名")
     if type(modified) is not int or not 0 <= modified < 2**63:

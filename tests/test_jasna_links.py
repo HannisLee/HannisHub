@@ -60,6 +60,21 @@ class JasnaLinksTest(unittest.TestCase):
         for path in (link, partial, temp, self.library / ".." / ".." / "test.db", self.library):
             self.assertEqual(self.issue(path=str(path)).status_code, 404)
 
+    def test_check_uploads(self):
+        (self.source.parent / ".upload").write_bytes(b"partial")
+        (self.library / "根目录.mp4").write_bytes(b"abc")
+        (self.library / "cache").mkdir()
+        (self.library / "cache" / "中间.mp4").write_bytes(b"abc")
+        (self.source.parent / "a_b.mp4").write_bytes(b"abc")
+        cases = [("测试 #1.MP4", 10, True), ("测试 #1.MP4", 11, False), ("别的.MP4", 10, False),
+                 ("根目录.mp4", 3, True), ("中间.mp4", 3, False), (".upload", 7, False), ("a\\b.mp4", 3, True)]
+        body = {"files": [{"name": name, "size": size} for name, size, _ in cases]}
+        for owner, status in (("guest", 403), ("lihan", 200)):
+            with patch.object(auth, "current_username", return_value=owner):
+                response = self.client.post("/api/jasna/uploads/check", json=body, headers=self.origin)
+            self.assertEqual(response.status_code, status)
+        self.assertEqual(response.json()["duplicates"], [expected for *_, expected in cases])
+
     def delete(self, *paths, owner="lihan", tasks=()):
         with patch.object(auth, "current_username", return_value=owner), \
                 patch.object(jasna_client, "task_request", return_value={"tasks": list(tasks)}):

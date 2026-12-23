@@ -90,6 +90,23 @@ def _library_file(raw: str) -> Path | None:
     return path
 
 
+class UploadItem(BaseModel):
+    name: str = Field(min_length=1, max_length=4096)
+    size: int = Field(ge=0)
+
+
+class CheckUploads(BaseModel):
+    files: list[UploadItem] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/uploads/check")
+def check_uploads(payload: CheckUploads, request: Request):
+    """上传前去重：返回每个文件是否已完整保存在服务器。"""
+    if not auth.is_terminal_admin(auth.current_username(request.session)):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return {"duplicates": file_manager.find_jasna_duplicates([(f.name, f.size) for f in payload.files])}
+
+
 class DeleteFiles(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=200)
 
