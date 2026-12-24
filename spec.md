@@ -1258,3 +1258,13 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `DELETE /api/jasna/queue/{item_id}` 移出尚未派发的等待项或派发失败项。已开始派发或不存在时返回 409。
   - `GET /api/jasna/tasks` 返回修复任务 `tasks` 和按入队顺序排列的 `queue`（编号、输入路径、预设、提交时间和错误信息）。原有直接启动接口在有等待项时返回 409。
   - `POST /api/jasna/tasks`、`GET /api/jasna/tasks/{task_id}`、`POST /api/jasna/tasks/{task_id}/stop`、`DELETE /api/jasna/tasks/{task_id}`：启动后台 Jasna 任务、轮询状态与实时日志、终止及清理任务。
+
+## 抖音视频下载
+
+- 侧栏「模型管理」分组下的「抖音下载」（`/douyin`，仅管理员可见）。粘贴视频链接或完整分享文案后回车，后台下载完成时由浏览器自动保存，列表中可再次保存。不支持图集。
+- 后端模块为 `server/douyin_downloads.py`，与 ASR 共用 `tools/douyin/download.py` 及其独立环境。完整视频模式选取最高分辨率的无水印 MP4，同分辨率优先 H.264。
+- 最多同时下载两个视频，单个上限 2 GB、30 分钟。单片超过时限时切换 CDN 镜像，后续片段优先使用正常的镜像。任务只存在内存中，文件存于 `data/douyin_downloads/`，提交新任务时清除超过 24 小时的内容。Hub 重启后需重新粘贴链接。
+- 接口仅对管理员开放：
+  - `POST /api/douyin/downloads`：提交 `{"text":"链接或分享文案"}`（最多 4096 字），返回 `202` 和 `download`。
+  - `GET /api/douyin/downloads`：返回当前账号的 `downloads`，含 `status`（queued、downloading、completed、error）、`size`、`title`、`filename` 与 `error`。
+  - `GET/HEAD /api/douyin/downloads/{id}/file`：下载已完成的视频，支持断点续传。

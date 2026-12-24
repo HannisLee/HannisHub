@@ -48,7 +48,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import jasna_links, jasna_queue
+from server import douyin_downloads, jasna_links, jasna_queue
 from server.jasna_client import task_request as jasna_task_request
 from server import desk_browser, grafana_proxy, jasna_manager, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer, html_relay
@@ -179,6 +179,7 @@ LOGGER = logging.getLogger("hannishub")
 
 app = FastAPI(title="HannisHub", lifespan=lifespan)
 app.include_router(jasna_links.router)
+app.include_router(douyin_downloads.router)
 
 # 先添加 AuthMiddleware，再添加 SessionMiddleware，
 # Starlette 会把最后添加的中间件放在最外层，因此 AuthMiddleware 可以读取已解析的会话。
@@ -434,6 +435,12 @@ async def desktop_socket(websocket: WebSocket):
         await websocket.close(code=4403)
         return
     await remote_desktop.stream(websocket)
+
+
+@app.get("/douyin", include_in_schema=False)
+@app.get("/douyin/", include_in_schema=False)
+async def douyin_page():
+    return await _new_frontend_route("douyin")
 
 
 @app.get("/jasna", include_in_schema=False)
