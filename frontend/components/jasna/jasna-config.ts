@@ -60,6 +60,7 @@ export interface JasnaConfig {
   codec: string;
   video_encoder: string;
   cq: string;
+  adaptive_vbr: boolean;
   encoder_settings: string;
   split_encode: boolean;
   lut: string;
@@ -198,6 +199,7 @@ export const DEFAULT_JASNA_CONFIG: JasnaConfig = {
   codec: "hevc",
   video_encoder: "gpu",
   cq: "",
+  adaptive_vbr: false,
   encoder_settings: "",
   split_encode: false,
   lut: "",

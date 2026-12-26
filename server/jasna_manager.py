@@ -56,6 +56,8 @@ TVAI_SCALES = {1, 2, 4}
 VR_MODES = {"auto", "off", "sbs", "sbs-fisheye", "tb"}
 CODECS = {"hevc", "h264", "av1", "ffv1", "prores"}
 VIDEO_ENCODERS = {"gpu", "cpu"}
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".ts", ".m2ts", ".mov", ".webm", ".wmv", ".flv", ".m4v",
+                    ".mpg", ".mpeg", ".mts", ".3gp"}
 DEINTERLACE_MODES = {"off", "fast", "double"}
 RETARGET_HIGH_FPS_MODES = {"auto", "on", "off"}
 FRAME_GEN_MODES = {"none", "2x"}
@@ -123,6 +125,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "codec": "hevc",
     "video_encoder": "gpu",
     "cq": "",
+    "adaptive_vbr": False,
     "encoder_settings": "",
     "split_encode": False,
     "lut": "",
@@ -648,9 +651,35 @@ def build_cli_args(raw_config: dict[str, Any], require_input: bool = False) -> l
     return args
 
 
+def adaptive_encoding(raw_config: dict[str, Any]) -> dict[str, Any]:
+    """启动前按源视频短边选择 HEVC 浮动码率上限，保留修复参数和 CQ。"""
+    cfg = normalize_config(raw_config)
+    if not _to_bool(cfg["adaptive_vbr"]) or cfg["codec"] != "hevc" or cfg["video_encoder"] != "gpu":
+        return cfg
+    source = Path(_expand_path_if_needed(_to_str(cfg["input"])))
+    if not source.is_file() or source.suffix.lower() not in VIDEO_EXTENSIONS:
+        return cfg
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "stream=width,height",
+             "-of", "json", str(source.absolute())],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        stream = json.loads(probe.stdout)["streams"][0]
+        short = min(int(stream["width"]), int(stream["height"]))
+        if short <= 0:
+            raise ValueError("分辨率无效")
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise ValueError("无法读取视频分辨率，请检查源文件和 ffprobe，或关闭自适应码率") from exc
+    # 纵向视频使用相同档位。两秒缓冲允许短时波动，复杂画面可提高量化值以控制码率。
+    limit = 1_500_000 if short <= 720 else 3_500_000 if short <= 1080 else 8_500_000
+    cfg["encoder_settings"] = f"rc=vbr,maxrate={limit},bufsize={limit * 2},qmax=51"
+    return cfg
+
+
 def preview_command(raw_config: dict[str, Any]) -> dict[str, Any]:
     """返回即将执行的 CLI 参数列表与可直接复制的 shell 命令字符串。"""
-    args = build_cli_args(raw_config, require_input=False)
+    args = build_cli_args(adaptive_encoding(raw_config), require_input=False)
     full = [str(binary_path()), *args]
     return {
         "args": full,
@@ -969,8 +998,7 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
             if after != before:
                 task.output_signature = after
                 if (after and source and signature and task.output_alias and task.output_path
-                        and source.suffix.lower() in {".mp4", ".mkv", ".avi", ".ts", ".m2ts", ".mov", ".webm",
-                                                      ".wmv", ".flv", ".m4v", ".mpg", ".mpeg", ".mts", ".3gp"}):
+                        and source.suffix.lower() in VIDEO_EXTENSIONS):
                     verified = _check_video(task.output_path)
                     if not verified:
                         task.append_log("[系统] 无法验证成片视频流，保留原片")
@@ -1023,7 +1051,7 @@ def start_task(owner: str, raw_config: dict[str, Any], profile_name: str = "") -
     exe = binary_path()
     if not exe.is_file():
         raise ValueError(f"未找到 Jasna 可执行文件：{exe}")
-    cfg = normalize_config(raw_config)
+    cfg = adaptive_encoding(raw_config)
     cli_args = build_cli_args(cfg, require_input=True)
     full_args = [str(exe), *cli_args]
 

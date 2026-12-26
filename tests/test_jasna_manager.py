@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -250,6 +251,27 @@ class JasnaManagerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "已有 Jasna"):
                 jasna_manager.start_task("lihan", {"input": "next.mp4"})
             thread.assert_not_called()
+
+    def test_adaptive_vbr_resolution_and_cq(self) -> None:
+        source = Path(self._tmpdir.name) / "视频.MP4"
+        source.touch()
+        config = {"input": str(source), "cq": "26", "adaptive_vbr": True, "ltx_overlap": 33}
+        with patch.object(jasna_manager.subprocess, "run") as probe:
+            for w, h, limit in [(1280, 720, 1500000), (1080, 1920, 3500000), (3840, 2160, 8500000)]:
+                probe.return_value.stdout = json.dumps({"streams": [{"width": w, "height": h}]})
+                args = jasna_manager.preview_command(config)["args"]
+                self.assertIn(f"rc=vbr,maxrate={limit},bufsize={2 * limit},qmax=51", args)
+                self.assertEqual(args[args.index("--cq") + 1], "26")
+                self.assertEqual(args[args.index("--ltx-overlap") + 1], "33")
+            probe.return_value.stdout = '{"streams":[]}'
+            with self.assertRaisesRegex(ValueError, "分辨率"):
+                jasna_manager.adaptive_encoding(config)
+            probe.reset_mock()
+            for override in ({"adaptive_vbr": False}, {"codec": "av1"}, {"video_encoder": "cpu"},
+                             {"input": self._tmpdir.name}):
+                cfg = jasna_manager.adaptive_encoding({**config, **override, "encoder_settings": "bf=3"})
+                self.assertEqual(cfg["encoder_settings"], "bf=3")
+            probe.assert_not_called()
 
     def test_build_cli_args_ltx_default(self) -> None:
         args = jasna_manager.build_cli_args(

@@ -42,11 +42,12 @@ export function JasnaSettings({
   const [level, setLevel] = useState(2);
   const [tab, setTab] = useState(0);
   const expert = level === 2;
+  const supportsVbr = c.codec === "hevc" && c.video_encoder === "gpu";
   const ltx = c.restoration_model_name.startsWith("ltx");
   const basic = c.restoration_model_name === "basicvsrpp";
 
   function row(key: Key, label: string, control: ReactNode, style = "", help = "") {
-    const flag = "--" + key.replaceAll("_", "-");
+    const flag = key === "adaptive_vbr" ? "单个视频启动时按源视频短边确定上限，替代自定义编码参数" : "--" + key.replaceAll("_", "-");
     return (
       <div className={`js-row ${style}`}>
         <span>
@@ -416,6 +417,10 @@ export function JasnaSettings({
             {expert && unavailable("文件冲突")}
             {select("codec", "编解码器", CODEC_OPTIONS)}
             {range("cq", "质量 (CQ)", 0, 63, 1, cq)}
+            {supportsVbr && toggle("adaptive_vbr", "自适应码率上限 (VBR)")}
+            {supportsVbr && c.adaptive_vbr && (
+              <small>按源视频短边选择 HEVC 上限，音频拷贝。≤720p 为 1.5 Mbps，≤1080p 为 3.5 Mbps，更高为 8.5 Mbps。</small>
+            )}
             {level > 0 && (
               <>
                 {field("output_pattern", "预设文件名模板")}
@@ -431,7 +436,7 @@ export function JasnaSettings({
             {expert && (
               <>
                 {toggle("split_encode", "分割编码")}
-                {field("encoder_settings", "自定义参数")}
+                {!(supportsVbr && c.adaptive_vbr) && field("encoder_settings", "自定义参数")}
                 {field("working_directory", "工作目录")}
                 {select("post_export_action", "队列完成后", POST_EXPORT_OPTIONS)}
                 {c.post_export_action === "command" && field("post_export_command", "队列完成后的命令")}
