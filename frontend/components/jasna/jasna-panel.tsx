@@ -411,7 +411,23 @@ export function JasnaPanel() {
     return Array.from(base);
   }, [info]);
 
-  const { entries, setEntries, uploadRevision } = useJasnaUploads(setError);
+  async function enqueue(configs: JasnaConfig[]) {
+    await apiFetch(API_PATHS.jasna + "/queue", {
+      method: "POST",
+      body: jsonBody({ configs, profile_name: activeProfile }),
+    });
+  }
+
+  const { entries, setEntries, uploadRevision } = useJasnaUploads(setError, async (input, last) => {
+    const task = { ...config, input, output: localOutput(input, config) };
+    // 后续文件还在上传时，不能让先完成的任务提前执行关机或自定义命令。
+    if (!last || (task.post_export_action === "shutdown" && !confirm("队列完成后将关闭服务器，是否启用关机？取消仍会加入队列。"))) {
+      task.post_export_action = "none";
+      task.post_export_command = "";
+    }
+    await enqueue([task]);
+    await refreshTasks();
+  });
   const [gpu, setGpu] = useState("");
   const running = tasks.find((t) => t.status === "running");
   const waiting = queue.filter((q) => !q.error);
@@ -454,10 +470,7 @@ export function JasnaPanel() {
         input,
         output: selected.length ? localOutput(input, config) : config.output,
       }));
-      await apiFetch(API_PATHS.jasna + "/queue", {
-        method: "POST",
-        body: jsonBody({ configs, profile_name: activeProfile }),
-      });
+      await enqueue(configs);
       setSelection([]);
       setNotice("已加入处理队列 · " + inputs.length + " 个文件");
       await refreshTasks();
@@ -587,7 +600,7 @@ export function JasnaPanel() {
                     ? "已选 " + selected.length + " 个文件"
                     : finished
                       ? "修复完成"
-                      : "勾选普通文件后加入队列")}
+                      : "上传自动入队，也可勾选普通文件")}
           </span>
           <div className="js-line">
             {running && progress?.label && (

@@ -1,7 +1,7 @@
 import type { RepairProgress } from "./jasna-progress";
 import { JasnaLibrary, type Library } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
 import { errorMessage, formatBytes } from "../../lib/format";
@@ -11,13 +11,14 @@ import type { JasnaConfig, JasnaTaskSummary, QueuedFile } from "./jasna-config";
 export interface Entry {
   file: File;
   status?: "uploading" | "stopped" | "failed";
+  submitting?: boolean;
   loaded?: number;
   elapsed?: number;
   speed?: number;
 }
 
 async function upload(file: File, signal: AbortSignal, onProgress: (loaded: number, reused: number) => void) {
-  await uploadFileInChunks({
+  return uploadFileInChunks({
     rootIndex: 0,
     directory: "",
     relativePath: file.name,
@@ -31,10 +32,17 @@ async function upload(file: File, signal: AbortSignal, onProgress: (loaded: numb
 
 type UpdateQueue = (change: (previous: Entry[]) => Entry[]) => void;
 
-// 上传独立于修复。按文件顺序传输，每个文件仍由分片客户端并发写入。
-export function useJasnaUploads(report: (message: string) => void) {
+// 按文件顺序上传并提交，修复由服务器独立调度。
+export function useJasnaUploads(
+  report: (message: string) => void,
+  enqueue: (path: string, last: boolean) => Promise<void>,
+) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [uploadRevision, setUploadRevision] = useState(0);
+  // 上传期间修改配置或打开历史面板不会重启传输，完成时读取最新参数。
+  const submit = useEffectEvent((path: string, file: File) =>
+    enqueue(path, !entries.some((entry) => entry.file !== file)),
+  );
   const patchEntry = useCallback(
     (file: Entry["file"], changes: Partial<Entry>) => {
       setEntries((list) => list.map((entry) => (entry.file === file ? { ...entry, ...changes } : entry)));
@@ -64,12 +72,19 @@ export function useJasnaUploads(report: (message: string) => void) {
       patch({ status: "uploading", loaded: 0, elapsed: 0, speed: 0 });
       interval = window.setInterval(() => patch(sample()), 200);
       try {
-        await upload(active, abort.signal, (bytes, skipped) => {
+        const { path } = await upload(active, abort.signal, (bytes, skipped) => {
           loaded = bytes;
           reused = skipped;
         });
         // 服务器目录接管已上传的文件，释放浏览器对本地大文件的引用。
         if (!abort.signal.aborted) {
+          window.clearInterval(interval);
+          patch({ ...sample(), submitting: true });
+          try {
+            await submit(path, active);
+          } catch (error) {
+            report(active.name + " 已上传，自动入队失败，请从普通文件手动加入队列。" + errorMessage(error));
+          }
           setEntries((list) => list.filter((e) => e.file !== active));
           setUploadRevision((n) => n + 1);
         }
@@ -251,7 +266,7 @@ export function JasnaQueue({
             </strong>
             <button onClick={() => history()}>历史</button>
           </div>
-          {!running && !queue.length && <p>队列为空，勾选下方文件后点击「加入队列」</p>}
+          {!running && !queue.length && <p>队列为空，上传新文件或勾选已有文件加入队列</p>}
           {running && (
             <div className="js-item" data-stage="running">
               <strong title={running.input}>{basename(running.input)}</strong>
@@ -294,14 +309,15 @@ export function JasnaQueue({
           <button className="js-drop" onClick={() => picker.current?.click()}>
             点击选择或拖放文件上传 · 单文件最大 20 GB
             <br />
-            自动跳过已上传的文件，不自动入队
+            上传完成后自动加入队列，跳过已上传的文件
           </button>
           {entries.map((entry, i) => {
             const loaded = entry.loaded ?? 0;
             const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
             const retry = entry.status === "stopped" || entry.status === "failed";
-            const stage =
-              entry.status === "uploading"
+            const stage = entry.submitting
+              ? "正在入队"
+              : entry.status === "uploading"
                 ? loaded >= entry.file.size
                   ? "确认完整性"
                   : "上传中"
@@ -316,6 +332,7 @@ export function JasnaQueue({
                   <Icon name={entry.file.type.startsWith("image/") ? "file" : "video"} />
                   <strong className="js-upload-name">{entry.file.name}</strong>
                   <button
+                    disabled={entry.submitting}
                     className="js-transfer"
                     onClick={() =>
                       setEntries((list) =>
@@ -328,6 +345,7 @@ export function JasnaQueue({
                     {retry ? (entry.status === "failed" ? "重试" : "继续") : "暂停"}
                   </button>
                   <button
+                    disabled={entry.submitting}
                     title="移除"
                     onClick={() => setEntries((list) => list.filter((e) => e.file !== entry.file))}
                   >

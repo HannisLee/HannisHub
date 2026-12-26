@@ -113,10 +113,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       .setInputFiles({ name: "测试 #1 + 100%25.MP4", mimeType: "video/mp4", buffer: Buffer.from("ORIGINAL") });
     const library = page.locator(".js-library");
     const enqueue = page.getByTitle("加入队列", { exact: true });
-    await library.getByText("已上传", { exact: true }).waitFor();
-    assert.equal(await enqueue.isDisabled(), true);
-    await library.getByRole("checkbox").check();
-    await enqueue.click();
+    // 首个文件自动开始修复，无需勾选或点击入队。
     await queue.getByText("35%", { exact: true }).waitFor();
     const tasks = async () => (await (await page.request.get(api + "/tasks")).json()).tasks;
     const [task] = await tasks();
@@ -138,14 +135,18 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       ).status(),
       400,
     );
-    // 修复期间继续上传，普通文件不自动排队。勾选后移出其中一项。
+    // 修复期间继续上传，按上传顺序排队。
     const upload = queue.locator('input[type="file"]').first();
     await upload.setInputFiles(
       ["第二个.mp4", "不处理.mp4"].map((name) => ({ name, mimeType: "video/mp4", buffer: Buffer.from("NEXT") })),
     );
     // 整批重选：修复中的、已上传的都跳过，只新增没传过的；同名但大小不同仍会上传。
-    await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
-    await library.getByRole("checkbox", { name: "第二个.mp4" }).waitFor();
+    const dispatch = queue.locator(".js-dispatch");
+    await dispatch.getByText("不处理.mp4").waitFor();
+    const waiting = async () => (await (await page.request.get(api + "/tasks")).json()).queue;
+    assert.deepEqual((await waiting()).map((item) => path.basename(item.input)), ["第二个.mp4", "不处理.mp4"]);
+    // 模拟自动入队失败，已上传的文件仍能手动入队。
+    await page.route(api + "/queue", (route) => route.fulfill({ status: 400, json: { detail: "模拟拒绝" } }));
     const video = (name, content) => ({ name, mimeType: "video/mp4", buffer: Buffer.from(content) });
     await upload.setInputFiles([
       video("测试 #1 + 100%25.MP4", "ORIGINAL"),
@@ -155,15 +156,16 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     ]);
     await page.getByText("已跳过 3 个已上传过的文件，新增 1 个").waitFor();
     await library.getByRole("checkbox", { name: "新增.mp4" }).waitFor();
-    assert.equal(await library.locator(".js-item").count(), 3);
+    await page.getByText(/自动入队失败/).waitFor();
     await upload.setInputFiles([video("新增.mp4", "NEW")]);
     await page.getByText("已跳过 1 个已上传过的文件，新增 0 个").waitFor();
     await upload.setInputFiles([video("新增.mp4", "CHANGED")]);
-    await page.waitForFunction(() => document.querySelectorAll(".js-library .js-item").length === 4);
-    for (const name of ["第二个.mp4", "不处理.mp4"]) await library.getByRole("checkbox", { name }).check();
-    assert.equal((await (await page.request.get(api + "/tasks")).json()).queue.length, 0);
+    await page.waitForFunction(() => document.querySelectorAll(".js-library .js-item").length === 2);
+    assert.equal((await waiting()).length, 2);
+    await page.unroute(api + "/queue");
+    await library.getByRole("checkbox", { name: "新增.mp4" }).first().check();
     await enqueue.click();
-    const dispatch = queue.locator(".js-dispatch");
+    await dispatch.locator(".js-wait").filter({ hasText: "新增.mp4" }).getByText("移出").click();
     await dispatch.locator(".js-wait").filter({ hasText: "不处理.mp4" }).getByText("移出").click();
     await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
     await page.reload();
