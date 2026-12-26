@@ -151,6 +151,7 @@ function UploadStats({ entry }: { entry: Entry }) {
 }
 
 export function JasnaQueue({
+  diskFree,
   tasks,
   progress,
   entries,
@@ -166,6 +167,7 @@ export function JasnaQueue({
   history,
   report,
 }: {
+  diskFree: number | null;
   tasks: JasnaTaskSummary[];
   progress?: RepairProgress;
   entries: Entry[];
@@ -309,7 +311,9 @@ export function JasnaQueue({
           <button className="js-drop" onClick={() => picker.current?.click()}>
             点击选择或拖放文件上传 · 单文件最大 20 GB
             <br />
-            上传完成后自动加入队列，跳过已上传的文件
+            上传自动入队 · 视频修复成功后删除原片
+            <br />
+            服务器磁盘剩余 {diskFree == null ? "暂不可用" : formatBytes(diskFree)}
           </button>
           {entries.map((entry, i) => {
             const loaded = entry.loaded ?? 0;

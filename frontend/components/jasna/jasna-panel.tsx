@@ -98,6 +98,7 @@ export function JasnaPanel() {
 
   // 任务与日志
   const [tasks, setTasks] = useState<JasnaTaskSummary[]>([]);
+  const [diskFree, setDiskFree] = useState<number | null>(null);
   const [queue, setQueue] = useState<TaskList["queue"]>([]);
   const [selection, setSelection] = useState<string[]>([]);
   const [tracked, setTracked] = useState<RepairProgress>();
@@ -137,6 +138,7 @@ export function JasnaPanel() {
         setConfig({ ...DEFAULT_JASNA_CONFIG, ...chosen.config });
       }
       setTasks(tasksRes.tasks);
+      setDiskFree(tasksRes.disk_free_bytes);
       setQueue(tasksRes.queue ?? []);
       if (tasksRes.tasks.length > 0) {
         setSelectedTaskId(tasksRes.tasks[0].id);
@@ -187,6 +189,7 @@ export function JasnaPanel() {
         const finished = res.tasks[0];
         setTracked((prev) => (prev?.taskId === finished.id ? repairProgress(finished) : prev));
       }
+      setDiskFree(res.disk_free_bytes);
       setQueue(res.queue ?? []);
       setSelection((old) =>
         old.filter((path) => path !== active?.input && !res.queue?.some((q) => q.input === path)),
@@ -499,6 +502,7 @@ export function JasnaPanel() {
   return (
     <div className="js-client">
       <JasnaQueue
+        diskFree={diskFree}
         tasks={tasks}
         progress={progress}
         entries={entries}

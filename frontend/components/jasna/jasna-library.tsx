@@ -63,7 +63,7 @@ function groupFiles(files: SavedFile[], tasks: JasnaTaskSummary[], queued: strin
     const key = paired ? source : path;
     const group: FileGroup = groups.get(key) ?? { results: [] };
     groups.set(key, group);
-    if (paired || task) group.results.push({ path, id: task?.id });
+    if (paired || task || (match && !source)) group.results.push({ path, id: task?.id });
     else group.file = file;
   }
   // 自定义输出目录可能在文件列表之外，仍可通过任务下载。
@@ -255,7 +255,7 @@ export function JasnaLibrary({
           const file = group.file ?? files.find((f) => f.absolute === path);
           if (!file) return null;
           const result = current(path, group);
-          const task = tasks.find((t) => t.input === path);
+          const task = tasks.find((t) => t.input === path || t.id === result?.id);
           const checked = selected.includes(path);
           const failed = task?.status === "failed" || task?.status === "stopped";
           return (

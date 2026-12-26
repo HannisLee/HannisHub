@@ -122,6 +122,7 @@ export interface QueuedFile {
 }
 
 export interface TaskList {
+  disk_free_bytes: number | null;
   tasks: JasnaTaskSummary[];
   queue: QueuedFile[];
 }

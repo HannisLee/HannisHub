@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from core import auth, database
-from server import jasna_client, jasna_manager
+from server import file_manager, jasna_client, jasna_manager
 
 
 class Batch(BaseModel):
@@ -43,6 +44,13 @@ def snapshot(owner: str) -> dict:
         rows = conn.execute("SELECT id,input,profile,submitted,error FROM jasna_queue WHERE owner=? ORDER BY id",
                             (owner,)).fetchall()
     data = jasna_client.task_request("list", owner)
+    root = file_manager.JASNA_UPLOAD_ROOT.expanduser()
+    try:
+        while not root.exists() and root != root.parent:
+            root = root.parent
+        data["disk_free_bytes"] = shutil.disk_usage(root).free
+    except OSError:
+        data["disk_free_bytes"] = None
     # 启动请求与列表刷新可能交错，同一文件只显示一次。
     data["queue"] = [dict(row) for row in rows if not any(
         t["input"] == row["input"] and (t["status"] == "running" or

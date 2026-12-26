@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -844,7 +845,8 @@ def _prepare_upload_names(task: JasnaTask) -> None:
     source = Path(_expand_path_if_needed(_to_str(task.config.get("input"))))
     if source.parent.parent != file_manager.JASNA_UPLOAD_ROOT.expanduser():
         return
-    if not re.fullmatch(r"[0-9a-f]{32}", source.parent.name) or not source.is_file() or source.is_symlink():
+    if (not re.fullmatch(r"[0-9a-f]{32}", source.parent.name) or source.parent.is_symlink()
+            or not source.is_file() or source.is_symlink()):
         return
     extension = source.suffix.lower()
     if not re.fullmatch(r"\.[a-z0-9]{1,10}", extension):
@@ -885,16 +887,52 @@ def _publish_upload_result(temporary: Path, requested: Path) -> Path:
     raise FileExistsError("同名输出文件过多，请修改文件名模板")
 
 
+def _check_video(path: Path) -> bool:
+    """确认存在可读的视频流，探测不可用时保留原片。"""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "stream=width,height",
+             "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=20,
+        )
+        return result.returncode == 0 and bool(re.fullmatch(r"[1-9]\d*,[1-9]\d*", result.stdout.strip()))
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return False
+
+
+def _remove_uploaded_video(task: JasnaTask, source: Path, signature: tuple[int, ...]) -> None:
+    """成片登记成功后，再核对原片和成片均未被替换。"""
+    if (source.parent.is_symlink() or _output_signature(source) != signature
+            or _output_signature(task.output_path) != task.output_signature):
+        task.append_log("[系统] 文件已变化，保留原片")
+        return
+    try:
+        source.unlink()
+        task.append_log("[系统] 成片已验证，已删除上传的源视频")
+    except OSError as exc:
+        task.append_log(f"[系统] 源视频清理失败：{exc}")
+
+
 def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
     linked = False
+    source = None
+    signature = None
+    resume = None
+    verified = False
     try:
         output = _expand_path_if_needed(_to_str(task.config.get("output")))
         if output and output != "-" and not _to_bool(task.config.get("stream")):
             task.output_path = cwd / output
         _prepare_upload_names(task)
         if task.input_alias:
-            task.input_alias.hardlink_to(_expand_path_if_needed(task.config["input"]))
+            source = Path(_expand_path_if_needed(task.config["input"]))
+            task.input_alias.hardlink_to(source)
             linked = True
+            signature = _output_signature(task.input_alias)
+            if task.output_alias:
+                folder = task.output_alias.with_name(f".output_{task.id}.jasna-resume")
+                if os.path.lexists(folder):
+                    raise FileExistsError("临时修复目录已存在，请重试")
+                resume = folder
         before = _output_signature(task.output_alias or task.output_path)
         # 同步启动与停止，防止用户立即点击停止后仍创建 CLI。
         with _tasks_lock:
@@ -930,12 +968,28 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
             after = _output_signature(task.output_path)
             if after != before:
                 task.output_signature = after
+                if (after and source and signature and task.output_alias and task.output_path
+                        and source.suffix.lower() in {".mp4", ".mkv", ".avi", ".ts", ".m2ts", ".mov", ".webm",
+                                                      ".wmv", ".flv", ".m4v", ".mpg", ".mpeg", ".mts", ".3gp"}):
+                    verified = _check_video(task.output_path)
+                    if not verified:
+                        task.append_log("[系统] 无法验证成片视频流，保留原片")
         if task.status == "running" and rc != 0:
             task.status = "failed"
     except Exception as exc:
         task.append_log(f"[错误] 启动失败：{exc}")
         task.status = "failed"
     finally:
+        # 只清理本任务启动前不存在的临时输出和续修目录，不扫描其他任务。
+        if resume and task.output_alias and task.proc and task.proc.poll() is not None:
+            for path in (task.output_alias, resume):
+                try:
+                    if path == resume and not path.is_symlink() and path.is_dir():
+                        shutil.rmtree(path)
+                    else:
+                        path.unlink(missing_ok=True)
+                except OSError as exc:
+                    task.append_log(f"[系统] 临时文件清理失败：{exc}")
         if linked and task.input_alias:
             try:
                 task.input_alias.unlink(missing_ok=True)
@@ -958,6 +1012,9 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                         logging.exception("保存 Jasna 下载记录失败，任务编号 %s", task.id)
                         task.append_log("[错误] 文件已输出，但下载记录写入失败，请检查服务器文件。")
                         task.output_signature = None
+                    else:
+                        if verified and source and signature:
+                            _remove_uploaded_video(task, source, signature)
                 task.status = "completed"
 
 

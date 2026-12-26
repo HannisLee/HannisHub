@@ -771,7 +771,8 @@
   margin-top: 4px;
 }
 .js-queue .js-list button.js-drop {
-  height: 60px;
+  height: auto;
+  min-height: 78px;
   margin: 0 0 10px;
   width: 100%;
   border-style: dashed;

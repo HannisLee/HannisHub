@@ -192,6 +192,34 @@ class JasnaManagerTest(unittest.TestCase):
             self.assertFalse(failed.input_alias.exists())
             self.assertEqual(source.read_bytes(), b"original")
 
+    def test_failed_upload_cleans_only_own_intermediates(self) -> None:
+        root = Path(self._tmpdir.name)
+        folder = root / ("a" * 32)
+        folder.mkdir()
+        source = folder / "原片.mp4"
+        source.write_bytes(b"source")
+        other = folder / ".output_other.jasna-resume"
+        other.mkdir()
+        cli = root / "cli"
+        cli.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+            "out.write_bytes(b'partial')\n"
+            "cache = out.with_name('.' + out.stem + '.jasna-resume') / 'render'\n"
+            "cache.mkdir(parents=True)\n"
+            "(cache / 'chunk').write_bytes(b'data')\n"
+            "sys.exit(1)\n"
+        )
+        cli.chmod(0o700)
+        config = {"input": str(source), "output": str(folder / "结果.mp4")}
+        with patch.object(file_manager, "JASNA_UPLOAD_ROOT", root):
+            task = jasna_manager.JasnaTask("abc", "lihan", "", config, [str(cli)])
+            jasna_manager._run_task_thread(task, root)
+        self.assertEqual(task.status, "failed")
+        self.assertEqual(set(folder.iterdir()), {source, other})
+        self.assertEqual(source.read_bytes(), b"source")
+
     def test_long_result_keeps_suffix(self) -> None:
         root = Path(self._tmpdir.name)
         temporary = root / "output.mp4"

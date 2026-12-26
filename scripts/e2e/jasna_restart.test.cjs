@@ -61,6 +61,9 @@ runpy.run_path("scripts/e2e/launch_test_hub.py",run_name="__main__")`,
     throw Error("临时 Hub 未就绪");
   }
   try {
+    const sample = path.join(work, "sample.mp4");
+    execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=s=32x32:d=0.2", "-c:v", "mpeg4", sample]);
+    const expected = fs.readFileSync(sample);
     fs.writeFileSync(
       cli,
       `#!/usr/bin/env python3
@@ -77,7 +80,7 @@ for _ in range(600):
     time.sleep(.1)
 else:
     sys.exit(1)
-pathlib.Path(sys.argv[sys.argv.index("--output")+1]).write_bytes(b"RESTORED")
+pathlib.Path(sys.argv[sys.argv.index("--output")+1]).write_bytes(pathlib.Path("sample.mp4").read_bytes())
 `,
       { mode: 0o700 },
     );
@@ -107,6 +110,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.equal(login.status(), 200);
     await page.goto(origin + "/jasna");
     const queue = page.locator(".js-queue");
+    await queue.getByText(/服务器磁盘剩余 [0-9]/).waitFor();
     await queue
       .locator('input[type="file"]')
       .first()
@@ -213,7 +217,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     const links = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
     assert.equal(links.length, 2);
     assert.equal(new Set(links).size, 2);
-    for (const link of links) assert.equal(await (await fetch(link)).text(), "RESTORED");
+    for (const link of links) assert.deepEqual(Buffer.from(await (await fetch(link)).arrayBuffer()), expected);
     await tools.getByText("取消全选").click();
     const lan = await copy("复制内网直链");
     assert.ok(new URL(lan).pathname.includes("/direct/lan."));
@@ -229,12 +233,12 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     const [tab, lanDownload] = await openDownload(lanButton);
     assert.equal(new URL(tab.url()).origin, new URL(lan).origin);
     assert.equal(lanDownload.suggestedFilename(), "测试 #1 + 100%25_out.MP4");
-    assert.equal(fs.readFileSync(await lanDownload.path(), "utf8"), "RESTORED");
+    assert.deepEqual(fs.readFileSync(await lanDownload.path()), expected);
     const [manual] = await Promise.all([
       tab.waitForEvent("download"),
       tab.getByRole("link", { name: "手动下载" }).click(),
     ]);
-    assert.equal(fs.readFileSync(await manual.path(), "utf8"), "RESTORED");
+    assert.deepEqual(fs.readFileSync(await manual.path()), expected);
     await tab.close();
     await page.evaluate(() => {
       window.open = () => null;
@@ -244,7 +248,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     const retry = card.getByRole("link", { name: "点击打开内网下载页" });
     assert.equal(new URL(await retry.getAttribute("href")).origin, new URL(lan).origin);
     const [retryTab, retried] = await openDownload(retry);
-    assert.equal(fs.readFileSync(await retried.path(), "utf8"), "RESTORED");
+    assert.deepEqual(fs.readFileSync(await retried.path()), expected);
     await retryTab.close();
     const result = await copy("复制修复直链");
     // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
@@ -263,33 +267,34 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       assert.equal(file.suggestedFilename(), filename);
       assert.equal(await file.failure(), null);
     }
-    assert.equal(await (await fetch(lan)).text(), "RESTORED");
+    assert.deepEqual(Buffer.from(await (await fetch(lan)).arrayBuffer()), expected);
     const head = await fetch(result, { method: "HEAD" });
     assert.equal(head.status, 200);
-    assert.equal(head.headers.get("content-length"), "8");
+    assert.equal(head.headers.get("content-length"), String(expected.length));
     const etag = head.headers.get("etag");
     assert.ok(etag);
     async function range(bytes) {
       const res = await fetch(result, { headers: { Range: "bytes=" + bytes, "If-Range": etag } });
       assert.equal(res.status, 206);
-      return res.text();
+      return Buffer.from(await res.arrayBuffer());
     }
     const first = await range("0-2");
     await stop(hub);
     await startHub();
     const rest = await Promise.all([range("3-5"), range("6-")]);
-    assert.equal(first + rest.join(""), "RESTORED");
-    // 左上角不再有添加按钮；删除需确认，一次清理原片与成片，不影响其他文件。
+    assert.deepEqual(Buffer.concat([first, ...rest]), expected);
+    // 左上角不再有添加按钮；删除需确认，成功后仅留成片，不影响其他文件。
     await page.goto(origin + "/jasna");
     await card.getByText("修复完成", { exact: true }).waitFor();
     assert.equal(await queue.getByText("添加文件").count(), 0);
     assert.equal(await queue.getByTitle("添加本地文件夹").count(), 0);
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
     const folder = path.dirname(initial.input);
-    assert.equal(fs.readdirSync(folder).filter((name) => name.startsWith("测试")).length, 2);
+    assert.deepEqual(fs.readdirSync(folder), [path.basename(initial.output)]);
+    assert.ok(!fs.existsSync(second.input));
     page.once("dialog", (dialog) => dialog.dismiss());
     await card.getByText("删除", { exact: true }).click();
-    assert.ok(fs.existsSync(initial.input));
+    assert.ok(fs.existsSync(initial.output));
     let message = "";
     page.once("dialog", (dialog) => {
       message = dialog.message();
@@ -297,9 +302,9 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     });
     await card.getByText("删除", { exact: true }).click();
     await card.waitFor({ state: "detached" });
-    assert.match(message, /永久删除以下 2 个文件/);
+    assert.match(message, /永久删除以下 1 个文件/);
     assert.ok(!fs.existsSync(folder));
-    assert.ok(fs.existsSync(second.input));
+    assert.ok(fs.existsSync(second.output));
     await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
     await tools.getByText("全选", { exact: true }).click();
     page.once("dialog", (dialog) => {
@@ -308,8 +313,8 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     });
     await tools.getByText("删除", { exact: true }).click();
     await library.getByRole("checkbox").first().waitFor({ state: "detached" });
-    assert.match(message, /永久删除以下 5 个文件/);
-    assert.ok(!fs.existsSync(second.input));
+    assert.match(message, /永久删除以下 4 个文件/);
+    assert.ok(!fs.existsSync(second.output));
     console.log("修复进程、网页重连及直链跨 Hub 重启续传验证通过");
   } finally {
     fs.writeFileSync(path.join(work, "finish"), "");
