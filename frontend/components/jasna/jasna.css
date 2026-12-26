@@ -704,25 +704,9 @@
   padding: 6px;
   font-size: 13px;
 }
-.js-downloads .js-download:not(.js-result-download) {
-  background: var(--fill);
-  color: inherit;
-}
 .js-client select.js-result-select {
   width: 100%;
   margin-top: 10px;
-}
-.js-direct > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.js-client .js-direct button {
-  flex: 1 1 124px;
-  padding: 4px 6px;
-  color: var(--accent);
-  background: transparent;
-  font-size: 13px;
 }
 .js-direct small {
   display: block;
