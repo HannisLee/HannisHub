@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-HannisHub 是一个本地综合管理站。根应用负责统一登录、会话管理、子服务挂载和统一前端静态托管；当前包含模型管理、Server、提示词与文件管理模块。模型管理子服务管理任意本机启动命令、Hugging Face 模型下载、多 GPU 监控、ASR 转写和进程日志；Server 子服务管理 SSH 服务器连接、远端时间与定时任务；文件管理可在受限的本机目录范围内浏览、下载并交互预览点云。日常界面由统一的 Next.js Dashboard 提供。
+HannisHub 是一个本地综合管理站。根应用负责统一登录、会话管理、子服务挂载和统一前端静态托管；当前包含模型管理、Server、提示词与文件管理模块。模型管理子服务管理任意本机启动命令、多 GPU 监控、ASR 转写和进程日志；Server 子服务管理 SSH 服务器连接、远端时间与定时任务；文件管理可在受限的本机目录范围内浏览、下载并交互预览点云。日常界面由统一的 Next.js Dashboard 提供。
 
 ## 技术栈
 
@@ -15,7 +15,6 @@ HannisHub 是一个本地综合管理站。根应用负责统一登录、会话�
 | 网页终端 | xterm.js（`@xterm/xterm` + `@xterm/addon-fit`）+ FastAPI WebSocket + 标准库 pty |
 | 进程管理 | subprocess + psutil |
 | GPU 监控 | nvidia-smi + psutil |
-| 模型下载 | huggingface_hub Python API（`hf_hub_download` 单文件 / `snapshot_download` 全量） |
 | 配置存储 | 根目录与各子服务分别使用 settings.json |
 | 业务数据 | SQLite（Python 标准库 `sqlite3`，`data/hannishub.db`）：按账号隔离的 ASR 转写、OCR 识别记录与个人偏好；上传文件按记录 ID 平铺在 `data/` 下 |
 | 运行环境 | conda 环境 `llama-manager` |
@@ -145,7 +144,7 @@ HannisHub/
 - `/terminal`：网页终端（管理员与终端账号；终端账号见上文，会话按账号隔离）。终端页不设宽度上限，外壳固定为一屏高度，顶栏压缩为 32px 细条（面包屑、私聊、提醒、用户名、退出均缩小），终端卡四周仅留 4px，4K 全屏同样铺满，主体全部留给终端。终端卡最上方是 34px 小高度命令条：左侧以红色胶囊完整显示已保存命令组名称，不显示命令数量或行内管理按钮；右侧显示 SQLite 存储状态、白色「新建」按钮与「管理」按钮。点击命令组立即新建终端并按顺序提交命令；新建与管理都是不遮罩、可拖动的浮动框，可在终端实际执行后直接把命令复制进配置框核对保存，管理框集中提供修改与删除。命令条右侧另有布局选择器与「提示词」停靠开关。命令条下方是分组网格：最多横向 3 组 × 竖向 2 组（类似插入表格的 3 × 2 悬停选择），每组有独立标签栏，`+` 在该组新建、双击标签重命名、× 关闭（确认后结束其中的程序）、右侧按钮临时最大化 / 还原该组；标签可在组内拖动排序，也可拖到其他组的标签栏或内容区（Alt + 左右方向键组内排序，Alt + Shift + 方向键移到相邻分组）；组间分隔条可拖动调整宽高，双击均分；缩减网格时被裁掉分组的标签并入同行 / 同列最近的分组。每个终端一个 xterm.js 实例，始终作为网格直接子元素按会话 id 挂载，切换标签或跨组移动只改变网格位置，不重建终端、不断开 WebSocket，尺寸随所在格子自适应。布局（行列数、各列宽行高占比、各组标签与活动标签、聚焦分组、最大化分组）保存在 `localStorage` 键 `hannishub_terminal_layout`，首次载入时从旧键 `hannishub_terminal_order` / `hannishub_terminal_active` 迁移；其他页面或设备新建的终端追加到当前聚焦分组。关闭网页不结束 shell，再次打开自动接回并回放最近输出；多个标签页/设备可同时连接同一终端，输出同步、都能输入；断线指数退避自动重连（最长 10 秒）。标签圆点表示连接状态，底部状态栏显示当前聚焦（或最近使用且可见）终端的标题、PID 与预计释放时间。详见下文「网页终端」。提示词可停靠为分组面板（「提示词」开关或空分组内的「放入提示词」）：停靠时优先放入空分组，无空分组且不足 3 列时向右新增半宽一列，标签同样可拖动，× 收回为浮动按钮（若最右列因此整列为空则顺带收起）；停靠面板额外提供「粘贴到终端」（Ctrl + Enter），按与复制相同的规则合并为单行后经 xterm `paste` 写入聚焦或最近使用的可见终端，不自动回车。未停靠时页面右下角显示可拖动的浮动提示词按钮（位置记忆在 `hannishub_prompt_float_position`），点击展开仅含输入框、复制、归档的面板，不提供润色；草稿暂存在 `hannishub_prompt_float_draft`（与提示词页草稿互不覆盖），点击「复制」会先将换行及紧邻空白合并为单个空格（单行输出）再写入剪贴板，避免粘贴到终端 CLI 时因换行提前提交，归档调用提示词模块既有的 `POST /prompt/api/prompts`，写入 `prompt_service/settings.json`，与提示词页归档列表共用同一份数据
 - `/llama/ocr`：OCR 识别页面，自研工作台（文档解析 / 字段提取 / 图像问答），调用受管小米 OCR 服务，识别记录按账号独立保存。原始文档区支持拖入、点击选择，以及在页面任意位置 Ctrl+V 粘贴剪贴板中的图片（截图、复制的图片）或文件；截图类无名图片自动命名为「粘贴图片-YYYYMMDD-HHMMSS.扩展名」，纯文字粘贴不拦截，字段 / 问题输入框照常可用。
 - `/llama/models`：推理服务页面，合并 GPU 状态、服务注册、启动与受管进程日志；`/llama/processes` 作为旧链接兼容入口
-- `/llama/gpu`、`/llama/downloads`、`/llama/asr`、`/llama/settings`：GPU 监控、模型下载、ASR 转写与模型设置页面
+- `/llama/gpu`、`/llama/asr`、`/llama/settings`：GPU 监控、ASR 转写与模型设置页面
 - `/server/connections`、`/server/tasks`：远程服务器模块页面。该分组当前从侧栏隐藏，页面、组件与接口全部保留，直接访问 URL 仍可使用；“服务器文件”页仍依赖已保存的 SSH 连接
 - `/prompts`：提示词
 - `/prompts/lobby`：提示词大厅（位于侧栏「提示词」分组下），深色画廊与大阅读分栏双视图，用于管理个人收集的提示词。顶部为紧凑型 Label 筛选栏、搜索框、画廊/阅读视图切换与小巧的「+ 新增」按钮，下方主体绝大部分视口用于大面积展示与阅读提示词（支持多选自定义彩色 Label、置顶、备注、一键复制全文与单行复制）。数据按账号隔离持久化在 SQLite `prompt_lobby_labels` 与 `prompt_lobby_items` 表（`prompt_service/lobby.py`），接口为 `GET /api/prompt-lobby`、`POST /api/prompt-lobby/labels`、`PUT /api/prompt-lobby/labels/{label_id}`、`DELETE /api/prompt-lobby/labels/{label_id}`、`POST /api/prompt-lobby/items`、`PUT /api/prompt-lobby/items/{item_id}`、`DELETE /api/prompt-lobby/items/{item_id}`。
@@ -188,7 +187,7 @@ HannisHub/
 | `frontend/app/` | App Router 页面、全局样式、登录与 404 页面 |
 | `frontend/components/layout/` | 会话检查、桌面/移动侧栏、Topbar、浏览器标签标题与统一 App Shell |
 | `frontend/components/ui/` | 按钮、卡片、表单、状态、进度条与细线 SVG 图标 |
-| `frontend/components/llama/` | 推理服务、GPU、下载、ASR、设置页面业务组件 |
+| `frontend/components/llama/` | 推理服务、GPU、OCR、ASR、设置页面业务组件 |
 | `frontend/components/server/` | SSH 连接与远程任务页面业务组件 |
 | `frontend/components/prompts/` | 提示词编辑、三档 AI 润色、归档和润色指令设置组件；`prompt-lobby.tsx` 为提示词大厅（收集的提示词与自定义 Label 管理）；`prompt-float.tsx` 为终端页使用的可拖动浮动提示词（输入、删除、转英文、语音、复制、归档） |
 | `frontend/components/chatworld/todo/` | 工位待办 `TodoPanel`（视图、快速添加、排序、三行任务卡片、进度折叠、条目展开编辑与子任务）与分区切换条 `TodoSpaceBar`（`todo-space-bar.tsx`：切换、新建、重命名、拖动排序与删除），独立页面 `/todo` 与大厅工位对话框共用；接口客户端在 `frontend/lib/todos.ts` |
@@ -208,11 +207,11 @@ API 客户端统一使用同源相对路径并携带 Cookie：Hub 为 `/api`，�
 
 浏览器标签标题跟随当前模块变化，格式为「模块名 · HannisHub」，模块名取自 `frontend/lib/navigation.ts` 导航项的 `title`（未设置时回退到 `label`，首页为「总览」、提示词页为「提示词」、点云页为「点云预览」）。这些页面都不显示页面内标题，识别入口统一由侧栏、Topbar 面包屑和浏览器标签提供。
 
-页面复现原有的实时行为：GPU 与进程状态每 5 秒刷新，下载状态每 3 秒刷新且日志每 5 秒刷新，ASR 历史每 3 秒刷新，Server 任务每 15 秒刷新。所有页面均对加载、错误和空数据提供明确状态。
+页面复现原有的实时行为：GPU 与进程状态每 5 秒刷新，日志每 5 秒刷新，ASR 历史每 3 秒刷新，Server 任务每 15 秒刷新。所有页面均对加载、错误和空数据提供明确状态。
 
-推理服务页面顶部展示与 GPU 监控一致的 GPU 状态卡片（当前利用率与显存占用），下方依次为服务注册、已注册服务和当前进程与日志；GGUF 模型与全量仓库浏览迁移到模型下载页。当前进程表仅展示前 3 条并在卡片内滚动，避免页面被进程列表拉长。受管 LLM 的“聊天”入口继续指向兼容保留的 `/llama-manager/chat/{pid}`，ASR 的入口回到新的 `/llama/asr` 页面。
+推理服务页面顶部展示与 GPU 监控一致的 GPU 状态卡片（当前利用率与显存占用），下方依次为服务注册、已注册服务和当前进程与日志。当前进程表仅展示前 3 条并在卡片内滚动，避免页面被进程列表拉长。受管 LLM 的“聊天”入口继续指向兼容保留的 `/llama-manager/chat/{pid}`，ASR 的入口回到新的 `/llama/asr` 页面。
 
-GPU 页面提供全宽显存历史趋势图，右上角支持过去 24 / 12 / 6 / 1 小时切换；当前利用率以数字显示在 GPU 设备卡片中。模型下载页按“新建下载、任务状态、GGUF 模型、全量仓库、下载历史”全宽排列，下载历史始终位于最底部。ASR 页面中 ASR 服务为全宽卡片，顺序为 ASR 服务、转写历史、提炼提示词；每条转写历史提供展开/折叠按钮，展开后加载并显示全宽且更高的只读文本框，可显示转写全文或提炼结果。
+GPU 页面提供全宽显存历史趋势图，右上角支持过去 24 / 12 / 6 / 1 小时切换；当前利用率以数字显示在 GPU 设备卡片中。ASR 页面中 ASR 服务为全宽卡片，顺序为 ASR 服务、转写历史、提炼提示词；每条转写历史提供展开/折叠按钮，展开后加载并显示全宽且更高的只读文本框，可显示转写全文或提炼结果。
 
 ASR 页面在服务未运行时显示“默认启动”按钮，会从注册服务中优先选择名称匹配 `Qwen3 ASR` 的 ASR 服务，调用 `/api/start` 启动并最多轮询 30 秒等待 `/api/asr` 的 `ready` 状态；之后继续每 3 秒刷新服务状态。
 
@@ -508,13 +507,6 @@ _last_gpu_sample_ts          # 上次写入采样时间
 GPU_SAMPLE_INTERVAL_SECONDS  # 采样最小间隔，当前为 5 秒
 ```
 
-**下载任务状态：**
-
-```python
-_download_tasks  # {task_id: {repo, filename, target_dir, running, done, progress_n, progress_total, log_file}}
-_download_lock   # 下载任务状态读写锁
-```
-
 ### 工具函数
 
 | 函数 | 功能 |
@@ -540,8 +532,6 @@ _download_lock   # 下载任务状态读写锁
 | `_managed_process_pid_map(managed)` | 将受管父进程及其子进程 PID 映射到受管根 PID |
 | `get_running_asr_service()` | 返回唯一运行中的受管 ASR 实例信息，供 Hub 内的提示词语音模块探测优先转写引擎 |
 | `transcribe_with_managed_asr(item, input_path, work_dir, on_progress)` | 复用 ASR 页面的 FFmpeg 静音检测、切片、FLAC 转码和逐段请求流程，并进入同一个单任务 ASR 队列，供同进程模块调用 |
-| `_make_download_tqdm(task_id)` | 创建绑定指定下载任务的 tqdm 类，按任务写入字节进度 |
-| `_download_task_snapshot(task)` | 生成下载任务 API 快照 |
 | `_stop_process_internal(pid, clear_log)` | 停止指定或全部受管命令服务进程 |
 
 ### API 端点
@@ -582,10 +572,6 @@ _download_lock   # 下载任务状态读写锁
 | POST | `/api/restart` | 重启指定 PID 或最新受管实例 |
 | GET | `/api/model-params` | （已废弃）旧版按模型记忆参数，现统一由注册服务管理，返回空 |
 | GET | `/api/logs?pid=<pid>` | 读取指定受管进程日志；不传 pid 时读取最新受管进程或默认日志 |
-| POST | `/api/download` | 新增一个 Hugging Face 下载任务（指定文件名下单个文件，留空全量下载整个仓库；支持 `force_download`） |
-| GET | `/api/download/status` | 查询下载任务列表（含每个任务的进度信息和 `target_dir`） |
-| GET | `/api/download/logs?task_id=<id>` | 读取指定下载任务日志尾部 100 行；不传时读取最新任务 |
-| POST | `/api/download/cancel` | 标记取消指定下载任务（`task_id`） |
 | GET/POST/... | `/llama-process/{pid}/{path}` | 反向代理到指定受管 llama-server |
 | GET/POST/... | `/llama/{path}` | 反向代理到 llama-server |
 
@@ -710,16 +696,6 @@ _download_lock   # 下载任务状态读写锁
 9. 专用页以最新上传在前的时间倒序展示可展开 item，列表保存自定义名称、原始文件名、上传时间、时长、片段数、状态、阶段进度和是否已提取；已完成条目可在原文与信息提取结果间切换，并可修改记录名称或删除已结束的记录。展开文本使用全宽、更高的只读文本框，聚焦后 Ctrl/Cmd+A 只选中当前框内文本；“复制”按钮只复制当前展开框内容
 10. 统一前端把可保存的信息提取提示词放在转写历史之后，位于 ASR 页面最底部。默认提示词用于去除抖音音频转写的口头禅和冗余内容，保留关键事实、观点、步骤、数字和结论，且禁止编造原文未提供的信息
 
-**下载模型：**
-1. 校验仓库名（`owner/repo`）；指定文件名时校验 `.gguf` 结尾，留空则全量下载
-2. 每次提交创建独立 `task_id`，允许多个仓库或文件同时下载
-3. 计算目标目录：单文件 → `model_dir`；全量 → `model_dir/owner--repo`（`/` 替换为 `--`）
-4. 预获取远程文件总大小：单文件用 `model_info()` 取该文件 size，全量用 `repo_info(files_metadata=True)` 求 siblings size 之和
-5. 后台线程按分支下载：单文件用 `hf_hub_download()`，全量用 `snapshot_download()`，均传按 `task_id` 绑定的 tqdm 类追踪进度
-6. `force_download=False`（默认）时，HF 通过 ETag 校验已有文件，命中缓存则跳过
-7. 每个任务日志写入 `logs/downloads/<task_id>.log`
-8. 前端轮询 `/api/download/status` 获取任务列表、进度、百分比和 `target_dir`；统一前端同时展示本地 GGUF 模型和全量仓库，并把下载历史放在页面最底部
-
 **停止服务：**
 1. 表格行 Stop 传入 PID，只停止对应受管实例，不清空日志
 2. 不传 PID 时停止全部受管实例，并清空服务日志文件
@@ -751,7 +727,7 @@ _download_lock   # 下载任务状态读写锁
 - terminate → 等待 3 秒 → kill
 
 ## 模型管理子服务旧版前端架构（model_manager/index.html）
-
+旧版下载控件对应的后端接口已下线。
 以下内容记录迁移前页面的行为。旧文件仍被保留用于兼容与功能对照，不再作为日常入口或新增功能承载位置。
 
 ### 页面布局

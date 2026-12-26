@@ -5,7 +5,7 @@ HannisHub 是本机模型、远程服务器和提示词资产的统一管理工�
 ## 功能
 
 - 单管理员登录、首次初始化、会话和退出管理
-- 模型管理：GGUF 与仓库浏览、受管进程、GPU 监控、下载、ASR 转写和设置
+- 模型管理：受管进程、GPU 监控、OCR 识别、ASR 转写和设置
 - Server：SSH 服务器连接、远端时间、Codex CLI 或终端任务调度
 - 提示词：本地暂存、原文/润色编辑、分组归档、复制、恢复和删除
 - AI 设置：集中管理 OpenAI 兼容接口、模型与密钥，支持探查模型列表、测试链接和测试模型；敏感配置保存在不入 Git 的本地 JSON
@@ -77,7 +77,6 @@ bash run.sh
 | 模型与仓库 | `/llama/models` | `/llama-manager/api` |
 | 受管进程 | `/llama/processes` | `/llama-manager/api` |
 | GPU 监控 | `/llama/gpu` | `/llama-manager/api` |
-| 下载 | `/llama/downloads` | `/llama-manager/api` |
 | ASR | `/llama/asr` | `/llama-manager/api`、`/api/ai-settings` |
 | 模型设置 | `/llama/settings` | `/llama-manager/api` |
 | 服务器连接 | `/server/connections` | `/server/api` |

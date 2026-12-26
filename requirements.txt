@@ -1,11 +1,9 @@
 fastapi
 uvicorn[standard]
 psutil
-huggingface_hub
 httpx
 pwdlib[argon2]
 itsdangerous
-tqdm
 paramiko>=3.4
 websockets>=15
 pillow

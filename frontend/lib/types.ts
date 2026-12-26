@@ -217,22 +217,6 @@ export interface RemoteFileDownloadJob {
   download_url?: string;
 }
 
-export interface ModelFile {
-  name: string;
-  path: string;
-  size: number;
-  modified: number;
-}
-
-export interface ModelRepository {
-  name: string;
-  display_name: string;
-  path: string;
-  modified: number;
-  has_config: boolean;
-  has_model_files: boolean;
-}
-
 export interface CustomService {
   id: string;
   name: string;
@@ -309,33 +293,6 @@ export interface GpuResponse {
   gpus?: GpuStatus[];
   managed_processes?: ManagedProcess[];
   gpu_processes?: GpuProcess[];
-}
-
-export interface DownloadTask {
-  id: string;
-  repo: string;
-  filename?: string | null;
-  target_dir?: string | null;
-  running: boolean;
-  done: boolean;
-  error?: string | null;
-  progress?: number;
-  progress_n?: number;
-  progress_total?: number;
-  created_at?: number;
-  updated_at?: number;
-  cancel_requested?: boolean;
-}
-
-export interface DownloadStatus {
-  running: boolean;
-  done: boolean;
-  repo?: string | null;
-  filename?: string | null;
-  target_dir?: string | null;
-  error?: string | null;
-  progress?: number;
-  downloads?: DownloadTask[];
 }
 
 export interface LlamaSettings {

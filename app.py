@@ -246,12 +246,6 @@ async def llama_gpu_page():
     return await _new_frontend_route("llama/gpu")
 
 
-@app.get("/llama/downloads", include_in_schema=False)
-@app.get("/llama/downloads/", include_in_schema=False)
-async def llama_downloads_page():
-    return await _new_frontend_route("llama/downloads")
-
-
 @app.get("/llama/asr", include_in_schema=False)
 @app.get("/llama/asr/", include_in_schema=False)
 async def llama_asr_page():
