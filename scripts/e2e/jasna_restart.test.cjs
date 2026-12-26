@@ -189,7 +189,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     async function copy(label) {
       const [issued] = await Promise.all([
         page.waitForResponse((response) => response.url() === api + "/download-links"),
-        card.getByRole("button", { name: label }).click(),
+        card.getByRole("button", { name: label === "复制修复直链" ? "下载" : label, exact: true }).click(),
       ]);
       assert.equal(issued.status(), 200);
       const data = await issued.json();
@@ -202,6 +202,17 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       return link;
     }
     assert.equal(await library.getByText(/下载原始视频|复制原片直链/).count(), 0);
+    const tools = queue.locator(".js-library-tools");
+    const batch = tools.getByText("下载", { exact: true });
+    assert.ok(await batch.isDisabled());
+    await tools.getByText("全选", { exact: true }).click();
+    await batch.click();
+    await queue.getByText(/已复制 2 条修复直链，跳过 3 项/).waitFor();
+    const links = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
+    assert.equal(links.length, 2);
+    assert.equal(new Set(links).size, 2);
+    for (const link of links) assert.equal(await (await fetch(link)).text(), "RESTORED");
+    await tools.getByText("取消全选").click();
     const lan = await copy("复制内网直链");
     assert.ok(new URL(lan).pathname.includes("/direct/lan."));
     const lanButton = card.getByRole("button", { name: "内网下载", exact: true });
@@ -288,6 +299,15 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.ok(!fs.existsSync(folder));
     assert.ok(fs.existsSync(second.input));
     await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
+    await tools.getByText("全选", { exact: true }).click();
+    page.once("dialog", (dialog) => {
+      message = dialog.message();
+      void dialog.accept();
+    });
+    await tools.getByText("删除", { exact: true }).click();
+    await library.getByRole("checkbox").first().waitFor({ state: "detached" });
+    assert.match(message, /永久删除以下 5 个文件/);
+    assert.ok(!fs.existsSync(second.input));
     console.log("修复进程、网页重连及直链跨 Hub 重启续传验证通过");
   } finally {
     fs.writeFileSync(path.join(work, "finish"), "");

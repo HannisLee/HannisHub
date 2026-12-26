@@ -42,7 +42,8 @@ export function useJasnaUploads(report: (message: string) => void) {
     [setEntries],
   );
   const active =
-    entries.find((entry) => entry.status === "uploading")?.file ?? entries.find((entry) => !entry.status)?.file;
+    entries.find((entry) => entry.status === "uploading")?.file ??
+    entries.find((entry) => !entry.status)?.file;
 
   useEffect(() => {
     if (!active) return;
@@ -167,7 +168,6 @@ export function JasnaQueue({
 }) {
   const running = tasks.find((t) => t.status === "running");
   const count = queue.filter((q) => !q.error).length + (running ? 1 : 0);
-  const allSelected = library.saved.length > 0 && selected.length === library.saved.length;
   const basename = (path: string) => path.split("/").pop() || path;
   const picker = useRef<HTMLInputElement>(null);
   const [server, setServer] = useState(false);
@@ -185,7 +185,8 @@ export function JasnaQueue({
       )
         continue;
       if (file.size > 20 * 1024 ** 3) oversized++;
-      else if (picked.some((f) => sameFile(f, file)) || entries.some((e) => sameFile(e.file, file))) repeated++;
+      else if (picked.some((f) => sameFile(f, file)) || entries.some((e) => sameFile(e.file, file)))
+        repeated++;
       else picked.push(file);
     }
     let fresh = picked;
@@ -281,77 +282,6 @@ export function JasnaQueue({
             </div>
           ))}
         </section>
-        <div className="js-line js-section-title">
-          <strong title="~/jasna/file/">
-            普通文件 <b>{library.saved.length + entries.length}</b>
-          </strong>
-          <button
-            disabled={!library.saved.length}
-            onClick={() => setSelection(allSelected ? [] : library.saved.map(([path]) => path))}
-          >
-            {allSelected ? "取消全选" : "全选"}
-          </button>
-          <button onClick={() => library.refresh((n) => n + 1)}>刷新</button>
-        </div>
-        <button className="js-drop" onClick={() => picker.current?.click()}>
-          点击选择或拖放文件上传 · 单文件最大 20 GB
-          <br />
-          自动跳过已上传的文件，不自动入队
-        </button>
-        {entries.map((entry, i) => {
-          const loaded = entry.loaded ?? 0;
-          const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
-          const retry = entry.status === "stopped" || entry.status === "failed";
-          const stage =
-            entry.status === "uploading"
-              ? loaded >= entry.file.size
-                ? "确认完整性"
-                : "上传中"
-              : retry
-                ? entry.status === "failed"
-                  ? "上传失败"
-                  : "已暂停"
-                : "等待上传";
-          return (
-            <div className="js-item" key={i} data-stage={entry.status}>
-              <div className="js-line js-file-head">
-                <Icon name={entry.file.type.startsWith("image/") ? "file" : "video"} />
-                <strong className="js-upload-name">{entry.file.name}</strong>
-                <button
-                  className="js-transfer"
-                  onClick={() =>
-                    setEntries((list) =>
-                      list.map((e) =>
-                        e.file === entry.file ? { ...e, status: retry ? undefined : "stopped" } : e,
-                      ),
-                    )
-                  }
-                >
-                  {retry ? (entry.status === "failed" ? "重试" : "继续") : "暂停"}
-                </button>
-                <button
-                  title="移除"
-                  onClick={() => setEntries((list) => list.filter((e) => e.file !== entry.file))}
-                >
-                  ×
-                </button>
-              </div>
-              <div className="js-line js-file-meta">
-                <span className="js-stage">{stage}</span>
-                <small>
-                  {(loaded ? formatBytes(loaded) : "0 B") + " / "}
-                  {formatBytes(entry.file.size)}
-                </small>
-              </div>
-              <div className="js-line js-meter">
-                <span>上传</span>
-                <progress aria-label={entry.file.name + " 上传进度"} max={entry.file.size || 1} value={loaded} />
-                <output>{percent}%</output>
-              </div>
-              <UploadStats entry={entry} />
-            </div>
-          );
-        })}
         <JasnaLibrary
           library={library}
           tasks={tasks}
@@ -359,7 +289,72 @@ export function JasnaQueue({
           setSelection={setSelection}
           history={history}
           report={report}
-        />
+          uploadCount={entries.length}
+        >
+          <button className="js-drop" onClick={() => picker.current?.click()}>
+            点击选择或拖放文件上传 · 单文件最大 20 GB
+            <br />
+            自动跳过已上传的文件，不自动入队
+          </button>
+          {entries.map((entry, i) => {
+            const loaded = entry.loaded ?? 0;
+            const percent = Math.min(99, Math.floor((100 * loaded) / Math.max(1, entry.file.size)));
+            const retry = entry.status === "stopped" || entry.status === "failed";
+            const stage =
+              entry.status === "uploading"
+                ? loaded >= entry.file.size
+                  ? "确认完整性"
+                  : "上传中"
+                : retry
+                  ? entry.status === "failed"
+                    ? "上传失败"
+                    : "已暂停"
+                  : "等待上传";
+            return (
+              <div className="js-item" key={i} data-stage={entry.status}>
+                <div className="js-line js-file-head">
+                  <Icon name={entry.file.type.startsWith("image/") ? "file" : "video"} />
+                  <strong className="js-upload-name">{entry.file.name}</strong>
+                  <button
+                    className="js-transfer"
+                    onClick={() =>
+                      setEntries((list) =>
+                        list.map((e) =>
+                          e.file === entry.file ? { ...e, status: retry ? undefined : "stopped" } : e,
+                        ),
+                      )
+                    }
+                  >
+                    {retry ? (entry.status === "failed" ? "重试" : "继续") : "暂停"}
+                  </button>
+                  <button
+                    title="移除"
+                    onClick={() => setEntries((list) => list.filter((e) => e.file !== entry.file))}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="js-line js-file-meta">
+                  <span className="js-stage">{stage}</span>
+                  <small>
+                    {(loaded ? formatBytes(loaded) : "0 B") + " / "}
+                    {formatBytes(entry.file.size)}
+                  </small>
+                </div>
+                <div className="js-line js-meter">
+                  <span>上传</span>
+                  <progress
+                    aria-label={entry.file.name + " 上传进度"}
+                    max={entry.file.size || 1}
+                    value={loaded}
+                  />
+                  <output>{percent}%</output>
+                </div>
+                <UploadStats entry={entry} />
+              </div>
+            );
+          })}
+        </JasnaLibrary>
       </div>
       <div className="js-line">
         <button className="js-link" onClick={() => setServer(!server)}>

@@ -4,8 +4,24 @@ import { errorMessage } from "../../lib/format";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { Icon } from "../ui/icon";
 
-export function JasnaDownload({ id, filename, url }: { id?: string; filename: string; url?: string }) {
-  const image = /\.(jpg|jpeg|png|webp|bmp|gif|avif|tiff?)$/i.test(filename);
+export type ResultFile = { path: string; id?: string };
+
+export function issueLink({ id, path }: ResultFile, lan = false) {
+  return apiFetch<{ path: string; lan_origin?: string }>(API_PATHS.jasna + "/download-links", {
+    method: "POST",
+    body: jsonBody({ ...(id ? { task_id: id } : { path }), lan }),
+  });
+}
+
+export function JasnaDownload({
+  id,
+  filename,
+  onCopied,
+}: {
+  id?: string;
+  filename: string;
+  onCopied?: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [manual, setManual] = useState("");
@@ -25,11 +41,8 @@ export function JasnaDownload({ id, filename, url }: { id?: string; filename: st
         tab.document.body.textContent = "正在获取内网下载链接…";
       }
       const lan = action !== "copy";
-      const link = await apiFetch<{ path: string; lan_origin?: string }>(API_PATHS.jasna + "/download-links", {
-        method: "POST",
-        body: jsonBody({ ...(id ? { task_id: id } : { path: filename }), lan }),
-      });
-      if (lan && !link.lan_origin) throw new Error("未取得内网地址，请使用普通下载");
+      const link = await issueLink({ id, path: filename }, lan);
+      if (lan && !link.lan_origin) throw new Error("未取得内网地址，请复制修复直链");
       const href = new URL(link.path, lan ? link.lan_origin : window.location.origin).href;
       if (action === "lan") {
         // 先导航到内网静态页，再在同源页面下载，避免从 HTTPS 直接下载 HTTP 文件。
@@ -42,7 +55,8 @@ export function JasnaDownload({ id, filename, url }: { id?: string; filename: st
       } else {
         const label = lan ? "内网" : "修复";
         const copied = await copyToClipboard(href);
-        if (!copied) setManual(href);
+        if (copied) onCopied?.();
+        else setManual(href);
         setMessage(copied ? label + "直链已复制" : "请手动复制" + label + "直链");
       }
     } catch (err) {
@@ -56,15 +70,14 @@ export function JasnaDownload({ id, filename, url }: { id?: string; filename: st
   return (
     <div className="js-result-actions">
       <div className="js-downloads">
-        <a
+        <button
           className="js-download js-result-download"
-          href={id ? API_PATHS.jasna + "/tasks/" + encodeURIComponent(id) + "/download" : url}
-          download
-          title={filename.split("/").pop()}
+          disabled={busy}
+          title="复制修复直链"
+          onClick={() => void issue("copy")}
         >
-          <Icon name="download" />
-          {image ? "下载修复图片" : "下载修复视频"}
-        </a>
+          <Icon name="download" /> 下载
+        </button>
         <button
           className="js-download"
           disabled={busy}
@@ -77,9 +90,6 @@ export function JasnaDownload({ id, filename, url }: { id?: string; filename: st
       </div>
       <div className="js-direct">
         <div>
-          <button disabled={busy} onClick={() => void issue("copy")}>
-            复制修复直链
-          </button>
           <button disabled={busy} onClick={() => void issue("copy-lan")}>
             复制内网直链
           </button>

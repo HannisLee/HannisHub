@@ -854,3 +854,12 @@
 .js-library .js-file-head button {
   flex: none;
 }
+.js-library-tools {
+  flex-wrap: wrap;
+}
+.js-library-tools strong {
+  min-width: max-content;
+}
+.js-client .js-library-tools button {
+  padding-inline: 7px;
+}
