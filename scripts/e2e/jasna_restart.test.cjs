@@ -192,48 +192,49 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     const card = page.locator(".js-library .js-item").filter({ hasText: "测试 #1" });
     await card.getByText("修复完成", { exact: true }).waitFor();
     assert.equal(await card.count(), 1);
-    async function copyLanLink() {
+    async function copyDirectLink() {
       const [issued] = await Promise.all([
         page.waitForResponse((response) => response.url() === api + "/download-links"),
-        card.getByRole("button", { name: "复制内网直链", exact: true }).click(),
+        card.getByRole("button", { name: "复制外网直链", exact: true }).click(),
       ]);
       assert.equal(issued.status(), 200);
       const data = await issued.json();
-      const link = data.lan_origin + data.path;
+      const link = origin + data.path;
       await card
         .getByRole("status")
-        .filter({ hasText: "内网直链已复制" })
+        .filter({ hasText: "外网直链已复制" })
         .waitFor();
       await page.waitForFunction(async (expected) => (await navigator.clipboard.readText()) === expected, link);
       return link;
     }
     assert.equal(await library.getByText(/下载原始视频|复制原片直链/).count(), 0);
     const tools = queue.locator(".js-library-tools");
-    const batch = tools.getByText("复制内网直链", { exact: true });
+    const batch = tools.getByText("复制外网直链", { exact: true });
     assert.ok(await batch.isDisabled());
     await tools.getByText("全选", { exact: true }).click();
     await batch.click();
-    await queue.getByText(/已复制 2 条内网直链，跳过 3 项/).waitFor();
+    await queue.getByText(/已复制 2 条外网直链，跳过 3 项/).waitFor();
     const links = (await page.evaluate(() => navigator.clipboard.readText())).split("\n");
     assert.equal(links.length, 2);
     assert.equal(new Set(links).size, 2);
     for (const link of links) assert.deepEqual(Buffer.from(await (await fetch(link)).arrayBuffer()), expected);
     await tools.getByText("取消全选").click();
-    const lan = await copyLanLink();
-    assert.ok(new URL(lan).pathname.includes("/direct/lan."));
+    const result = await copyDirectLink();
     assert.equal(await card.locator(".js-result-actions button").count(), 1);
     assert.equal(await queue.getByRole("button", { name: /^(下载|内网下载)$/ }).count(), 0);
-    for (const link of links) {
-      assert.equal(new URL(link).origin, new URL(lan).origin);
-      assert.ok(new URL(link).pathname.includes("/direct/lan."));
+    for (const link of [result, ...links]) {
+      assert.equal(new URL(link).origin, origin);
+      assert.ok(!new URL(link).pathname.includes("/direct/lan."));
     }
-    // 页面只保留内网复制，仍验证旧下载器使用的普通直链接口。
+    // 保留对旧内网直链接口的回归验证。
     const response = await page.request.post(api + "/download-links", {
       headers: { Origin: origin },
-      data: { task_id: initial.id },
+      data: { task_id: initial.id, lan: true },
     });
     assert.equal(response.status(), 200);
-    const result = origin + (await response.json()).path;
+    const data = await response.json();
+    const lan = data.lan_origin + data.path;
+    assert.ok(new URL(lan).pathname.includes("/direct/lan."));
     // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
     for (const [url, filename] of [
       [lan, "测试 #1 + 100%25_out.MP4"],

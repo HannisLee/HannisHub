@@ -5,13 +5,12 @@ import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 
 export type ResultFile = { path: string; id?: string };
 
-export async function issueLanLink({ id, path }: ResultFile) {
-  const link = await apiFetch<{ path: string; lan_origin?: string }>(API_PATHS.jasna + "/download-links", {
+export async function issueDirectLink({ id, path }: ResultFile) {
+  const link = await apiFetch<{ path: string }>(API_PATHS.jasna + "/download-links", {
     method: "POST",
-    body: jsonBody({ ...(id ? { task_id: id } : { path }), lan: true }),
+    body: jsonBody(id ? { task_id: id } : { path }),
   });
-  if (!link.lan_origin) throw new Error("未取得内网地址，请稍后重试");
-  return new URL(link.path, link.lan_origin).href;
+  return new URL(link.path, window.location.origin).href;
 }
 
 export function JasnaDownload({
@@ -32,13 +31,13 @@ export function JasnaDownload({
     setMessage("");
     setManual("");
     try {
-      const link = issueLanLink({ id, path: filename });
+      const link = issueDirectLink({ id, path: filename });
       if (await copyWhenReady(link)) {
         if (onCopied) onCopied();
-        else setMessage("内网直链已复制");
+        else setMessage("外网直链已复制");
       } else {
         setManual(await link);
-        setMessage("请手动复制内网直链");
+        setMessage("请手动复制外网直链");
       }
     } catch (err) {
       setMessage(errorMessage(err));
@@ -53,16 +52,16 @@ export function JasnaDownload({
         <button
           className="js-download js-result-download"
           disabled={busy}
-          title="直链仅限局域网使用，长期有效，请勿分享"
+          title="可粘贴到迅雷下载，链接长期有效，请勿分享"
           onClick={copyLink}
         >
-          {busy ? "复制中…" : "复制内网直链"}
+          {busy ? "复制中…" : "复制外网直链"}
         </button>
       </div>
       <div className="js-direct">
         {message && <small role="status">{message}</small>}
         {manual && (
-          <input readOnly aria-label="内网直链" value={manual} onFocus={(e) => e.currentTarget.select()} />
+          <input readOnly aria-label="外网直链" value={manual} onFocus={(e) => e.currentTarget.select()} />
         )}
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { copyWhenReady } from "../../lib/clipboard";
-import { JasnaDownload, issueLanLink, type ResultFile } from "./jasna-download";
+import { JasnaDownload, issueDirectLink, type ResultFile } from "./jasna-download";
 import { useEffect, useState } from "react";
 import { API_PATHS, ApiError, apiFetch, jsonBody } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
@@ -84,7 +84,7 @@ function groupFiles(files: SavedFile[], tasks: JasnaTaskSummary[], queued: strin
 async function collectLinks(results: ResultFile[]) {
   const links: string[] = [];
   for (let i = 0; i < results.length; i += 4) {
-    const batch = await Promise.all(results.slice(i, i + 4).map(issueLanLink));
+    const batch = await Promise.all(results.slice(i, i + 4).map(issueDirectLink));
     links.push(...batch);
   }
   return links.join("\n");
@@ -179,7 +179,7 @@ export function JasnaLibrary({
         (success ? "已复制" : "请手动复制") +
           " " +
           results.length +
-          " 条内网直链" +
+          " 条外网直链" +
           (skipped ? "，跳过 " + skipped + " 项未生成成片的文件" : ""),
       );
     } catch (err) {
@@ -235,10 +235,10 @@ export function JasnaLibrary({
         <button onClick={() => refresh((n) => n + 1)}>刷新</button>
         <button
           disabled={!results.length || !!busy}
-          title="复制所选文件的内网直链，每行一条"
+          title="复制所选文件的外网直链，每行一条"
           onClick={copySelected}
         >
-          {busy === "copy" ? "复制中…" : "复制内网直链"}
+          {busy === "copy" ? "复制中…" : "复制外网直链"}
         </button>
         <button disabled={!chosen.length || !!busy} onClick={() => void remove(chosen)}>
           {busy === "delete" ? "删除中…" : "删除"}
@@ -246,7 +246,7 @@ export function JasnaLibrary({
       </div>
       {message && <small role="status">{message}</small>}
       {manual && (
-        <textarea readOnly aria-label="内网直链" value={manual} onFocus={(e) => e.currentTarget.select()} />
+        <textarea readOnly aria-label="外网直链" value={manual} onFocus={(e) => e.currentTarget.select()} />
       )}
       {children}
       <section className="js-library">
@@ -329,7 +329,7 @@ export function JasnaLibrary({
                   onCopied={() => markCopied([result])}
                 />
               )}
-              {result && copied.has(result.id ?? result.path) && <small role="status">内网直链已复制</small>}
+              {result && copied.has(result.id ?? result.path) && <small role="status">外网直链已复制</small>}
             </div>
           );
         })}
