@@ -39,6 +39,13 @@ export const navigation: NavGroup[] = [
     ],
   },
   {
+    id: "agents",
+    label: "Agent",
+    items: [
+      { href: "/claude", label: "Claude 对话", icon: "code", adminOnly: true },
+    ],
+  },
+  {
     id: "prompts",
     label: "提示词",
     items: [

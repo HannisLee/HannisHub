@@ -313,6 +313,28 @@ _MIGRATIONS: list[str] = [
     """
     ALTER TABLE jasna_queue ADD COLUMN position INTEGER;
     """,
+    # v21：从 GPU 服务器采集的 Claude 对话索引，正文在 data/claude_sessions/。
+    """
+    CREATE TABLE claude_sessions (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        root TEXT NOT NULL,
+        parents TEXT NOT NULL,
+        custom_title TEXT NOT NULL,
+        ai_title TEXT NOT NULL,
+        first_prompt TEXT NOT NULL,
+        model TEXT NOT NULL,
+        created REAL,
+        updated REAL,
+        archived INTEGER NOT NULL DEFAULT 0,
+        offset INTEGER NOT NULL,
+        anchor TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(owner, id)
+    );
+    """,
 ]
 
 _init_lock = threading.Lock()

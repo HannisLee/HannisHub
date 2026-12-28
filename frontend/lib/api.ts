@@ -18,6 +18,7 @@ export const API_PATHS = {
   prompts: "/prompt/api",
   promptLobby: "/api/prompt-lobby",
   jasna: "/api/jasna",
+  claude: "/api/claude",
   douyin: "/api/douyin/downloads",
   htmlRelay: "/api/html-relay",
 } as const;

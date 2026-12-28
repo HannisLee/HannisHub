@@ -1250,3 +1250,19 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/douyin/downloads`：提交 `{"text":"链接或分享文案"}`（最多 4096 字），返回 `202` 和 `download`。
   - `GET /api/douyin/downloads`：返回当前账号的 `downloads`，含 `status`（queued、downloading、completed、error）、`size`、`title`、`filename` 与 `error`。
   - `GET/HEAD /api/douyin/downloads/{id}/file`：下载已完成的视频，支持断点续传。
+
+## Claude 对话（服务器会话查看与发送）
+
+- 侧栏「Agent」分组下的「Claude 对话」（`/claude`，仅管理员）。左侧按项目目录组织会话，分叉和由父对话启动的子任务缩进显示，每条都标明状态：执行中、等待确认、已完成、异常中断、已停止、出错。右侧阅读正文，连续的思考与工具调用合并折叠，长对话向前分页。
+- 采集对象为 `ISLAB-38` 与 `ISLAB-40` 的 `~/.claude/`，通过本机已配置公钥的 SSH 访问。两台的 `/home` 是同一个 NFS，会话文件只从一台读取（优先 38，失败换 40），进程状态分别核验。
+- `server/claude_remote.py` 经标准输入交给远端 `python3` 执行，服务器无需安装。它按字节位置增量读取会话 JSONL，单轮最多 32 MB，已读位置前 64 字节的指纹不符时重读整个文件。只保留展示所需内容，工具输入输出超过 8,000 字符、正文超过 40,000 字符会截断，图片显示为占位符。
+- 状态取自 `~/.claude/sessions/*.json`，以机器标识区分服务器，以进程号加启动时间核验进程存活。历史会话可能没有服务器信息。
+- 页面打开时约 4 秒同步一次，无人查看时 5 分钟一次。整理后的正文存于 `data/claude_sessions/<会话 ID>.jsonl`，索引与归档状态存于 SQLite 的 `claude_sessions` 表。服务器上的原文件被清理后仍可查看，但不能继续。归档只改 Hub 内的标记，连同全部子对话生效。
+- 发送消息时在所选服务器以 `claude -p` 后台运行，不依赖 Hub 进程，Hub 重启不影响执行。运行记录与输出在服务器的 `~/.cache/hannishub-claude/`。网页不能应答权限确认，需要确认的操作会被自动拒绝；权限模式默认跟随服务器自身设置。对话正在执行或仍被其他客户端打开时只能分叉后继续，避免两边同时写同一对话。只能停止由本页面启动的运行。
+- 接口仅对管理员开放：
+  - `GET /api/claude/sessions`：会话列表、父子关系、状态，以及各服务器的连接错误。
+  - `GET /api/claude/sessions/{id}/events`：默认返回最后 200 条事件；`before` / `after` 为字节位置，分别向前翻页和取新增。`revision` 变化表示文件被改写，需要重新读取。
+  - `PUT /api/claude/sessions/{id}/archive`：`{"archived":true|false}`，返回受影响的会话 `ids`。
+  - `POST /api/claude/messages`：`prompt`、`host`（38 / 40）、可选 `mode` 与 `model`；带 `session` 时继续该对话，`fork` 为真时分叉，不带 `session` 时在 `cwd` 新建。返回 `id`。
+  - `POST /api/claude/sessions/{id}/stop`：停止由本页面启动的运行。
+- 测试使用假的 ssh 与 claude，不连接服务器：`python -m unittest tests.test_claude_sessions`；构建前端后设置 `PW_CORE`（可选 `CHROMIUM_PATH`）运行 `node scripts/e2e/claude_sessions.test.cjs`。

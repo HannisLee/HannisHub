@@ -38,6 +38,14 @@ if os.environ.get("HANNISHUB_TEST_EXTERNAL_TERMINAL") != "1":
 import app as hub
 hub.model_manager_app.ASR_JOB_DIR = work / "asr_jobs"
 hub.network_recovery.state_path = lambda: work / "network-recovery.json"
+if os.environ.get("HANNISHUB_TEST_CLAUDE") == "1":
+    # lifespan 关闭时没有后台同步，测试用线程代替；ssh 由测试放在 PATH 中的假命令提供
+    import threading, time
+    def sync_claude():
+        while True:
+            hub.claude_sessions.store.sync()
+            time.sleep(1)
+    threading.Thread(target=sync_claude, daemon=True).start()
 import uvicorn
 try:
     uvicorn.run(hub.app, host="127.0.0.1", port=port, lifespan="off", log_level="warning")

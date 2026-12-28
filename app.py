@@ -48,7 +48,7 @@ from core import http_proxy, llm_relay, network_recovery, relay_remote
 from model_manager import ai_settings
 from chatworld import private_chat, chat_room, feature_requests, lobby_desks, lobby_linkup, lobby_notes, lobby_presence, lobby_profile, todos
 from model_manager import ocr_records
-from server import douyin_downloads, jasna_links, jasna_queue
+from server import claude_sessions, douyin_downloads, jasna_links, jasna_queue
 from server.jasna_client import task_request as jasna_task_request
 from server import desk_browser, grafana_proxy, jasna_manager, remote_browser, remote_desktop, t3code_proxy, terminal_commands, terminal_client, terminal_notify, user_files
 from server import gaussian_viewer, html_relay
@@ -157,6 +157,7 @@ async def lifespan(_: FastAPI):
     auto_start_task = asyncio.create_task(model_manager_app.auto_start_watchdog())
     browser_reaper = asyncio.create_task(desk_browser.browsers.reap())
     relay_idle_watchdog = asyncio.create_task(relay_remote.idle_stop_watchdog())
+    claude_sync = asyncio.create_task(claude_sessions.store.loop())
     await http_proxy.proxy_service.start_if_enabled()
     try:
         yield
@@ -167,6 +168,7 @@ async def lifespan(_: FastAPI):
         auto_start_task.cancel()
         browser_reaper.cancel()
         relay_idle_watchdog.cancel()
+        claude_sync.cancel()
         with suppress(asyncio.CancelledError):
             await browser_reaper
         with suppress(asyncio.CancelledError):
@@ -180,6 +182,7 @@ LOGGER = logging.getLogger("hannishub")
 app = FastAPI(title="HannisHub", lifespan=lifespan)
 app.include_router(jasna_links.router)
 app.include_router(douyin_downloads.router)
+app.include_router(claude_sessions.router)
 
 # 先添加 AuthMiddleware，再添加 SessionMiddleware，
 # Starlette 会把最后添加的中间件放在最外层，因此 AuthMiddleware 可以读取已解析的会话。
@@ -441,6 +444,12 @@ async def douyin_page():
 @app.get("/jasna/", include_in_schema=False)
 async def jasna_page():
     return await _new_frontend_route("jasna")
+
+
+@app.get("/claude", include_in_schema=False)
+@app.get("/claude/", include_in_schema=False)
+async def claude_page():
+    return await _new_frontend_route("claude")
 
 
 @app.get("/api/jasna/info")
