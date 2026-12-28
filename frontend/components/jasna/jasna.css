@@ -17,7 +17,7 @@
   --muted: var(--color-text-secondary);
   height: 100%;
   display: grid;
-  grid-template-columns: clamp(280px, var(--queue-width, 32%), max(280px, 100% - 340px)) 7px minmax(0, 1fr);
+  grid-template-columns: clamp(280px, var(--queue-width, 65%), max(280px, 100% - 220px)) 7px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   position: relative;
   font-size: 15px;
@@ -483,6 +483,55 @@
   border: 1px solid var(--accent);
   max-width: 94%;
   overflow-wrap: anywhere;
+}
+.js-options[data-narrow] {
+  padding: 12px 8px;
+}
+.js-options[data-narrow] .js-toolbar {
+  flex-wrap: wrap;
+}
+.js-options[data-narrow] .js-toolbar select {
+  flex: 1;
+  width: 0;
+  min-width: 120px;
+}
+.js-options[data-narrow] .js-toolbar label + select {
+  margin-right: 0;
+}
+.js-options[data-narrow] .js-toolbar button:not(.button) {
+  flex: 1;
+}
+.js-options[data-narrow] .js-segments {
+  gap: 2px;
+}
+.js-options[data-narrow] .js-segments button:not(.button) {
+  padding: 2px;
+  font-size: 13px;
+}
+.js-options[data-narrow] .js-level .js-segments {
+  flex: 1;
+}
+.js-options[data-narrow] :is(.js-models, .js-pair) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.js-options[data-narrow] .js-models label {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.js-options[data-narrow] .js-row {
+  font-size: 13px;
+}
+.js-options[data-narrow] .js-row small {
+  display: none;
+}
+.js-options[data-narrow] .js-row:has(.js-range) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding-block: 7px;
+}
+.js-options[data-narrow] .js-row .js-range {
+  width: 100%;
+  max-width: none;
 }
 @media (max-width: 940px) {
   .js-status .js-gpu {

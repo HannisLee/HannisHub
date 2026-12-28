@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-const KEY = "hannishub.jasna.queueWidth";
+const KEY = "hannishub.jasna.queueRatio";
 const MIN_LEFT = 280;
-const MIN_RIGHT = 340;
+const MIN_RIGHT = 220;
+const NARROW = 380;
 
-function savedWidth() {
+function savedRatio() {
   try {
     return Number(window.localStorage.getItem(KEY)) || null;
   } catch {
@@ -12,15 +13,15 @@ function savedWidth() {
   }
 }
 
-/** 左栏与预设区之间的分隔条，宽度保存在当前浏览器，双击恢复默认。 */
+/** 左栏与预设区之间的分隔条，左栏占比保存在当前浏览器，双击恢复默认。 */
 export function JasnaSplitter() {
   const bar = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(savedWidth);
+  const [width, setWidth] = useState(savedRatio);
 
   // 直接写入容器变量，拖动时不必重绘整个队列。
   useLayoutEffect(() => {
     const style = bar.current?.parentElement?.style;
-    if (width) style?.setProperty("--queue-width", width + "px");
+    if (width) style?.setProperty("--queue-width", width + "%");
     else style?.removeProperty("--queue-width");
     try {
       if (width) window.localStorage.setItem(KEY, String(width));
@@ -30,9 +31,22 @@ export function JasnaSplitter() {
     }
   }, [width]);
 
+  // 预设区变窄时切换紧凑排版。不用容器查询，以免把其中的目录选择弹层限制在预设区内。
+  useEffect(() => {
+    const options = bar.current?.nextElementSibling;
+    if (!(options instanceof HTMLElement)) return;
+    const observer = new ResizeObserver(() => {
+      options.toggleAttribute("data-narrow", options.offsetWidth <= NARROW);
+    });
+    observer.observe(options);
+    return () => observer.disconnect();
+  }, []);
+
   function resize(next: number) {
-    const total = bar.current?.parentElement?.clientWidth ?? 0;
-    setWidth(Math.round(Math.max(MIN_LEFT, Math.min(next, total - MIN_RIGHT))));
+    const total = bar.current?.parentElement?.clientWidth;
+    if (!total) return;
+    const left = Math.max(MIN_LEFT, Math.min(next, total - MIN_RIGHT));
+    setWidth(Math.round((10000 * left) / total) / 100);
   }
 
   return (

@@ -201,10 +201,10 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       await page.mouse.move(bar.x + 3 + x, bar.y + 300, { steps: 4 });
       await page.mouse.up();
     }
-    await dragSplitter(200);
-    assert.ok(Math.abs((await columns()) - standard - 200) < 6);
+    await dragSplitter(-200);
+    assert.ok(Math.abs((await columns()) - standard + 200) < 6);
     await dragSplitter(900);
-    assert.ok((await page.locator(".js-options").boundingBox()).width >= 330);
+    assert.ok((await page.locator(".js-options").boundingBox()).width >= 210);
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + ".wide.png" });
     const wide = await columns();
     await page.reload();
@@ -212,6 +212,19 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.equal(await columns(), wide);
     await splitter.dblclick();
     assert.equal(await columns(), standard);
+    // 半屏窗口默认左 65%，右侧各页改用紧凑排版且不横向溢出。
+    await page.setViewportSize({ width: 960, height: 1000 });
+    const area = (await page.locator(".js-client").boundingBox()).width;
+    assert.ok(Math.abs((await columns()) / area - 0.65) < 0.01);
+    const options = page.locator(".js-options");
+    await options.and(page.locator("[data-narrow]")).waitFor();
+    for (const tab of ["检测", "放大", "输出", "图片", "模型"]) {
+      await options.locator(".js-segments").getByText(tab, { exact: true }).click();
+      const extra = await options.evaluate((e) => e.scrollWidth - e.clientWidth);
+      assert.ok(extra <= 0, tab + " 页横向溢出 " + extra);
+      if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + ".half-" + tab + ".png" });
+    }
+    await page.setViewportSize({ width: 1400, height: 1100 });
     assert.equal(await queue.getByText(/服务器路径|输出设置/).count(), 0);
     // 文件拖到任意一区都会进入上传检查。
     for (const area of [row("第二个.mp4"), queue.locator(".js-files .js-pane-body")]) {
