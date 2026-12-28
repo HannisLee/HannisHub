@@ -1,7 +1,7 @@
 {
   "id": "/apps/terminal/",
-  "name": "Hannis 终端",
-  "short_name": "终端",
+  "name": "掌上终端",
+  "short_name": "掌上终端",
   "description": "手机专用的 HannisHub 终端",
   "lang": "zh-CN",
   "start_url": "/apps/terminal/",

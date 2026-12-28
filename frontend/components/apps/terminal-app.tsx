@@ -3,22 +3,25 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
-import { copyToClipboard } from "../../lib/clipboard";
+import { copyToClipboard, singleLinePromptText } from "../../lib/clipboard";
 import { useMobilePlatform, useStandalone } from "../../lib/pwa";
 import type { AuthStatus, TerminalCommandGroup, TerminalCommandGroupList, TerminalSession, TerminalSessionList } from "../../lib/types";
 import { Icon } from "../ui/icon";
+import { ShellContext, type ShellInfo } from "../layout/shell-context";
 import { InstallSteps } from "./install-steps";
+import { PromptBubble } from "./prompt-bubble";
 import type { TerminalScreenHandle } from "./terminal-screen";
 
 const TerminalScreen = dynamic(() => import("./terminal-screen"), { ssr: false });
 
 const FONT_KEY = "hannishub_terminal_app_font";
+const KEYS_KEY = "hannishub_terminal_app_keys";
 const FONT_MIN = 12;
 const FONT_MAX = 24;
 const FONT_DEFAULT = 16;
 const REFRESH_MS = 30_000;
 
-type Panel = "switch" | "menu" | "compose" | "text";
+type Panel = "switch" | "menu" | "prompt" | "text";
 interface InstallPromptEvent extends Event { prompt: () => Promise<unknown> }
 
 function errorText(reason: unknown, fallback: string): string {
@@ -31,6 +34,14 @@ function readFontSize(): number {
     return value >= FONT_MIN && value <= FONT_MAX ? value : FONT_DEFAULT;
   } catch {
     return FONT_DEFAULT;
+  }
+}
+
+function readShowKeys(): boolean {
+  try {
+    return window.localStorage.getItem(KEYS_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -138,7 +149,12 @@ export function TerminalApp() {
       </div>
     );
   } else {
-    content = <Workspace key={auth.username} admin={auth.role === "admin"} onLogout={logout} />;
+    // 提示词编辑区按账号角色决定是否显示语音与归档
+    const shell: ShellInfo = {
+      username: auth.username ?? "", admin: auth.role === "admin", permissions: auth.terminal_permissions,
+      role: auth.role ?? null, immersive: true, logout,
+    };
+    content = <ShellContext.Provider value={shell}><Workspace key={auth.username} admin={shell.admin} onLogout={logout} /></ShellContext.Provider>;
   }
   return <main className="tapp">{content}</main>;
 }
@@ -166,7 +182,7 @@ function Login({ configured, onDone }: { configured: boolean; onDone: () => Prom
     <div className="tapp-scroll">
       <form className="tapp-login" onSubmit={submit}>
         <img src="/apps/terminal/icon-192.png" alt="" width={64} height={64} />
-        <h1>登录终端</h1>
+        <h1>登录掌上终端</h1>
         {configured ? null : <p>还没有管理员账号，请先在电脑上打开 HannisHub 完成初始化。</p>}
         <label>用户名<input required value={username} onChange={event => setUsername(event.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" /></label>
         <label>密码<input required type="password" value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
@@ -212,7 +228,7 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
   const [error, setError] = useState("");
   const [fontSize, setFontSize] = useState(readFontSize);
   const [snapshot, setSnapshot] = useState("");
-  const [draft, setDraft] = useState("");
+  const [showKeys, setShowKeys] = useState(readShowKeys);
   const handle = useRef<TerminalScreenHandle | null>(null);
 
   const current = sessions?.find(item => item.id === currentId) ?? null;
@@ -319,15 +335,35 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
     }
   }
 
-  function submitDraft(enter: boolean) {
-    if (!draft || !connected) return;
-    handle.current?.paste(draft, enter);
-    setDraft("");
+  function toggleKeys() {
+    const next = !showKeys;
+    setShowKeys(next);
+    setPanel(null);
+    try {
+      window.localStorage.setItem(KEYS_KEY, next ? "1" : "0");
+    } catch {
+      return;
+    }
+  }
+
+  function sendPrompt(text: string) {
+    // 与电脑端一致：合并为单行，避免换行提前触发提交
+    handle.current?.paste(singleLinePromptText(text), true);
     setPanel(null);
   }
 
+  async function pasteClipboard() {
+    setPanel(null);
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) handle.current?.paste(text);
+    } catch {
+      // 浏览器拒绝读取剪贴板时，改为在提示词框里手动粘贴
+      setPanel("prompt");
+    }
+  }
+
   const onHandle = useCallback((value: TerminalScreenHandle | null) => { handle.current = value; }, []);
-  const onCompose = useCallback(() => setPanel("compose"), []);
   const onEnded = useCallback((message: string) => {
     setCurrentId(null);
     setPanel(null);
@@ -380,12 +416,13 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
           onStatus={setConnected}
           onEnded={onEnded}
           onHandle={onHandle}
-          onCompose={onCompose}
+          showKeys={showKeys}
+          onPaste={() => void pasteClipboard()}
         />
       ) : (
         <div className="tapp-scroll">
           <div className="tapp-home">
-            <h1>终端</h1>
+            <h1>掌上终端</h1>
             <button type="button" className="tapp-button is-primary" disabled={busy} onClick={() => void create()}>{busy ? "正在新建…" : "新建终端"}</button>
             {sessions === null ? <p role="status">正在读取…</p> : sessions.length ? <><h2>接入已有终端</h2>{sessionList}</> : <p>现在没有打开的终端。</p>}
             {commandList}
@@ -404,20 +441,16 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
             <button type="button" aria-label="增大字号" disabled={fontSize >= FONT_MAX} onClick={() => changeFont(1)}>A+</button>
           </div>
           <ul className="tapp-list">
+            <li><button type="button" onClick={() => void pasteClipboard()}><Icon name="attach" /><span><strong>粘贴</strong></span></button></li>
             <li><button type="button" onClick={() => { setSnapshot(handle.current?.text() ?? ""); setPanel("text"); }}><Icon name="file" /><span><strong>选择和复制文字</strong></span></button></li>
+            <li><button type="button" onClick={toggleKeys}><Icon name="terminal" /><span><strong>{showKeys ? "隐藏按键栏" : "显示按键栏"}</strong><small>Esc、Tab、Ctrl、^C、↑↓</small></span></button></li>
             <li><button type="button" onClick={() => void rename()}><Icon name="prompts" /><span><strong>重命名</strong></span></button></li>
             <li><button type="button" className="is-danger" onClick={() => void closeSession()}><Icon name="close" /><span><strong>关闭终端</strong></span></button></li>
           </ul>
         </Sheet>
       ) : null}
-      {currentId && panel === "compose" ? (
-        <Sheet title="输入" onClose={() => setPanel(null)}>
-          <textarea className="tapp-compose" autoFocus rows={5} value={draft} onChange={event => setDraft(event.target.value)} placeholder="适合输入中文、长文字或语音" aria-label="要发送到终端的文字" />
-          <div className="tapp-actions">
-            <button type="button" className="tapp-button" disabled={!draft || !connected} onClick={() => submitDraft(false)}>只填入</button>
-            <button type="button" className="tapp-button is-primary" disabled={!draft || !connected} onClick={() => submitDraft(true)}>发送并回车</button>
-          </div>
-        </Sheet>
+      {currentId && (!panel || panel === "prompt") ? (
+        <PromptBubble open={panel === "prompt"} ready={connected} onToggle={() => setPanel(panel === "prompt" ? null : "prompt")} onSend={sendPrompt} />
       ) : null}
       {currentId && panel === "text" ? <TextSheet text={snapshot} onClose={() => setPanel(null)} /> : null}
     </>

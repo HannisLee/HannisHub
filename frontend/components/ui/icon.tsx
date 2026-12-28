@@ -1,10 +1,9 @@
 import type { ReactNode, SVGProps } from "react";
 
-export type IconName = "phone" | "keyboard" | "overview" | "models" | "processes" | "gpu" | "downloads" | "asr" | "settings" | "connections" | "tasks" | "prompts" | "promptLobby" | "files" | "documents" | "pointcloud" | "panelCollapse" | "panelExpand" | "chat" | "lobby" | "users" | "smile" | "attach" | "download" | "file" | "terminal" | "browser" | "desktop" | "code" | "plus" | "close" | "chevronDown" | "grip" | "layout" | "maximize" | "restore" | "menu" | "folder" | "star" | "check" | "video";
+export type IconName = "phone" | "overview" | "models" | "processes" | "gpu" | "downloads" | "asr" | "settings" | "connections" | "tasks" | "prompts" | "promptLobby" | "files" | "documents" | "pointcloud" | "panelCollapse" | "panelExpand" | "chat" | "lobby" | "users" | "smile" | "attach" | "download" | "file" | "terminal" | "browser" | "desktop" | "code" | "plus" | "close" | "chevronDown" | "grip" | "layout" | "maximize" | "restore" | "menu" | "folder" | "star" | "check" | "video";
 
 const paths: Record<IconName, ReactNode> = {
   phone: <><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" /><path d="M10.5 18.5h3" /></>,
-  keyboard: <><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6 9.5h.01M9 9.5h.01M12 9.5h.01M15 9.5h.01M18 9.5h.01M6 12.25h.01M18 12.25h.01M8.5 15h7" /></>,
   overview: <><path d="M3 11.5 12 4l9 7.5v8.25a.75.75 0 0 1-.75.75H15v-5.25H9v5.25H3.75a.75.75 0 0 1-.75-.75Z" /></>,
   models: <><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M8 8h8M8 12h8M8 16h4" /></>,
   processes: <><path d="M5 4v16M5 12h6M11 12l3-3M11 12l3 3M15 7h4v12h-4" /></>,

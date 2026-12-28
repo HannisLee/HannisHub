@@ -8,7 +8,7 @@ import { InstallSteps } from "./install-steps";
 
 /** 可单独安装到手机的应用；新增应用时在 /apps/<名称>/ 下提供自己的清单与图标 */
 const APPS = [
-  { href: "/apps/terminal/", name: "终端", icon: "/apps/terminal/icon-192.png", detail: "大字号、底部按键栏，和电脑端共用同一批终端" },
+  { href: "/apps/terminal/", name: "掌上终端", icon: "/apps/terminal/icon-192.png", detail: "大字号、带提示词浮窗，和电脑端共用同一批终端" },
 ];
 
 export function AppCenter() {

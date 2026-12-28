@@ -1,12 +1,11 @@
 "use client";
 
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { API_PATHS } from "../../lib/api";
 import { bindTerminalTouchScroll } from "../../lib/terminal-touch";
-import { Icon } from "../ui/icon";
 
 export interface TerminalScreenHandle {
   /** 按 bracketed paste 规则粘贴；enter 为 true 时随后补一个回车 */
@@ -21,7 +20,9 @@ interface TerminalScreenProps {
   onStatus: (connected: boolean) => void;
   onEnded: (message: string) => void;
   onHandle: (handle: TerminalScreenHandle | null) => void;
-  onCompose: () => void;
+  /** 是否显示底部按键栏，默认隐藏 */
+  showKeys: boolean;
+  onPaste: () => void;
 }
 
 const MAX_RETRY_DELAY = 10_000;
@@ -43,7 +44,7 @@ function controlCode(value: string): string {
   return value === " " ? "\x00" : value;
 }
 
-export default function TerminalScreen({ sessionId, fontSize, onStatus, onEnded, onHandle, onCompose }: TerminalScreenProps) {
+export default function TerminalScreen({ sessionId, fontSize, onStatus, onEnded, onHandle, showKeys, onPaste }: TerminalScreenProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -238,52 +239,32 @@ export default function TerminalScreen({ sessionId, fontSize, onStatus, onEnded,
     termRef.current?.input(data);
   }
 
-  function arrow(letter: "A" | "B" | "C" | "D") {
+  function arrow(letter: "A" | "B") {
     const application = termRef.current?.modes.applicationCursorKeysMode;
     press(ctrlRef.current ? `\x1b[1;5${letter}` : `${application ? "\x1bO" : "\x1b["}${letter}`);
-  }
-
-  function toggleKeyboard() {
-    if (hostRef.current?.contains(document.activeElement)) termRef.current?.blur();
-    else termRef.current?.focus();
-  }
-
-  async function pasteClipboard() {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) termRef.current?.paste(text);
-    } catch {
-      // 浏览器拒绝读取剪贴板时，改为在输入框里手动粘贴
-      onCompose();
-    }
   }
 
   return (
     <>
       <div className="tapp-screen"><div ref={hostRef} /></div>
-      <div className="tapp-keys" role="toolbar" aria-label="终端按键">
-        <Key label="Esc" onPress={() => press("\x1b")} />
-        <Key label="Tab" repeat onPress={() => press("\t")} />
-        <Key label="⇧Tab" name="Shift 加 Tab" onPress={() => press("\x1b[Z")} />
-        <Key label="Ctrl" pressed={ctrl} onPress={() => updateCtrl(!ctrlRef.current)} />
-        <Key label="^C" name="Ctrl 加 C，中断" onPress={() => press("\x03")} />
-        <Key label="↑" name="上" repeat onPress={() => arrow("A")} />
-        <Key label="⏎" name="回车" onPress={() => press("\r")} />
-        <Key label={<Icon name="keyboard" />} name="显示或收起键盘" onPress={toggleKeyboard} />
-        <Key label="输入" name="打开输入框" onPress={onCompose} />
-        <Key label="粘贴" onPress={() => void pasteClipboard()} />
-        <Key label="/" onPress={() => press("/")} />
-        <Key label="←" name="左" repeat onPress={() => arrow("D")} />
-        <Key label="↓" name="下" repeat onPress={() => arrow("B")} />
-        <Key label="→" name="右" repeat onPress={() => arrow("C")} />
-      </div>
+      {showKeys ? (
+        <div className="tapp-keys" role="toolbar" aria-label="终端按键">
+          <Key label="Esc" onPress={() => press("\x1b")} />
+          <Key label="Tab" repeat onPress={() => press("\t")} />
+          <Key label="Ctrl" pressed={ctrl} onPress={() => updateCtrl(!ctrlRef.current)} />
+          <Key label="^C" name="Ctrl 加 C，中断" onPress={() => press("\x03")} />
+          <Key label="↑" name="上" repeat onPress={() => arrow("A")} />
+          <Key label="↓" name="下" repeat onPress={() => arrow("B")} />
+          <Key label="粘贴" onPress={onPaste} />
+        </div>
+      ) : null}
     </>
   );
 }
 
 /** 按键栏按钮：点按不抢走终端焦点（键盘保持原状），repeat 的按键长按连发 */
 function Key({ label, name, pressed, repeat = false, onPress }: {
-  label: ReactNode; name?: string; pressed?: boolean; repeat?: boolean; onPress: () => void;
+  label: string; name?: string; pressed?: boolean; repeat?: boolean; onPress: () => void;
 }) {
   const timer = useRef<number | undefined>(undefined);
   const repeated = useRef(false);

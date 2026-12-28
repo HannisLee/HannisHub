@@ -6,7 +6,7 @@ html:has(.tapp), body:has(.tapp) { height: 100%; min-height: 0; overflow: hidden
   background: var(--color-bg); -webkit-tap-highlight-color: transparent;
 }
 .tapp-keyboard .tapp { padding-bottom: 0; }
-.tapp button { font: inherit; color: inherit; touch-action: manipulation; }
+:where(.tapp) button { font: inherit; color: inherit; touch-action: manipulation; }
 .tapp button:disabled { opacity: 0.45; }
 .tapp button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
 .tapp h1 { margin: 0; font: 600 26px/1.3 var(--font-ui); }
@@ -58,10 +58,8 @@ html:has(.tapp), body:has(.tapp) { height: 100%; min-height: 0; overflow: hidden
 .tapp-keys button { display: grid; min-width: 0; height: 42px; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); background: var(--color-border); font-size: 15px; white-space: nowrap; }
 .tapp-keys button:active { background: var(--color-card-hover-border); }
 .tapp .tapp-keys button[aria-pressed="true"] { background: var(--color-brand); color: var(--color-on-light); }
-.tapp-keys svg { width: 22px; height: 22px; }
-/* 横屏高度紧张，按键排成一行 */
+/* 横屏高度紧张，压低顶栏与按键 */
 @media (orientation: landscape) and (max-height: 520px) {
-  .tapp-keys { grid-template-columns: repeat(14, 1fr); }
   .tapp-keys button { height: 36px; font-size: 13px; }
   .tapp-bar { min-height: 40px; }
   .tapp-bar button { height: 40px; }
@@ -77,6 +75,18 @@ html:has(.tapp), body:has(.tapp) { height: 100%; min-height: 0; overflow: hidden
 .tapp-font { display: flex; align-items: center; gap: var(--space-2); padding-bottom: var(--space-2); border-bottom: 1px solid var(--color-divider); }
 .tapp-font span { flex: 1; }
 .tapp-font button { width: 60px; height: 44px; border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); background: none; }
-.tapp-compose { width: 100%; flex: 0 1 auto; padding: var(--space-3); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); background: var(--color-bg); color: var(--color-text-primary); font: 400 16px/1.5 var(--font-ui); resize: none; }
 .tapp-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: var(--space-2); padding-top: var(--space-3); }
 .tapp-text { min-height: 0; flex: 1 1 auto; overflow: auto; margin: 0; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-bg); font: 400 14px/1.5 var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+
+/* 提示词浮钮与面板：始终贴在键盘上方的可见区域内 */
+.tapp { --prompt-height: min(270px, var(--tapp-height, 100dvh) - 110px); }
+.tapp-bubble { position: fixed; z-index: 5; display: grid; width: 48px; height: 48px; padding: 0; place-items: center; border: 1px solid var(--color-control-border); border-radius: var(--radius-pill); background: var(--color-surface); }
+.tapp .tapp-bubble { touch-action: none; }
+.tapp-bubble svg { width: 22px; height: 22px; }
+.tapp-bubble.is-open { right: 12px; top: calc(var(--tapp-top, 0px) + var(--tapp-height, 100dvh) - var(--prompt-height) - env(safe-area-inset-bottom) - 64px); }
+.tapp-prompt { position: fixed; z-index: 5; top: calc(var(--tapp-top, 0px) + var(--tapp-height, 100dvh) - var(--prompt-height) - env(safe-area-inset-bottom) - 8px); right: 8px; left: 8px; display: flex; max-width: 560px; height: var(--prompt-height); margin: 0 auto; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.tapp-keyboard .tapp-prompt { top: calc(var(--tapp-top, 0px) + var(--tapp-height, 100dvh) - var(--prompt-height) - 8px); }
+.tapp-keyboard .tapp-bubble.is-open { top: calc(var(--tapp-top, 0px) + var(--tapp-height, 100dvh) - var(--prompt-height) - 64px); }
+.tapp-prompt .prompt-float-actions { flex-wrap: wrap; gap: 6px; }
+.tapp-prompt .prompt-float-status { flex: 1 0 100%; }
+.tapp-prompt .prompt-float-actions .button { min-height: 40px; flex: 1 1 auto; padding: 0 var(--space-2); font-size: 14px; }

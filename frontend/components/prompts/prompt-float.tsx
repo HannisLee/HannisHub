@@ -63,7 +63,7 @@ function panelPlacement(bubble: Point): { left: number; top: number; width: numb
 
 interface PromptPadProps {
   /** 停靠模式下的额外操作，例如粘贴到终端 */
-  extraAction?: { label: string; title?: string; disabled?: boolean; onRun: (text: string) => string | void } | null;
+  extraAction?: { label: string; title?: string; disabled?: boolean; /** 执行后清空输入框，可用「恢复」找回 */ clearAfterRun?: boolean; /** 作为主按钮突出显示 */ primary?: boolean; onRun: (text: string) => string | void } | null;
   autoFocus?: boolean;
   className?: string;
   onEscape?: () => void;
@@ -335,6 +335,10 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       return;
     }
     const result = extraAction.onRun(text);
+    if (extraAction.clearAfterRun) {
+      setDeleted(text);
+      update("");
+    }
     if (result) showMessage(result);
   }
 
@@ -410,11 +414,11 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
           {recording ? "停止" : "语音"}
         </Button> : null}
         {extraAction ? (
-          <Button variant="secondary" size="sm" onClick={runExtra} disabled={extraAction.disabled || locked} title={extraAction.title}>{extraAction.label}</Button>
+          <Button variant={extraAction.primary ? "primary" : "secondary"} size="sm" onClick={runExtra} disabled={extraAction.disabled || locked} title={extraAction.title}>{extraAction.label}</Button>
         ) : null}
         <Button variant="secondary" size="sm" onClick={copy} disabled={locked}>复制</Button>
         {/* 终端账号无权访问提示词归档库，只保留草稿与复制 */}
-        {archiveEnabled ? <Button size="sm" onClick={() => void archive()} disabled={archiving || locked}>{archiving ? "归档中…" : "归档"}</Button> : null}
+        {archiveEnabled ? <Button variant={extraAction?.primary ? "secondary" : "primary"} size="sm" onClick={() => void archive()} disabled={archiving || locked}>{archiving ? "归档中…" : "归档"}</Button> : null}
       </div>
     </div>
   );

@@ -185,6 +185,7 @@ HannisHub/
 - `GET /apps/`：安装页，侧栏「App → 手机 App」进入，管理员与终端账号可访问，列出应用并给出 iOS / Android 安装步骤。应用列表在 `frontend/components/apps/app-center.tsx`。
 - `GET /apps/terminal/`：终端 App，静态页面可匿名读取并自带登录框，终端数据仍由会话鉴权。界面为 `frontend/components/apps/terminal-app.tsx` 与 `terminal-screen.tsx`，不复用 `/terminal` 的工作区组件，只调用既有 `/api/auth/*`、`/api/terminal/*` 接口，未新增后端接口，也不改动终端后台。
 - 每个应用在 `frontend/public/apps/<名称>/` 提供自己的 `app.webmanifest`（独立 `id`、`start_url`、`scope`）与图标，并在 `frontend/app/apps/<名称>/layout.tsx` 覆盖根布局的清单、图标和 iOS 标题。清单、图标与页面路径必须加入 `PUBLIC_PATHS`。图标由 `scripts/build_pwa_icons.py` 一并生成。
+- 终端 App 在系统中显示为「掌上终端」，与 HannisHub 区分。提示词浮钮复用电脑端 `PromptPad`（语音、转英文、复制、归档），「发送」会合并为单行并回车，面板跟随键盘停在可见区域内。底部按键栏默认隐藏，可在菜单中打开。
 - 终端 App 默认字号 16px，可在 12–24px 调整并保存在本机；打开后先显示列表，由用户选择新建或接入，因为同一终端的所有连接共用一个 PTY 尺寸。返回键依次关闭面板、回到列表、退出。
 - Android 需通过 HTTPS 安装。HannisHub 的安装范围 `/` 包含 `/apps/`，已安装 HannisHub 的 Chrome 可能不再提示安装子应用。
 - 回归测试：`scripts/e2e/terminal_app.test.cjs`（只连接隔离测试 Hub）与 `tests/test_pwa_assets.py`。
