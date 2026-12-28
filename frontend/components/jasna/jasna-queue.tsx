@@ -1,6 +1,5 @@
 import type { RepairProgress } from "./jasna-progress";
 import { JasnaLibrary, type Library } from "./jasna-library";
-import { JasnaPath } from "./jasna-path";
 import { JasnaDispatch, type PaneView } from "./jasna-dispatch";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
@@ -110,7 +109,7 @@ export function useJasnaUploads(
 export function localOutput(input: string, config: JasnaConfig) {
   const name = input.slice(input.lastIndexOf("/") + 1);
   const stem = name.replace(/\.[^.]+$/, "");
-  const folder = config.output.trim() || input.slice(0, input.lastIndexOf("/"));
+  const folder = input.slice(0, input.lastIndexOf("/"));
   const pattern = config.output_pattern.trim() || "{original}_out";
   if (/[\\/]/.test(pattern)) throw new Error("文件名模板不能包含路径分隔符");
   const extension = name.slice(stem.length);
@@ -157,8 +156,6 @@ export function JasnaQueue({
   progress,
   entries,
   setEntries,
-  config,
-  change,
   library,
   queue,
   selected,
@@ -174,8 +171,6 @@ export function JasnaQueue({
   progress?: RepairProgress;
   entries: Entry[];
   setEntries: UpdateQueue;
-  config: JasnaConfig;
-  change: (key: "input" | "output" | "output_pattern", value: string) => void;
   library: Library;
   queue: QueuedFile[];
   selected: string[];
@@ -188,7 +183,6 @@ export function JasnaQueue({
 }) {
   const running = tasks.find((t) => t.status === "running");
   const picker = useRef<HTMLInputElement>(null);
-  const [server, setServer] = useState(false);
   const [view, setView] = useState<PaneView>("split");
   const [dropping, setDropping] = useState(false);
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
@@ -205,7 +199,7 @@ export function JasnaQueue({
         !/\.(mkv|avi|ts|m2ts|mov|mp4|webm|wmv|flv|m4v|jpg|jpeg|png|webp|bmp)$/i.test(file.name)
       )
         continue;
-      if (file.size > 20 * 1024 ** 3) oversized++;
+      if (file.size > 25 * 1024 ** 3) oversized++;
       else if (picked.some((f) => sameFile(f, file)) || entries.some((e) => sameFile(e.file, file)))
         repeated++;
       else picked.push(file);
@@ -228,7 +222,7 @@ export function JasnaQueue({
     const skipped = [
       uploaded && `${uploaded} 个已上传过的文件`,
       repeated && `${repeated} 个重复选择的文件`,
-      oversized && `${oversized} 个超过 20 GB 的文件`,
+      oversized && `${oversized} 个超过 25 GB 的文件`,
     ].filter(Boolean);
     report(
       skipped.length
@@ -299,7 +293,7 @@ export function JasnaQueue({
           uploadCount={entries.length}
         >
           <button className="js-drop" onClick={() => picker.current?.click()}>
-            点击选择或拖放文件上传 · 单文件最大 20 GB
+            点击选择或拖放文件上传 · 单文件最大 25 GB
             <br />
             上传自动入队 · 视频修复成功后删除原片
             <br />
@@ -368,42 +362,6 @@ export function JasnaQueue({
           })}
         </JasnaLibrary>
       </div>
-      <div className="js-line">
-        <button className="js-link" onClick={() => setServer(!server)}>
-          服务器路径 {server ? "−" : "＋"}
-        </button>
-        <small>~/jasna/file/</small>
-      </div>
-      {(server || config.input) && (
-        <input
-          aria-label="服务器路径"
-          disabled={!!selected.length}
-          placeholder="服务器文件或文件夹"
-          value={config.input}
-          onChange={(e) => change("input", e.target.value)}
-        />
-      )}
-      <details className="js-output-settings">
-        <summary>输出设置 · {config.output ? "自定义位置" : "与输入相同"}</summary>
-        <div className="js-line">
-          <strong>输出位置</strong>
-          <button aria-pressed={!config.output} onClick={() => change("output", "")}>
-            与输入相同
-          </button>
-        </div>
-        <JasnaPath
-          label="输出位置"
-          placeholder={selected.length ? "~/jasna/file/ 下的原文件目录" : "服务器输出文件或目录"}
-          value={config.output}
-          onChange={(v) => change("output", v)}
-        />
-        <strong>默认输出文件名模板</strong>
-        <input
-          aria-label="默认输出文件名模板"
-          value={config.output_pattern}
-          onChange={(e) => change("output_pattern", e.target.value)}
-        />
-      </details>
     </aside>
   );
 }

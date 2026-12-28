@@ -937,6 +937,7 @@ def _upload_parameters(payload: dict[str, Any], username: str, max_bytes: int) -
 
 JASNA_UPLOAD_ROOT = Path("~/jasna/file")
 JASNA_UPLOAD_TTL = 24 * 3600
+JASNA_MAX_BYTES = 25 * 1024**3
 
 
 def jasna_filename(stem: str, suffix: str) -> str:
@@ -973,7 +974,7 @@ def find_jasna_duplicates(files: list[tuple[str, int]]) -> list[bool]:
 def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """在固定目录恢复同一账号的上传，已写完的分片由浏览器逐片核对。"""
     owner = _request_username(request)
-    name, size, chunk_size, _ = _upload_parameters(payload, owner, 20 * 1024**3)
+    name, size, chunk_size, _ = _upload_parameters(payload, owner, JASNA_MAX_BYTES)
     modified = payload.get("modified", 0)
     if not name.strip() or "/" in name or name in (".", "..", ".upload") or len(name) > 4096:
         raise HTTPException(422, "无效的 Jasna 文件名")

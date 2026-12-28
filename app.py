@@ -525,7 +525,7 @@ async def jasna_preview_command(request: Request):
 
 @app.post("/api/jasna/uploads")
 async def jasna_upload_init(request: Request, payload: dict[str, Any] = Body(...)):
-    """仅为 Jasna 本地文件开放 20 GB 分片会话，后续沿用文件管理接口。"""
+    """仅为 Jasna 本地文件开放 25 GB 分片会话，后续沿用文件管理接口。"""
     if not is_terminal_admin(current_username(request.session)):
         raise HTTPException(403, "Jasna 仅对管理员开放")
     return await run_in_threadpool(init_jasna_upload, payload, request)

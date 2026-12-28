@@ -3,6 +3,7 @@
 import "./jasna.css";
 import { repairProgress, type RepairProgress } from "./jasna-progress";
 import { useJasnaLibrary } from "./jasna-library";
+import { JasnaSplitter } from "./jasna-splitter";
 import { JasnaSettings } from "./jasna-settings";
 import { JasnaDownload } from "./jasna-download";
 import { JasnaQueue, useJasnaUploads, localOutput } from "./jasna-queue";
@@ -438,7 +439,7 @@ export function JasnaPanel() {
   const library = useJasnaLibrary(uploadRevision, tasks, queue);
   const selected = selection.filter((path) => library.saved.some(([name]) => name === path));
   const canStart =
-    !!info?.exists && !starting && !reconnecting && !!(selected.length || config.input.trim()) && !previewError;
+    !!info?.exists && !starting && !reconnecting && !!selected.length && !previewError;
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 3500);
@@ -459,7 +460,7 @@ export function JasnaPanel() {
   }, []);
   async function start(imagesOnly = false) {
     if (!canStart) return;
-    const inputs = selected.length ? selected : [config.input.trim()];
+    const inputs = selected;
     if (imagesOnly && inputs.some((name) => !/\.(png|webp|jpe?g|bmp|tiff?)$/i.test(name))) {
       setError("请仅勾选图片，混合队列请使用左下角加入队列按钮");
       return;
@@ -471,7 +472,7 @@ export function JasnaPanel() {
       const configs = inputs.map((input) => ({
         ...config,
         input,
-        output: selected.length ? localOutput(input, config) : config.output,
+        output: localOutput(input, config),
       }));
       await enqueue(configs);
       setSelection([]);
@@ -531,11 +532,10 @@ export function JasnaPanel() {
         moveQueued={moveQueued}
         removeQueued={removeQueued}
         stop={handleStopTask}
-        config={config}
-        change={updateField}
         history={history}
         report={setError}
       />
+      <JasnaSplitter />
       <section className="js-options">
         <div className="js-line js-toolbar">
           <label>预设{dirty ? " *" : ""}</label>

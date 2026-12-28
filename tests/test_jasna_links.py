@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote, unquote
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -107,6 +107,16 @@ class JasnaLinksTest(unittest.TestCase):
         self.assertEqual(self.delete(self.source), 200)
         self.assertFalse(self.source.parent.exists())
         self.assertTrue(self.library.is_dir() and outside.exists())
+
+    def test_upload_size_limit(self):
+        def check(size):
+            return file_manager._upload_parameters(
+                {"file_path": "4K.mp4", "size": size, "chunk_size": 8 * 1024**2}, "lihan", file_manager.JASNA_MAX_BYTES)
+        self.assertEqual(check(25 * 1024**3)[1], 25 * 1024**3)
+        with self.assertRaises(HTTPException) as err:
+            check(25 * 1024**3 + 1)
+        self.assertEqual(err.exception.status_code, 413)
+        self.assertIn("25 GB", err.exception.detail)
 
     def test_copy_counts(self):
         def counts(owner="lihan"):

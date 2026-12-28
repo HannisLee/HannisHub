@@ -17,7 +17,7 @@
   --muted: var(--color-text-secondary);
   height: 100%;
   display: grid;
-  grid-template-columns: minmax(302px, 32%) minmax(0, 1fr);
+  grid-template-columns: clamp(280px, var(--queue-width, 32%), max(280px, 100% - 340px)) 7px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   position: relative;
   font-size: 15px;
@@ -98,7 +98,6 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
-  border-right: 4px solid var(--color-border);
   font-size: 13px;
 }
 .js-queue > * {
@@ -225,11 +224,19 @@
   min-height: 26px;
   padding: 3px 9px;
 }
-.js-queue button.js-link {
-  align-self: flex-start;
-  color: var(--muted);
-  background: none;
-  padding: 0;
+.js-toolbar label {
+  white-space: nowrap;
+}
+.js-splitter {
+  background: var(--color-border);
+  border: solid var(--color-bg);
+  border-width: 0 2px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.js-splitter:is(:hover, :active, :focus-visible) {
+  background: var(--accent);
+  outline: none;
 }
 .js-toolbar {
   gap: 4px;
@@ -481,11 +488,11 @@
   .js-status .js-gpu {
     display: none;
   }
-  .js-client {
-    grid-template-columns: minmax(265px, 32%) minmax(0, 1fr);
-  }
 }
 @media (max-width: 760px) {
+  .js-splitter {
+    display: none;
+  }
   .js-client {
     display: flex;
     flex-direction: column;
@@ -498,7 +505,6 @@
     padding: 10px;
   }
   .js-queue {
-    border-right: 0;
     border-bottom: 2px solid var(--color-border);
     gap: 5px;
   }
@@ -888,18 +894,6 @@
   border-radius: 9px;
 }
 
-.js-output-settings summary {
-  margin: 0;
-  padding: 8px 0;
-  cursor: pointer;
-  font-size: 13px;
-}
-.js-output-settings > :not(summary) {
-  margin-bottom: 7px;
-}
-.js-output-settings > input {
-  width: 100%;
-}
 .js-dispatch .js-file-meta {
   flex-wrap: wrap;
 }

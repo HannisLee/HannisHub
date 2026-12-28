@@ -182,6 +182,29 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.ok((await height(".js-files")) > half * 1.6);
     assert.ok(!(await row("第二个.mp4").isVisible()));
     await dispatch.getByRole("button", { name: /^处理队列/ }).click();
+    // 分隔条可拖动，刷新后保留宽度，双击恢复默认。
+    const splitter = page.locator(".js-splitter");
+    const columns = async () => (await queue.boundingBox()).width;
+    const standard = await columns();
+    async function dragSplitter(x) {
+      const bar = await splitter.boundingBox();
+      await page.mouse.move(bar.x + 3, bar.y + 300);
+      await page.mouse.down();
+      await page.mouse.move(bar.x + 3 + x, bar.y + 300, { steps: 4 });
+      await page.mouse.up();
+    }
+    await dragSplitter(200);
+    assert.ok(Math.abs((await columns()) - standard - 200) < 6);
+    await dragSplitter(900);
+    assert.ok((await page.locator(".js-options").boundingBox()).width >= 330);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + ".wide.png" });
+    const wide = await columns();
+    await page.reload();
+    await row("第二个.mp4").waitFor();
+    assert.equal(await columns(), wide);
+    await splitter.dblclick();
+    assert.equal(await columns(), standard);
+    assert.equal(await queue.getByText(/服务器路径|输出设置/).count(), 0);
     // 文件拖到任意一区都会进入上传检查。
     for (const area of [row("第二个.mp4"), queue.locator(".js-files .js-pane-body")]) {
       const data = await page.evaluateHandle(() => {
