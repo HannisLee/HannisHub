@@ -309,6 +309,10 @@ _MIGRATIONS: list[str] = [
         UNIQUE(owner, input)
     );
     """,
+    # v20：等待项手动排序。未拖动过的行为空，按编号排列，新入队项始终排在末尾。
+    """
+    ALTER TABLE jasna_queue ADD COLUMN position INTEGER;
+    """,
 ]
 
 _init_lock = threading.Lock()

@@ -77,6 +77,54 @@ class QueueTest(unittest.TestCase):
         queue.dispatch_one("lihan")
         self.assertEqual(self.started[0]["input"], self.inputs[2])
 
+    def names(self, owner="lihan"):
+        return [Path(q["input"]).name for q in queue.snapshot(owner)["queue"]]
+
+    def test_move_controls_dispatch_order(self):
+        self.add(0, 1, 2)
+        first, second, third = [q["id"] for q in queue.snapshot("lihan")["queue"]]
+        for owner, item, before in (("guest", first, None), ("lihan", 999, None), ("lihan", first, 999)):
+            with self.assertRaises(HTTPException) as err:
+                queue.move(owner, item, queue.Move(before=before))
+            self.assertEqual(err.exception.status_code, 409)
+        queue.move("lihan", third, queue.Move(before=first))
+        self.assertEqual(self.names(), ["样例 2.mp4", "样例 0.mp4", "样例 1.mp4"])
+        queue.move("lihan", first, queue.Move())
+        self.assertEqual(self.names(), ["样例 2.mp4", "样例 1.mp4", "样例 0.mp4"])
+        # 新入队项仍排在末尾。
+        queue.remove("lihan", second)
+        self.add(1)
+        self.assertEqual(self.names(), ["样例 2.mp4", "样例 0.mp4", "样例 1.mp4"])
+        for _ in range(3):
+            queue.dispatch_one("lihan")
+            self.tasks[-1]["status"] = "completed"
+        self.assertEqual([c["input"] for c in self.started], [self.inputs[i] for i in (2, 0, 1)])
+
+    def test_submitted_item_stays_first(self):
+        self.add(0, 1, 2)
+        first, second, third = [q["id"] for q in queue.snapshot("lihan")["queue"]]
+        with database.transaction() as conn:
+            conn.execute("UPDATE jasna_queue SET submitted=? WHERE id=?", (time.time(), second))
+        self.assertEqual(self.names()[0], "样例 1.mp4")
+        with self.assertRaises(HTTPException):
+            queue.move("lihan", second, queue.Move())
+        queue.move("lihan", third, queue.Move(before=first))
+        self.assertEqual(self.names(), ["样例 1.mp4", "样例 2.mp4", "样例 0.mp4"])
+        queue.dispatch_one("lihan")
+        self.assertFalse(self.started)
+
+    def test_end_action_follows_tail(self):
+        queue.enqueue("lihan", queue.Batch(configs=[
+            {"input": name, "post_export_action": "shutdown"} for name in self.inputs]))
+        ids = [q["id"] for q in queue.snapshot("lihan")["queue"]]
+        queue.move("lihan", ids[2], queue.Move(before=ids[0]))
+        for _ in range(3):
+            queue.dispatch_one("lihan")
+            self.tasks[-1]["status"] = "completed"
+        self.assertEqual([Path(c["input"]).name for c in self.started],
+                         ["样例 2.mp4", "样例 0.mp4", "样例 1.mp4"])
+        self.assertEqual([c["post_export_action"] for c in self.started], ["none", "none", "shutdown"])
+
     def test_reconcile_lost_reply(self):
         self.add(0)
         def lost(action, owner, **kwargs):

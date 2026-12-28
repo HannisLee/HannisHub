@@ -100,7 +100,10 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await startHub();
     dispatcher = run(["-m", "server.jasna_queue"]);
     browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome" });
-    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const context = await browser.newContext({
+      viewport: { width: 1400, height: 1100 },
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     const login = await page.request.post(origin + "/api/auth/login", {
@@ -149,6 +152,49 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await dispatch.getByText("不处理.mp4").waitFor();
     const waiting = async () => (await (await page.request.get(api + "/tasks")).json()).queue;
     assert.deepEqual((await waiting()).map((item) => path.basename(item.input)), ["第二个.mp4", "不处理.mp4"]);
+    // 拖动等待项到队首后按新顺序保存，再用键盘移回。
+    const names = async () => (await waiting()).map((item) => path.basename(item.input));
+    async function expectOrder(expected) {
+      for (let i = 0; i < 50 && (await names()).join() !== expected.join(); i++) await delay(100);
+      assert.deepEqual(await names(), expected);
+    }
+    const row = (name) => dispatch.locator(".js-wait").filter({ hasText: name });
+    const from = await row("不处理.mp4").locator(".js-grip").boundingBox();
+    const to = await row("第二个.mp4").boundingBox();
+    await page.mouse.move(from.x + 5, from.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 20, to.y + 4, { steps: 5 });
+    await dispatch.locator('[data-mark="before"]').waitFor();
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + ".drag.png" });
+    await page.mouse.up();
+    await expectOrder(["不处理.mp4", "第二个.mp4"]);
+    await row("不处理.mp4").locator(".js-grip").press("ArrowDown");
+    await expectOrder(["第二个.mp4", "不处理.mp4"]);
+    // 两区默认各占约一半，可分别占满或收起。
+    const height = async (selector) => (await queue.locator(selector).boundingBox()).height;
+    assert.ok(Math.abs((await height(".js-dispatch")) - (await height(".js-files"))) < 3);
+    const half = await height(".js-dispatch");
+    await dispatch.getByText("展开全高").click();
+    assert.ok((await height(".js-dispatch")) > half * 1.6);
+    assert.ok(!(await library.isVisible()));
+    await dispatch.getByText("恢复半高").click();
+    await dispatch.getByRole("button", { name: /^处理队列/ }).click();
+    assert.ok((await height(".js-files")) > half * 1.6);
+    assert.ok(!(await row("第二个.mp4").isVisible()));
+    await dispatch.getByRole("button", { name: /^处理队列/ }).click();
+    // 文件拖到任意一区都会进入上传检查。
+    for (const area of [row("第二个.mp4"), queue.locator(".js-files .js-pane-body")]) {
+      const data = await page.evaluateHandle(() => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File(["NEXT"], "第二个.mp4", { type: "video/mp4" }));
+        return transfer;
+      });
+      const checked = page.waitForResponse(api + "/uploads/check");
+      await area.dispatchEvent("dragover", { dataTransfer: data });
+      await queue.and(page.locator("[data-dropping]")).waitFor();
+      await area.dispatchEvent("drop", { dataTransfer: data });
+      assert.deepEqual((await (await checked).json()).duplicates, [true]);
+    }
     // 模拟自动入队失败，已上传的文件仍能手动入队。
     await page.route(api + "/queue", (route) => route.fulfill({ status: 400, json: { detail: "模拟拒绝" } }));
     const video = (name, content) => ({ name, mimeType: "video/mp4", buffer: Buffer.from(content) });
@@ -192,6 +238,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     const card = page.locator(".js-library .js-item").filter({ hasText: "测试 #1" });
     await card.getByText("修复完成", { exact: true }).waitFor();
     assert.equal(await card.count(), 1);
+    const group = (name) => library.locator(".js-copy-group").filter({ hasText: name });
     async function copyDirectLink() {
       const [issued] = await Promise.all([
         page.waitForResponse((response) => response.url() === api + "/download-links"),
@@ -200,7 +247,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
       assert.equal(issued.status(), 200);
       const data = await issued.json();
       const link = origin + data.path;
-      await card
+      await queue
         .getByRole("status")
         .filter({ hasText: "外网直链已复制" })
         .waitFor();
@@ -218,8 +265,17 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.equal(links.length, 2);
     assert.equal(new Set(links).size, 2);
     for (const link of links) assert.deepEqual(Buffer.from(await (await fetch(link)).arrayBuffer()), expected);
-    await tools.getByText("取消全选").click();
+    // 复制后移入「已复制 1 次」并取消勾选，刷新页面仍保留次数。
+    await group("已复制 1 次").waitFor();
+    assert.equal(await card.count(), 0);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT + ".groups.png" });
+    await page.reload();
+    await group("已复制 1 次").getByText("选中本组").click();
+    await page.getByTitle("加入队列", { exact: true }).getByText("(2)").waitFor();
+    await group("已复制 1 次").getByText("取消本组").click();
+    await group("已复制 1 次").getByRole("button", { name: /已复制/ }).click();
     const result = await copyDirectLink();
+    await group("已复制 2 次").getByRole("button", { name: /已复制/ }).click();
     assert.equal(await card.locator(".js-result-actions button").count(), 1);
     assert.equal(await queue.getByRole("button", { name: /^(下载|内网下载)$/ }).count(), 0);
     for (const link of [result, ...links]) {
@@ -269,6 +325,8 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.deepEqual(Buffer.concat([first, ...rest]), expected);
     // 左上角不再有添加按钮；删除需确认，成功后仅留成片，不影响其他文件。
     await page.goto(origin + "/jasna");
+    // 上面的旧接口检查也签发了一条直链。
+    await group("已复制 3 次").getByRole("button", { name: /已复制/ }).click();
     await card.getByText("修复完成", { exact: true }).waitFor();
     assert.equal(await queue.getByText("添加文件").count(), 0);
     assert.equal(await queue.getByTitle("添加本地文件夹").count(), 0);

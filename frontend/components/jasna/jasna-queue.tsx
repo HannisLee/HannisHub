@@ -1,6 +1,7 @@
 import type { RepairProgress } from "./jasna-progress";
 import { JasnaLibrary, type Library } from "./jasna-library";
 import { JasnaPath } from "./jasna-path";
+import { JasnaDispatch, type PaneView } from "./jasna-dispatch";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
@@ -162,6 +163,7 @@ export function JasnaQueue({
   queue,
   selected,
   setSelection,
+  moveQueued,
   removeQueued,
   stop,
   history,
@@ -177,17 +179,19 @@ export function JasnaQueue({
   library: Library;
   queue: QueuedFile[];
   selected: string[];
-  setSelection: (paths: string[]) => void;
+  setSelection: React.Dispatch<React.SetStateAction<string[]>>;
+  moveQueued: (id: number, before: number | null) => void;
   removeQueued: (id: number) => void;
   stop: (id: string) => void;
   history: (id?: string) => void;
   report: (s: string) => void;
 }) {
   const running = tasks.find((t) => t.status === "running");
-  const count = queue.filter((q) => !q.error).length + (running ? 1 : 0);
-  const basename = (path: string) => path.split("/").pop() || path;
   const picker = useRef<HTMLInputElement>(null);
   const [server, setServer] = useState(false);
+  const [view, setView] = useState<PaneView>("split");
+  const [dropping, setDropping] = useState(false);
+  const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes("Files");
   // 同名且字节数相同视为同一文件，与服务器端的判断一致。
   const sameFile = (a: File, b: File) => a.name === b.name && a.size === b.size;
   async function add(files: FileList) {
@@ -243,8 +247,19 @@ export function JasnaQueue({
   return (
     <aside
       className="js-queue"
-      onDragOver={(e) => e.preventDefault()}
+      data-dropping={dropping || undefined}
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setDropping(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+      }}
       onDrop={(e) => {
+        setDropping(false);
+        if (!hasFiles(e)) return;
         e.preventDefault();
         void add(e.dataTransfer.files);
       }}
@@ -261,45 +276,20 @@ export function JasnaQueue({
         }}
       />
       <div className="js-list">
-        <section className="js-dispatch">
-          <div className="js-line js-section-title">
-            <strong>
-              处理队列 <b>{count}</b>
-            </strong>
-            <button onClick={() => history()}>历史</button>
-          </div>
-          {!running && !queue.length && <p>队列为空，上传新文件或勾选已有文件加入队列</p>}
-          {running && (
-            <div className="js-item" data-stage="running">
-              <strong title={running.input}>{basename(running.input)}</strong>
-              <div className="js-line js-file-meta">
-                <span className="js-stage">{progress?.label || "修复中"}</span>
-                <button onClick={() => history(running.id)}>日志</button>
-                <button title="停止处理" onClick={() => stop(running.id)}>
-                  停止当前
-                </button>
-              </div>
-              <div className="js-line js-meter js-repair">
-                <progress aria-label="修复进度" max={100} value={progress?.percent} />
-                <output>{progress ? progress.percent + "%" : "…"}</output>
-              </div>
-            </div>
-          )}
-          {queue.map((item) => (
-            <div className="js-line js-wait" key={item.id}>
-              <div>
-                <strong title={item.input}>{basename(item.input)}</strong>
-                <small>
-                  {item.error || (item.submitted ? "正在启动" : "等待处理")} · {item.profile}
-                </small>
-              </div>
-              <button disabled={item.submitted !== null} onClick={() => removeQueued(item.id)}>
-                移出
-              </button>
-            </div>
-          ))}
-        </section>
+        <JasnaDispatch
+          view={view}
+          setView={setView}
+          running={running}
+          progress={progress}
+          queue={queue}
+          moveQueued={moveQueued}
+          removeQueued={removeQueued}
+          stop={stop}
+          history={history}
+        />
         <JasnaLibrary
+          view={view}
+          setView={setView}
           library={library}
           tasks={tasks}
           selected={selected}

@@ -23,6 +23,14 @@ class Batch(BaseModel):
     configs: list[dict[str, Any]] = Field(min_length=1)
 
 
+class Move(BaseModel):
+    before: int | None = None  # 移到该等待项之前，为空时移到末尾
+
+
+# 正在启动的项始终在最前，其次是失败项，等待项按手动顺序排列。
+_ORDER = "ORDER BY submitted IS NULL, error IS NULL, COALESCE(position,id), id"
+
+
 def _ensure_dispatcher() -> None:
     if os.environ.get("HANNISHUB_JASNA_SOCKET") or os.environ.get("HANNISHUB_DB_PATH"):
         return
@@ -41,7 +49,7 @@ def has_pending(owner: str) -> bool:
 
 def snapshot(owner: str) -> dict:
     with database.connect() as conn:
-        rows = conn.execute("SELECT id,input,profile,submitted,error FROM jasna_queue WHERE owner=? ORDER BY id",
+        rows = conn.execute(f"SELECT id,input,profile,submitted,error FROM jasna_queue WHERE owner=? {_ORDER}",
                             (owner,)).fetchall()
     data = jasna_client.task_request("list", owner)
     root = file_manager.JASNA_UPLOAD_ROOT.expanduser()
@@ -99,10 +107,37 @@ def remove(owner: str, item_id: int) -> dict:
     return {"ok": True}
 
 
+def move(owner: str, item_id: int, target: Move) -> dict:
+    """调整等待项顺序；只在现有排序值之间重新分配，新入队项的编号仍然最大。"""
+    with database.transaction() as conn:
+        rows = conn.execute(f"SELECT id,config,COALESCE(position,id) AS rank FROM jasna_queue "
+                            f"WHERE owner=? AND submitted IS NULL AND error IS NULL {_ORDER}", (owner,)).fetchall()
+        old = [row["id"] for row in rows]
+        if item_id not in old or (target.before is not None and target.before not in old):
+            raise HTTPException(409, "队列已变化，请重新拖动")
+        if target.before == item_id:
+            return {"ok": True}
+        order = [i for i in old if i != item_id]
+        order.insert(len(order) if target.before is None else order.index(target.before), item_id)
+        for rank, moved in zip([row["rank"] for row in rows], order):
+            conn.execute("UPDATE jasna_queue SET position=? WHERE owner=? AND id=?", (rank, owner, moved))
+        if order[-1] != old[-1]:
+            # 队列结束动作跟随队尾，不能因拖动而丢失或误触发关机。
+            configs = {row["id"]: json.loads(row["config"]) for row in rows}
+            previous, last = configs[old[-1]], configs[order[-1]]
+            last.update(post_export_action=previous.get("post_export_action", "none"),
+                        post_export_command=previous.get("post_export_command", ""))
+            previous.update(post_export_action="none", post_export_command="")
+            for changed in (old[-1], order[-1]):
+                conn.execute("UPDATE jasna_queue SET config=? WHERE owner=? AND id=?",
+                             (json.dumps(configs[changed], ensure_ascii=False), owner, changed))
+    return {"ok": True}
+
+
 def dispatch_one(owner: str) -> None:
     """只领取队首；进程重启后按路径及提交时间核对可能已经送达的请求。"""
     with database.connect() as conn:
-        item = conn.execute("SELECT * FROM jasna_queue WHERE owner=? AND error IS NULL ORDER BY id LIMIT 1",
+        item = conn.execute(f"SELECT * FROM jasna_queue WHERE owner=? AND error IS NULL {_ORDER} LIMIT 1",
                             (owner,)).fetchone()
     if not item:
         return
@@ -122,8 +157,10 @@ def dispatch_one(owner: str) -> None:
                                (time.time(), *key, item["submitted"]))
         if not claimed.rowcount:
             return
-        config = json.loads(item["config"])
-        if conn.execute("SELECT 1 FROM jasna_queue WHERE owner=? AND id>? AND error IS NULL", key).fetchone():
+        # 拖动可能在读取队首后改写了结束动作，领取后重新读取参数。
+        config = json.loads(conn.execute("SELECT config FROM jasna_queue WHERE owner=? AND id=?", key)
+                            .fetchone()["config"])
+        if conn.execute("SELECT 1 FROM jasna_queue WHERE owner=? AND id<>? AND error IS NULL", key).fetchone():
             config.update(post_export_action="none", post_export_command="")
     try:
         source = Path(item["input"])

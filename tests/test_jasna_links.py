@@ -108,6 +108,23 @@ class JasnaLinksTest(unittest.TestCase):
         self.assertFalse(self.source.parent.exists())
         self.assertTrue(self.library.is_dir() and outside.exists())
 
+    def test_copy_counts(self):
+        def counts(owner="lihan"):
+            with patch.object(auth, "current_username", return_value=owner):
+                return self.client.get("/api/jasna/copies")
+        self.assertEqual(self.client.get("/api/jasna/copies").status_code, 401)
+        self.assertEqual(counts("guest").status_code, 403)
+        self.assertEqual(counts().json(), {"copies": {}})
+        for expected in (1, 2):
+            self.assertEqual(self.issue(path=str(self.source)).status_code, 200)
+            self.assertEqual(counts().json(), {"copies": {str(self.source): expected}})
+        self.source.write_bytes(b"replaced file")
+        self.assertEqual(counts().json(), {"copies": {}})
+        self.issue(path=str(self.source))
+        self.assertEqual(counts().json(), {"copies": {str(self.source): 1}})
+        self.source.unlink()
+        self.assertEqual(counts().json(), {"copies": {}})
+
     def test_raw_ranges_permanent_and_signature(self):
         response = self.issue(path=str(self.source))
         self.assertEqual(response.status_code, 200)

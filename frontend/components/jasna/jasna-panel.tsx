@@ -483,6 +483,23 @@ export function JasnaPanel() {
       setStarting(false);
     }
   }
+  async function moveQueued(id: number, before: number | null) {
+    // 先更新页面顺序，再以服务器结果为准。
+    setQueue((old) => {
+      const item = old.find((q) => q.id === id);
+      if (!item) return old;
+      const rest = old.filter((q) => q.id !== id);
+      const index = before === null ? -1 : rest.findIndex((q) => q.id === before);
+      rest.splice(index < 0 ? rest.length : index, 0, item);
+      return rest;
+    });
+    try {
+      await apiFetch(API_PATHS.jasna + "/queue/" + id + "/position", { method: "PUT", body: jsonBody({ before }) });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    await refreshTasks();
+  }
   async function removeQueued(id: number) {
     try {
       await apiFetch(API_PATHS.jasna + "/queue/" + id, { method: "DELETE" });
@@ -511,6 +528,7 @@ export function JasnaPanel() {
         queue={queue}
         selected={selected}
         setSelection={setSelection}
+        moveQueued={moveQueued}
         removeQueued={removeQueued}
         stop={handleStopTask}
         config={config}

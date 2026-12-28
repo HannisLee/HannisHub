@@ -184,6 +184,19 @@ def issue_link(target: LinkTarget, request: Request):
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
+@router.get("/copies")
+def copy_counts(request: Request):
+    """按文件返回直链复制次数；每次复制签发一条票据，文件被替换后重新计数。"""
+    owner = auth.current_username(request.session)
+    if not auth.is_terminal_admin(owner):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    with database.connect() as conn:
+        rows = conn.execute("SELECT path,signature,COUNT(*) AS n FROM jasna_links WHERE owner=? "
+                            "GROUP BY path,signature", (owner,)).fetchall()
+    return {"copies": {row["path"]: row["n"] for row in rows
+                       if tuple(json.loads(row["signature"])) == jasna_manager._output_signature(Path(row["path"]))}}
+
+
 class _PinnedFile(FileResponse):
     """固定本次请求已校验的文件描述符，避免重新按路径打开时发生替换。"""
 

@@ -1,6 +1,7 @@
 import { copyWhenReady } from "../../lib/clipboard";
 import { JasnaDownload, issueDirectLink, type ResultFile } from "./jasna-download";
-import { useEffect, useState } from "react";
+import { PaneExpand, PaneTitle, type PaneView } from "./jasna-dispatch";
+import { useCallback, useEffect, useState } from "react";
 import { API_PATHS, ApiError, apiFetch, jsonBody } from "../../lib/api";
 import { errorMessage, formatBytes } from "../../lib/format";
 import type { FileManagerDirectoryResponse, FileManagerEntry } from "../../lib/types";
@@ -41,6 +42,11 @@ async function readFiles(signal: AbortSignal) {
     )
     .map((e) => ({ ...e, absolute: roots[root] + "/" + e.path }))
     .sort((a, b) => b.modified - a.modified);
+}
+
+async function readCopies(signal?: AbortSignal) {
+  const data = await apiFetch<{ copies: Record<string, number> }>(API_PATHS.jasna + "/copies", { signal });
+  return data.copies;
 }
 
 type FileGroup = { file?: SavedFile; results: ResultFile[] };
@@ -92,6 +98,7 @@ async function collectLinks(results: ResultFile[]) {
 
 export function useJasnaLibrary(uploadRevision: number, tasks: JasnaTaskSummary[], queue: QueuedFile[]) {
   const [files, setFiles] = useState<SavedFile[]>([]);
+  const [copies, setCopies] = useState<Record<string, number>>({});
   const [error, setError] = useState("");
   const [revision, refresh] = useState(0);
   const latest = tasks[0]?.id + "/" + tasks[0]?.status;
@@ -99,8 +106,12 @@ export function useJasnaLibrary(uploadRevision: number, tasks: JasnaTaskSummary[
     const controller = new AbortController();
     const load = async () => {
       try {
-        const result = await readFiles(controller.signal);
+        const [result, counts] = await Promise.all([
+          readFiles(controller.signal),
+          readCopies(controller.signal),
+        ]);
         if (!controller.signal.aborted) {
+          setCopies(counts);
           setFiles(result);
           setError("");
         }
@@ -120,13 +131,18 @@ export function useJasnaLibrary(uploadRevision: number, tasks: JasnaTaskSummary[
       window.clearInterval(timer);
     };
   }, [revision, uploadRevision, latest]);
+  // 复制后只更新次数，不必重新扫描目录；失败时等下次同步。
+  const refreshCopies = useCallback(async () => {
+    const counts = await readCopies().catch(() => null);
+    if (counts) setCopies(counts);
+  }, []);
   const queued = [
     ...tasks.filter((t) => t.status === "running").map((t) => t.input),
     ...queue.map((q) => q.input),
   ];
   const groups = groupFiles(files, tasks, queued);
   const saved = [...groups].filter(([path]) => !queued.includes(path));
-  return { groups, saved, error, refresh, files };
+  return { groups, saved, error, refresh, files, copies, refreshCopies };
 }
 
 export type Library = ReturnType<typeof useJasnaLibrary>;
@@ -140,29 +156,44 @@ export function JasnaLibrary({
   report,
   children,
   uploadCount,
+  view,
+  setView,
 }: {
+  view: PaneView;
+  setView: (view: PaneView) => void;
   children: React.ReactNode;
   uploadCount: number;
   library: Library;
   tasks: JasnaTaskSummary[];
   selected: string[];
-  setSelection: (paths: string[]) => void;
+  setSelection: React.Dispatch<React.SetStateAction<string[]>>;
   history: (id: string) => void;
   report: (message: string) => void;
 }) {
-  const { saved, files, error, refresh } = library;
+  const { saved, files, error, refresh, copies, refreshCopies } = library;
   const [busy, setBusy] = useState("");
   const [versions, setVersions] = useState<Record<string, string>>({});
-  const [copied, setCopied] = useState(new Set<string>());
+  // 默认只展开未复制的分组，复制过的收进下拉。
+  const [opened, setOpened] = useState<Record<number, boolean>>({ 0: true });
   const [message, setMessage] = useState("");
   const [manual, setManual] = useState("");
   const allSelected = saved.length > 0 && selected.length === saved.length;
   const current = (path: string, group: FileGroup) =>
     group.results.find((r) => r.path === versions[path]) ?? group.results[0];
-  const chosen = saved.filter(([path]) => selected.includes(path));
+  const byCopies = new Map<number, Library["saved"]>();
+  for (const row of saved) {
+    const result = current(...row);
+    const times = (result && copies[result.path]) || 0;
+    byCopies.set(times, [...(byCopies.get(times) ?? []), row]);
+  }
+  const sections = [...byCopies].sort(([a], [b]) => a - b);
+  const collapsed = view === "queue";
+  const chosen = sections.flatMap(([, rows]) => rows).filter(([path]) => selected.includes(path));
   const results = chosen.map(([path, group]) => current(path, group)).filter(Boolean);
-  function markCopied(items: ResultFile[]) {
-    setCopied((old) => new Set([...old, ...items.map((r) => r.id ?? r.path)]));
+  // 复制后文件会移入其他分组，同时取消勾选，避免下次误带上。
+  async function markCopied(paths: string[]) {
+    setSelection((old) => old.filter((path) => !paths.includes(path)));
+    await refreshCopies();
   }
   async function copySelected() {
     setBusy("copy");
@@ -172,8 +203,7 @@ export function JasnaLibrary({
       const content = collectLinks(results);
       const success = await copyWhenReady(content);
       const links = await content;
-      if (success) markCopied(results);
-      else setManual(links);
+      if (!success) setManual(links);
       const skipped = chosen.length - results.length;
       setMessage(
         (success ? "已复制" : "请手动复制") +
@@ -182,6 +212,7 @@ export function JasnaLibrary({
           " 条外网直链" +
           (skipped ? "，跳过 " + skipped + " 项未生成成片的文件" : ""),
       );
+      await markCopied(chosen.filter(([path, group]) => current(path, group)).map(([path]) => path));
     } catch (err) {
       setMessage("复制失败，" + errorMessage(err));
     } finally {
@@ -220,120 +251,172 @@ export function JasnaLibrary({
       refresh((n) => n + 1);
     }
   }
-  return (
-    <>
-      <div className="js-line js-section-title js-library-tools">
-        <strong title="~/jasna/file/">
-          普通文件 <b>{saved.length + uploadCount}</b>
-        </strong>
-        <button
-          disabled={!saved.length || !!busy}
-          onClick={() => setSelection(allSelected ? [] : saved.map(([path]) => path))}
-        >
-          {allSelected ? "取消全选" : "全选"}
-        </button>
-        <button onClick={() => refresh((n) => n + 1)}>刷新</button>
-        <button
-          disabled={!results.length || !!busy}
-          title="复制所选文件的外网直链，每行一条"
-          onClick={copySelected}
-        >
-          {busy === "copy" ? "复制中…" : "复制外网直链"}
-        </button>
-        <button disabled={!chosen.length || !!busy} onClick={() => void remove(chosen)}>
-          {busy === "delete" ? "删除中…" : "删除"}
-        </button>
+  function renderRow([path, group]: Library["saved"][number]) {
+    const file = group.file ?? files.find((f) => f.absolute === path);
+    if (!file) return null;
+    const result = current(path, group);
+    const task = tasks.find((t) => t.input === path || t.id === result?.id);
+    const checked = selected.includes(path);
+    const failed = task?.status === "failed" || task?.status === "stopped";
+    return (
+      <div
+        key={path}
+        className="js-item"
+        data-selected={checked}
+        data-stage={failed ? "failed" : group.results.length ? "completed" : undefined}
+      >
+        <div className="js-line js-file-head">
+          <label className="js-pick" title={path}>
+            <input
+              type="checkbox"
+              disabled={!!busy}
+              checked={checked}
+              onChange={() =>
+                setSelection(checked ? selected.filter((s) => s !== path) : [...selected, path])
+              }
+            />
+            <strong>{file.name}</strong>
+          </label>
+          <button
+            title="从服务器删除原片和成片"
+            disabled={!!busy}
+            onClick={() => void remove([[path, group]])}
+          >
+            删除
+          </button>
+        </div>
+        <div className="js-line js-file-meta">
+          <span className="js-stage">
+            {failed
+              ? task.status === "failed"
+                ? "修复失败"
+                : "已停止"
+              : group.results.length
+                ? "修复完成"
+                : "已上传"}
+          </span>
+          <small>
+            {formatBytes(file.size)} ·{" "}
+            {new Date(file.modified * 1000).toLocaleString("zh-CN", {
+              month: "numeric",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </small>
+          {task && <button onClick={() => history(task.id)}>日志</button>}
+        </div>
+        {group.results.length > 1 && (
+          <select
+            className="js-result-select"
+            aria-label="修复版本"
+            value={result.path}
+            disabled={!!busy}
+            onChange={(e) => setVersions({ ...versions, [path]: e.target.value })}
+          >
+            {group.results.map((r) => (
+              <option key={r.path} value={r.path}>
+                {r.path.split("/").pop()}
+              </option>
+            ))}
+          </select>
+        )}
+        {result && (
+          <JasnaDownload
+            key={result.path}
+            id={result.id}
+            filename={result.path}
+            onCopied={() => {
+              setManual("");
+              setMessage("外网直链已复制 · " + file.name);
+              void markCopied([path]);
+            }}
+          />
+        )}
       </div>
-      {message && <small role="status">{message}</small>}
+    );
+  }
+
+  return (
+    <section className="js-pane js-files" data-collapsed={collapsed}>
+      <div className="js-line js-section-title js-library-tools">
+        <PaneTitle
+          name="普通文件"
+          count={saved.length + uploadCount}
+          collapsed={collapsed}
+          toggle={() => setView(collapsed ? "split" : "queue")}
+        />
+        {!collapsed && (
+          <>
+            <button onClick={() => refresh((n) => n + 1)}>刷新</button>
+            <div className="js-line js-batch">
+              <button
+                disabled={!saved.length || !!busy}
+                onClick={() => setSelection(allSelected ? [] : saved.map(([path]) => path))}
+              >
+                {allSelected ? "取消全选" : "全选"}
+              </button>
+              <button
+                disabled={!results.length || !!busy}
+                className="js-batch-copy"
+                title="复制所选文件的外网直链，每行一条"
+                onClick={copySelected}
+              >
+                {busy === "copy" ? "复制中…" : "复制外网直链"}
+              </button>
+              <button disabled={!chosen.length || !!busy} onClick={() => void remove(chosen)}>
+                {busy === "delete" ? "删除中…" : "删除"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+      {message && <small className="js-batch-status" role="status">{message}</small>}
       {manual && (
         <textarea readOnly aria-label="外网直链" value={manual} onFocus={(e) => e.currentTarget.select()} />
       )}
-      {children}
-      <section className="js-library">
+      <div className="js-pane-body">
+        {children}
         {error && <small role="alert">{error}</small>}
-        {saved.map(([path, group]) => {
-          const file = group.file ?? files.find((f) => f.absolute === path);
-          if (!file) return null;
-          const result = current(path, group);
-          const task = tasks.find((t) => t.input === path || t.id === result?.id);
-          const checked = selected.includes(path);
-          const failed = task?.status === "failed" || task?.status === "stopped";
-          return (
-            <div
-              key={path}
-              className="js-item"
-              data-selected={checked}
-              data-stage={failed ? "failed" : group.results.length ? "completed" : undefined}
-            >
-              <div className="js-line js-file-head">
-                <label className="js-pick" title={path}>
-                  <input
-                    type="checkbox"
+        <div className="js-library">
+          {sections.map(([times, rows]) => {
+            const paths = rows.map(([path]) => path);
+            const picked = paths.filter((path) => selected.includes(path)).length;
+            const all = picked === paths.length;
+            return (
+              <section key={times} className="js-copy-group">
+                <div className="js-line js-copy-head">
+                  <button
+                    className="js-pane-title"
+                    aria-expanded={!!opened[times]}
+                    onClick={() => setOpened({ ...opened, [times]: !opened[times] })}
+                  >
+                    <span className="js-caret" aria-hidden="true" />
+                    <strong>
+                      {times ? "已复制 " + times + " 次" : "未复制"} <b>{rows.length}</b>
+                    </strong>
+                    {picked > 0 && <small>已选 {picked}</small>}
+                  </button>
+                  <button
                     disabled={!!busy}
-                    checked={checked}
-                    onChange={() =>
-                      setSelection(checked ? selected.filter((s) => s !== path) : [...selected, path])
+                    onClick={() =>
+                      setSelection(
+                        all
+                          ? selected.filter((path) => !paths.includes(path))
+                          : [...selected, ...paths.filter((path) => !selected.includes(path))],
+                      )
                     }
-                  />
-                  <strong>{file.name}</strong>
-                </label>
-                <button
-                  title="从服务器删除原片和成片"
-                  disabled={!!busy}
-                  onClick={() => void remove([[path, group]])}
-                >
-                  删除
-                </button>
-              </div>
-              <div className="js-line js-file-meta">
-                <span className="js-stage">
-                  {failed
-                    ? task.status === "failed"
-                      ? "修复失败"
-                      : "已停止"
-                    : group.results.length
-                      ? "修复完成"
-                      : "已上传"}
-                </span>
-                <small>
-                  {formatBytes(file.size)} ·{" "}
-                  {new Date(file.modified * 1000).toLocaleString("zh-CN", {
-                    month: "numeric",
-                    day: "numeric",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </small>
-                {task && <button onClick={() => history(task.id)}>日志</button>}
-              </div>
-              {group.results.length > 1 && (
-                <select
-                  className="js-result-select"
-                  aria-label="修复版本"
-                  value={result.path}
-                  disabled={!!busy}
-                  onChange={(e) => setVersions({ ...versions, [path]: e.target.value })}
-                >
-                  {group.results.map((r) => (
-                    <option key={r.path} value={r.path}>
-                      {r.path.split("/").pop()}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {result && (
-                <JasnaDownload
-                  key={result.path}
-                  id={result.id}
-                  filename={result.path}
-                  onCopied={() => markCopied([result])}
-                />
-              )}
-              {result && copied.has(result.id ?? result.path) && <small role="status">外网直链已复制</small>}
-            </div>
-          );
-        })}
-      </section>
-    </>
+                  >
+                    {all ? "取消本组" : "选中本组"}
+                  </button>
+                </div>
+                {opened[times] && rows.map(renderRow)}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+      <PaneExpand full={view === "files"} toggle={() => setView(view === "files" ? "split" : "files")} />
+    </section>
   );
 }

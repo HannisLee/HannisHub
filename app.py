@@ -554,6 +554,14 @@ def jasna_dequeue(item_id: int, request: Request):
     return jasna_queue.remove(owner, item_id)
 
 
+@app.put("/api/jasna/queue/{item_id}/position")
+def jasna_move_queued(item_id: int, request: Request, payload: jasna_queue.Move):
+    owner = current_username(request.session)
+    if not is_terminal_admin(owner):
+        raise HTTPException(403, "Jasna 仅对管理员开放")
+    return jasna_queue.move(owner, item_id, payload)
+
+
 @app.post("/api/jasna/tasks")
 async def jasna_start_task(request: Request):
     username = current_username(request.session)

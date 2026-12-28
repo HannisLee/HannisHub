@@ -105,9 +105,108 @@
   flex-shrink: 0;
 }
 .js-list {
-  flex: 1 0 268px;
+  flex: 1 0 400px;
+  height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.js-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.js-pane > * {
+  flex: none;
+}
+.js-pane[data-collapsed="true"] {
+  flex: none;
+}
+.js-pane[data-collapsed="true"] > :not(.js-section-title) {
+  display: none;
+}
+.js-pane > .js-pane-body {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
-  padding-top: 10px;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+}
+.js-queue button.js-pane-title {
+  flex: 1;
+  min-width: max-content;
+  justify-content: flex-start;
+  background: none;
+  padding: 3px 0;
+}
+.js-section-title .js-pane-title strong,
+.js-pane-title strong {
+  flex: none;
+}
+.js-caret {
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+[aria-expanded="true"] > .js-caret {
+  transform: rotate(45deg) translate(-2px, -2px);
+}
+.js-pane-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.js-queue button.js-pane-expand {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.js-copy-group {
+  margin-bottom: 6px;
+}
+.js-copy-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 0;
+  margin-bottom: 4px;
+  background: var(--color-bg);
+}
+.js-copy-head b {
+  display: inline-block;
+  margin-left: 3px;
+  color: var(--accent);
+}
+.js-queue button.js-grip {
+  flex: none;
+  padding: 3px;
+  background: none;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+}
+.js-wait[data-dragging] {
+  opacity: 0.45;
+}
+.js-wait[data-mark="before"] {
+  box-shadow: 0 -3px 0 var(--accent);
+}
+.js-wait[data-mark="after"] {
+  box-shadow: 0 3px 0 var(--accent);
+}
+.js-wait > div {
+  flex: 1;
+  min-width: 0;
+}
+.js-queue[data-dropping] {
+  outline: 2px dashed var(--accent);
+  outline-offset: -5px;
 }
 .js-list button.js-drop {
   border: 1px solid var(--color-control-border);
@@ -405,8 +504,7 @@
   }
   .js-list {
     flex: none;
-    max-height: 400px;
-    padding: 0;
+    height: 80dvh;
   }
   .js-list button.js-drop {
     height: 80px;
@@ -733,11 +831,6 @@
   background: var(--fill);
   font-size: 12px;
 }
-.js-dispatch {
-  padding-bottom: 8px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--color-border);
-}
 .js-dispatch .js-item {
   min-height: 0;
 }
@@ -814,9 +907,6 @@
   min-width: 100px;
 }
 @media (max-width: 760px) {
-  .js-queue .js-list {
-    max-height: 60dvh;
-  }
   .js-client .js-status button.js-enqueue {
     min-width: 84px;
     padding-inline: 9px;
@@ -845,6 +935,12 @@
 .js-library-tools strong {
   min-width: max-content;
 }
-.js-client .js-library-tools button {
-  padding-inline: 7px;
+.js-batch {
+  flex: 1 0 100%;
+}
+.js-queue .js-batch-copy {
+  flex: 1;
+}
+.js-batch-status {
+  margin-bottom: 8px;
 }
