@@ -38,6 +38,14 @@ PUBLIC_PATHS = {
     "/icon-192.png",
     "/icon-512.png",
     "/icon-maskable-512.png",
+    # 终端 App：页面自带登录框且不含业务数据，安装清单与图标同样会被匿名拉取
+    "/apps/terminal",
+    "/apps/terminal/",
+    "/apps/terminal/app.webmanifest",
+    "/apps/terminal/apple-touch-icon.png",
+    "/apps/terminal/icon-192.png",
+    "/apps/terminal/icon-512.png",
+    "/apps/terminal/icon-maskable-512.png",
 }
 
 _SETTINGS_LOCK = threading.RLock()
@@ -493,7 +501,7 @@ REGULAR_WEBSOCKET_PATHS = {"/api/chat-lobby/ws", "/api/notifications/ws"}
 REGULAR_HOME = "/chat-lobby"
 # 终端账号的默认页面与可访问页面
 TERMINAL_HOME = "/terminal"
-TERMINAL_ACCOUNT_PAGES = {"/terminal", "/settings/users", "/gpu-monitor"}
+TERMINAL_ACCOUNT_PAGES = {"/terminal", "/settings/users", "/gpu-monitor", "/apps"}
 
 
 def _terminal_user_allowed(path: str, method: str, username: str | None = None) -> bool:

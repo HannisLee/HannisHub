@@ -178,6 +178,17 @@ HannisHub/
 - `.webmanifest` 由 `StaticFiles` 返回 `application/manifest+json`。
 - 注意：iOS 主屏幕应用的 Cookie 与 Safari 可能不共享，首次从主屏幕打开时可能需要重新登录一次。
 
+### 手机 App 系列（`/apps/`）
+
+把单个功能做成可独立安装到手机桌面的应用，不影响原有页面。
+
+- `GET /apps/`：安装页，侧栏「App → 手机 App」进入，管理员与终端账号可访问，列出应用并给出 iOS / Android 安装步骤。应用列表在 `frontend/components/apps/app-center.tsx`。
+- `GET /apps/terminal/`：终端 App，静态页面可匿名读取并自带登录框，终端数据仍由会话鉴权。界面为 `frontend/components/apps/terminal-app.tsx` 与 `terminal-screen.tsx`，不复用 `/terminal` 的工作区组件，只调用既有 `/api/auth/*`、`/api/terminal/*` 接口，未新增后端接口，也不改动终端后台。
+- 每个应用在 `frontend/public/apps/<名称>/` 提供自己的 `app.webmanifest`（独立 `id`、`start_url`、`scope`）与图标，并在 `frontend/app/apps/<名称>/layout.tsx` 覆盖根布局的清单、图标和 iOS 标题。清单、图标与页面路径必须加入 `PUBLIC_PATHS`。图标由 `scripts/build_pwa_icons.py` 一并生成。
+- 终端 App 默认字号 16px，可在 12–24px 调整并保存在本机；打开后先显示列表，由用户选择新建或接入，因为同一终端的所有连接共用一个 PTY 尺寸。返回键依次关闭面板、回到列表、退出。
+- Android 需通过 HTTPS 安装。HannisHub 的安装范围 `/` 包含 `/apps/`，已安装 HannisHub 的 Chrome 可能不再提示安装子应用。
+- 回归测试：`scripts/e2e/terminal_app.test.cjs`（只连接隔离测试 Hub）与 `tests/test_pwa_assets.py`。
+
 ## 统一 Dashboard 前端架构（frontend/）
 
 前端使用根目录唯一的 Next.js + React + TypeScript 工程，不为每个子服务建立独立 React 应用。所有界面使用 `app/globals.css` 中从 `design.md` 落地的 CSS tokens：暖黑背景、暖白文字、衬线 display 标题、无阴影低对比边框卡片、浅色主按钮、8px 间距网格和响应式侧栏。

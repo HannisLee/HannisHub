@@ -20,14 +20,21 @@ export interface NavGroup {
 /** 管理员与普通账号登录后的默认页面 */
 export const ADMIN_HOME = "/terminal";
 export const REGULAR_HOME = "/chat-lobby";
-/** 终端账号（绑定了本机 Linux 用户）只能使用终端、集群 GPU 监控与修改自己的密码 */
+/** 终端账号（绑定了本机 Linux 用户）只能使用终端、手机 App 安装页、集群 GPU 监控与修改自己的密码 */
 export const TERMINAL_HOME = "/terminal";
-const TERMINAL_PAGES = [TERMINAL_HOME, "/settings/users", "/gpu-monitor"];
+const TERMINAL_PAGES = [TERMINAL_HOME, "/settings/users", "/gpu-monitor", "/apps"];
 
 /** 账号角色：与后端 /api/auth/status 的 role 一致 */
 export type AccountRole = "admin" | "terminal" | "regular";
 
 export const navigation: NavGroup[] = [
+  {
+    id: "apps",
+    label: "App",
+    items: [
+      { href: "/apps", label: "手机 App", icon: "phone", adminOnly: true },
+    ],
+  },
   {
     id: "chatworld",
     label: "聊天大厅",

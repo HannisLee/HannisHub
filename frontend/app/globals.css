@@ -2489,3 +2489,16 @@ html:has(.terminal-page), body:has(.terminal-page) { height: 100%; overflow: hid
   .terminal-commandbar { flex-wrap: wrap; gap: 6px; padding: 6px; }
   .terminal-command-list { order: 1; flex-basis: 100%; }
 }
+
+/* 手机 App 安装页 */
+.app-center { display: grid; gap: var(--space-6); }
+.app-center-list { margin: 0; padding: 0; border-block: 1px solid var(--color-divider); list-style: none; }
+.app-center-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-4) 0; }
+.app-center-list li + li { border-top: 1px solid var(--color-divider); }
+.app-center-list li > div:first-of-type { display: grid; min-width: 180px; flex: 1; }
+.app-center-list span, .app-center-message { color: var(--color-text-secondary); font-size: 14px; }
+.app-center-message { margin: 0; overflow-wrap: anywhere; }
+.app-center-actions { display: flex; gap: var(--space-2); }
+.app-center-guides { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-6); }
+.app-center-guides h2 { margin: 0 0 var(--space-2); font-size: 16px; }
+.install-steps { display: grid; gap: var(--space-1); margin: 0; padding-left: 1.4em; color: var(--color-text-secondary); font-size: 15px; }

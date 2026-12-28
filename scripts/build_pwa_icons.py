@@ -29,7 +29,7 @@ def _thick_line(draw: ImageDraw.ImageDraw, p1, p2, width: float, color) -> None:
         draw.ellipse([x - r, y - r, x + r, y + r], fill=color)
 
 
-def _render(size: int, *, frame: bool, pad: float, full_bleed: bool) -> Image.Image:
+def _render(size: int, *, frame: bool, pad: float, full_bleed: bool, terminal: bool = False) -> Image.Image:
     """按 64 单位的 SVG 坐标系绘制图标。
 
     frame：是否绘制圆角外框；pad：图形四周留白比例；full_bleed：背景是否铺满整个正方形。
@@ -50,6 +50,12 @@ def _render(size: int, *, frame: bool, pad: float, full_bleed: bool) -> Image.Im
         )
 
     stroke = 8 * scale
+    if terminal:
+        # 终端 App：提示符「>_」，与 HannisHub 的 H 图标区分
+        _thick_line(draw, (t(17), t(20)), (t(30), t(32)), stroke, CREAM)
+        _thick_line(draw, (t(30), t(32)), (t(17), t(44)), stroke, CREAM)
+        _thick_line(draw, (t(36), t(45)), (t(48), t(45)), stroke, RED)
+        return img.resize((size, size), Image.LANCZOS)
     _thick_line(draw, (t(18), t(16)), (t(18), t(48)), stroke, RED)
     _thick_line(draw, (t(46), t(16)), (t(46), t(48)), stroke, RED)
     _thick_line(draw, (t(18), t(32)), (t(46), t(32)), stroke, RED)
@@ -58,11 +64,12 @@ def _render(size: int, *, frame: bool, pad: float, full_bleed: bool) -> Image.Im
 
 
 def main() -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    _render(192, frame=True, pad=0, full_bleed=False).save(OUT_DIR / "icon-192.png", optimize=True)
-    _render(512, frame=True, pad=0, full_bleed=False).save(OUT_DIR / "icon-512.png", optimize=True)
-    _render(512, frame=False, pad=0.2, full_bleed=True).save(OUT_DIR / "icon-maskable-512.png", optimize=True)
-    _render(180, frame=False, pad=0.12, full_bleed=True).save(OUT_DIR / "apple-touch-icon.png", optimize=True)
+    for out_dir, terminal in ((OUT_DIR, False), (OUT_DIR / "apps" / "terminal", True)):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _render(192, frame=True, pad=0, full_bleed=False, terminal=terminal).save(out_dir / "icon-192.png", optimize=True)
+        _render(512, frame=True, pad=0, full_bleed=False, terminal=terminal).save(out_dir / "icon-512.png", optimize=True)
+        _render(512, frame=False, pad=0.2, full_bleed=True, terminal=terminal).save(out_dir / "icon-maskable-512.png", optimize=True)
+        _render(180, frame=False, pad=0.12, full_bleed=True, terminal=terminal).save(out_dir / "apple-touch-icon.png", optimize=True)
     print(f"已生成图标到 {OUT_DIR}")
 
 

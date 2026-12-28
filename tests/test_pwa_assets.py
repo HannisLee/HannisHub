@@ -12,6 +12,9 @@ PWA_PUBLIC_FILES = {
     "/icon-192.png": "icon-192.png",
     "/icon-512.png": "icon-512.png",
     "/icon-maskable-512.png": "icon-maskable-512.png",
+    **{f"/apps/terminal/{name}": f"apps/terminal/{name}" for name in (
+        "app.webmanifest", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
+    )},
 }
 
 
@@ -33,9 +36,14 @@ class PwaAssetsTest(unittest.TestCase):
 
     def test_anonymous_reads_are_not_redirected_to_login(self):
         with patch("core.auth.current_username", return_value=None):
-            for path in ["/manifest.webmanifest", *PWA_PUBLIC_FILES]:
+            for path in ["/manifest.webmanifest", "/apps/terminal/", *PWA_PUBLIC_FILES]:
                 response = self.client.get(path, follow_redirects=False)
                 self.assertEqual(response.status_code, 200, path)
+
+    def test_app_center_requires_login(self):
+        with patch("core.auth.current_username", return_value=None):
+            response = self.client.get("/apps/", headers={"Accept": "text/html"}, follow_redirects=False)
+            self.assertEqual(response.status_code, 307)
 
     def test_icon_files_exist_in_public_dir(self):
         public_dir = ROOT_DIR / "frontend" / "public"
