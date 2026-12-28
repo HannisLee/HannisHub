@@ -170,6 +170,14 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await expectOrder(["不处理.mp4", "第二个.mp4"]);
     await row("不处理.mp4").locator(".js-grip").press("ArrowDown");
     await expectOrder(["第二个.mp4", "不处理.mp4"]);
+    // 置顶按钮把等待项移到最前，队首不可再置顶，等待项不再提供移出按钮。
+    await row("不处理.mp4").getByText("置顶").click();
+    await expectOrder(["不处理.mp4", "第二个.mp4"]);
+    await page.waitForFunction(() => document.querySelector(".js-wait")?.textContent.includes("不处理.mp4"));
+    assert.ok(await row("不处理.mp4").getByText("置顶").isDisabled());
+    await row("第二个.mp4").getByText("置顶").click();
+    await expectOrder(["第二个.mp4", "不处理.mp4"]);
+    assert.equal(await dispatch.getByText("移出").count(), 0);
     // 两区默认各占约一半，可分别占满或收起。
     const height = async (selector) => (await queue.locator(selector).boundingBox()).height;
     assert.ok(Math.abs((await height(".js-dispatch")) - (await height(".js-files"))) < 3);
@@ -238,8 +246,12 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await page.unroute(api + "/queue");
     await library.getByRole("checkbox", { name: "新增.mp4" }).first().check();
     await enqueue.click();
-    await dispatch.locator(".js-wait").filter({ hasText: "新增.mp4" }).getByText("移出").click();
-    await dispatch.locator(".js-wait").filter({ hasText: "不处理.mp4" }).getByText("移出").click();
+    await row("新增.mp4").waitFor();
+    for (const item of await waiting()) {
+      if (item.input.endsWith("第二个.mp4")) continue;
+      const removed = await page.request.delete(api + "/queue/" + item.id, { headers: { Origin: origin } });
+      assert.equal(removed.status(), 200);
+    }
     await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
     await page.reload();
     await dispatch.getByText("第二个.mp4").waitFor();

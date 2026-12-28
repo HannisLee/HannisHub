@@ -199,9 +199,17 @@ export function JasnaDispatch({
                   {item.error || (item.submitted ? "正在启动" : "等待处理")} · {item.profile}
                 </small>
               </div>
-              <button disabled={item.submitted !== null} onClick={() => removeQueued(item.id)}>
-                移出
-              </button>
+              {movable && (
+                <button
+                  disabled={index === 0}
+                  title="移到等待项最前，当前任务完成后处理"
+                  onClick={() => move(item.id, waiting[0])}
+                >
+                  置顶
+                </button>
+              )}
+              {/* 失败项不会再执行，且会阻止同一文件重新入队，需要保留清理入口。 */}
+              {item.error && <button onClick={() => removeQueued(item.id)}>移出</button>}
             </div>
           );
         })}
