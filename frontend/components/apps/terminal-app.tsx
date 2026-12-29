@@ -28,12 +28,26 @@ function errorText(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
 }
 
+/** 按手机屏幕短边换算的界面倍率：390px 宽为 1，更宽的手机等比放大；键盘弹出和横屏不影响结果 */
+function uiScale(): number {
+  if (!navigator.maxTouchPoints) return 1;
+  const { width, height } = window.screen;
+  const scale = Math.min(1.4, Math.max(1, Math.min(width, height) / 390));
+  // 安卓浏览器的「桌面版网站」会把页面排得比屏幕宽再缩小显示，按比例补回来
+  const shrunk = width < height ? window.innerWidth / width : 1;
+  return shrunk > 1.2 ? scale * shrunk : scale;
+}
+
+function defaultFontSize(): number {
+  return Math.min(FONT_MAX, Math.round(FONT_DEFAULT * uiScale()));
+}
+
 function readFontSize(): number {
   try {
     const value = Number(window.localStorage.getItem(FONT_KEY));
-    return value >= FONT_MIN && value <= FONT_MAX ? value : FONT_DEFAULT;
+    return value >= FONT_MIN && value <= FONT_MAX ? value : defaultFontSize();
   } catch {
-    return FONT_DEFAULT;
+    return defaultFontSize();
   }
 }
 
@@ -53,6 +67,7 @@ function useVisibleViewport() {
     // iOS 主屏幕应用收起键盘后上报的高度和偏移可能残留，此时直接占满整屏
     const iosApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
     const update = () => {
+      root.style.setProperty("--u", `${uiScale()}px`);
       const height = view?.height ?? window.innerHeight;
       // 键盘已遮住底部横条时，不再为它留白
       const keyboard = window.innerHeight - height > 120;
@@ -429,6 +444,7 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
             {sessions === null ? <p role="status">正在读取…</p> : sessions.length ? <><h2>接入已有终端</h2>{sessionList}</> : <p>现在没有打开的终端。</p>}
             {commandList}
             <button type="button" className="tapp-button is-quiet" onClick={() => void onLogout()}>退出登录</button>
+            <p className="tapp-device">屏幕 {window.screen.width}×{window.screen.height}，页面宽 {window.innerWidth}，像素比 {Math.round(window.devicePixelRatio * 100) / 100}</p>
           </div>
           <InstallHint />
         </div>
