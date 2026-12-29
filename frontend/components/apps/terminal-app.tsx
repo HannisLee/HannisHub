@@ -8,8 +8,8 @@ import { useMobilePlatform, useStandalone } from "../../lib/pwa";
 import type { AuthStatus, TerminalCommandGroup, TerminalCommandGroupList, TerminalSession, TerminalSessionList } from "../../lib/types";
 import { Icon } from "../ui/icon";
 import { ShellContext, type ShellInfo } from "../layout/shell-context";
+import { PromptPad } from "../prompts/prompt-float";
 import { InstallSteps } from "./install-steps";
-import { PromptBubble } from "./prompt-bubble";
 import type { TerminalScreenHandle } from "./terminal-screen";
 
 const TerminalScreen = dynamic(() => import("./terminal-screen"), { ssr: false });
@@ -17,11 +17,11 @@ const TerminalScreen = dynamic(() => import("./terminal-screen"), { ssr: false }
 const FONT_KEY = "hannishub_terminal_app_font";
 const KEYS_KEY = "hannishub_terminal_app_keys";
 const FONT_MIN = 12;
-const FONT_MAX = 24;
-const FONT_DEFAULT = 16;
+const FONT_MAX = 28;
+const FONT_DEFAULT = 18;
 const REFRESH_MS = 30_000;
 
-type Panel = "switch" | "menu" | "prompt" | "text";
+type Panel = "switch" | "menu" | "text";
 interface InstallPromptEvent extends Event { prompt: () => Promise<unknown> }
 
 function errorText(reason: unknown, fallback: string): string {
@@ -50,12 +50,16 @@ function useVisibleViewport() {
   useEffect(() => {
     const view = window.visualViewport;
     const root = document.documentElement;
+    // iOS 主屏幕应用收起键盘后上报的高度和偏移可能残留，此时直接占满整屏
+    const iosApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
     const update = () => {
       const height = view?.height ?? window.innerHeight;
-      root.style.setProperty("--tapp-height", `${height}px`);
-      root.style.setProperty("--tapp-top", `${view?.offsetTop ?? 0}px`);
       // 键盘已遮住底部横条时，不再为它留白
-      root.classList.toggle("tapp-keyboard", window.innerHeight - height > 120);
+      const keyboard = window.innerHeight - height > 120;
+      const full = iosApp && !keyboard;
+      root.style.setProperty("--tapp-height", full ? "100vh" : `${height}px`);
+      root.style.setProperty("--tapp-top", `${full ? 0 : view?.offsetTop ?? 0}px`);
+      root.classList.toggle("tapp-keyboard", keyboard);
     };
     update();
     view?.addEventListener("resize", update);
@@ -349,7 +353,6 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
   function sendPrompt(text: string) {
     // 与电脑端一致：合并为单行，避免换行提前触发提交
     handle.current?.paste(singleLinePromptText(text), true);
-    setPanel(null);
   }
 
   async function pasteClipboard() {
@@ -358,8 +361,7 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
       const text = await navigator.clipboard.readText();
       if (text) handle.current?.paste(text);
     } catch {
-      // 浏览器拒绝读取剪贴板时，改为在提示词框里手动粘贴
-      setPanel("prompt");
+      setError("浏览器不允许读取剪贴板，请长按底部输入框粘贴");
     }
   }
 
@@ -449,8 +451,10 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
           </ul>
         </Sheet>
       ) : null}
-      {currentId && (!panel || panel === "prompt") ? (
-        <PromptBubble open={panel === "prompt"} ready={connected} onToggle={() => setPanel(panel === "prompt" ? null : "prompt")} onSend={sendPrompt} />
+      {currentId ? (
+        <section className="tapp-dock" aria-label="提示词输入">
+          <PromptPad bar extraAction={{ label: "发送", title: "发送到当前终端并回车", disabled: !connected, clearAfterRun: true, primary: true, onRun: sendPrompt }} />
+        </section>
       ) : null}
       {currentId && panel === "text" ? <TextSheet text={snapshot} onClose={() => setPanel(null)} /> : null}
     </>

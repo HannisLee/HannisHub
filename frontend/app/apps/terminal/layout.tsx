@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   description: "手机专用的 HannisHub 终端",
   applicationName: "掌上终端",
   manifest: "/apps/terminal/app.webmanifest",
-  appleWebApp: { capable: true, title: "掌上终端", statusBarStyle: "black" },
+  appleWebApp: { capable: true, title: "掌上终端", statusBarStyle: "black-translucent" },
   icons: {
     icon: [{ url: "/apps/terminal/icon-192.png", type: "image/png", sizes: "192x192" }],
     apple: "/apps/terminal/apple-touch-icon.png",
@@ -19,7 +19,7 @@ export const viewport: Viewport = {
   themeColor: "#141413",
   width: "device-width",
   initialScale: 1,
-  // 底部按键栏自行避让 iPhone 横条；安卓键盘弹出时直接压缩页面高度
+  // 界面延伸到状态栏与底部横条之下，由样式避让安全区；底部输入栏自行避让 iPhone 横条；安卓键盘弹出时直接压缩页面高度
   viewportFit: "cover",
   interactiveWidget: "resizes-content",
 };

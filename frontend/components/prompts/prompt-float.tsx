@@ -67,13 +67,15 @@ interface PromptPadProps {
   autoFocus?: boolean;
   className?: string;
   onEscape?: () => void;
+  /** 手机底部横条：输入框随内容增高，不提供复制与归档，也不自动写剪贴板或弹出键盘 */
+  bar?: boolean;
 }
 
 /**
  * 提示词编辑区：输入框 + 复制 / 归档，浮动面板与终端分组停靠面板共用。
  * 草稿实时写入 localStorage，两种形态之间切换不丢内容。
  */
-export function PromptPad({ extraAction = null, autoFocus = false, className = "", onEscape }: PromptPadProps) {
+export function PromptPad({ extraAction = null, autoFocus = false, className = "", onEscape, bar = false }: PromptPadProps) {
   // 终端账号不开放提示词归档库，语音按附加权限开放，转英文对所有账号开放
   const shell = useShell();
   const archiveEnabled = shell?.role !== "terminal";
@@ -105,6 +107,15 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
   const locked = voiceLocked || translating;
 
   useEffect(() => { textRef.current = text; }, [text]);
+
+  // 横条形态按内容增高，上限由样式的 max-height 控制
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!bar || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+    if (recording) el.scrollTop = el.scrollHeight;
+  }, [bar, text, recording]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -166,18 +177,20 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       // 复制须在点击瞬间预约；只有完整转写成功才兑现，否则不改动剪贴板
       let resolveCopy: (value: string) => void = () => undefined;
       let rejectCopy: (reason: Error) => void = () => undefined;
-      const copied = copyWhenReady(new Promise<string>((resolve, reject) => { resolveCopy = resolve; rejectCopy = reject; }));
+      const copied = bar ? null : copyWhenReady(new Promise<string>((resolve, reject) => { resolveCopy = resolve; rejectCopy = reject; }));
       try {
         const result = session ? await session.stop() : { text: "", engine: "" as const, hadError: false, complete: false };
         if (!aliveRef.current) return;
         const finalLive = result.text.trim();
         if (finalLive) update(composeVoiceDraft(finalLive));
-        if (finalLive && result.complete) {
+        if (finalLive && result.complete && !copied) {
+          showMessage("转写完成");
+        } else if (finalLive && result.complete) {
           resolveCopy(singleLinePromptText(textRef.current));
           const ok = await copied;
           if (aliveRef.current) showMessage(ok ? "已复制完整转写" : "请手动复制：浏览器拦截了自动复制", !ok);
         } else if (finalLive) {
-          showMessage("完整转写失败，已保留滚动文本，未自动复制", true);
+          showMessage(bar ? "完整转写失败，已保留滚动文本" : "完整转写失败，已保留滚动文本，未自动复制", true);
         } else if (!result.hadError) {
           showMessage("未检测到有效语音");
         }
@@ -281,7 +294,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       setDeleted("");
       showMessage("已恢复");
     }
-    textareaRef.current?.focus();
+    if (!bar) textareaRef.current?.focus();
   }
 
   function blockProvisionalCopy(event: SyntheticEvent) {
@@ -339,6 +352,8 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       setDeleted(text);
       update("");
     }
+    // 收起键盘，露出终端输出
+    if (bar) textareaRef.current?.blur();
     if (result) showMessage(result);
   }
 
@@ -367,6 +382,8 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
     <div className={`prompt-pad ${className}`.trim()} onKeyDown={onKeyDown}>
       <textarea
         ref={textareaRef}
+        rows={bar ? 1 : undefined}
+        aria-label="提示词"
         className="prompt-float-input"
         value={text}
         onChange={event => { if (!locked) update(event.target.value); }}
@@ -379,7 +396,7 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
       />
       <div className="prompt-float-actions">
         <span className={`prompt-float-status${error && !voiceStatusText ? " is-error" : ""}`} role="status" title={voiceStatusText || message || undefined}>
-          {voiceStatusText || message || (text ? `${text.length} 字` : "")}
+          {voiceStatusText || message || (text && !bar ? `${text.length} 字` : "")}
         </span>
         <Button
           variant="secondary"
@@ -406,19 +423,20 @@ export function PromptPad({ extraAction = null, autoFocus = false, className = "
         </Button>
         {voiceEnabled ? <Button
           variant={recording ? "danger" : "secondary"}
+          className="prompt-pad-voice"
           size="sm"
           onClick={() => void toggleVoice()}
           disabled={voiceBusy || translating || archiving}
           title={recording ? "停止实时语音输入" : "开始实时语音输入（追加到当前内容）"}
         >
-          {recording ? "停止" : "语音"}
+          {bar ? <Icon name="asr" /> : null}{recording ? "停止" : "语音"}
         </Button> : null}
         {extraAction ? (
           <Button variant={extraAction.primary ? "primary" : "secondary"} size="sm" onClick={runExtra} disabled={extraAction.disabled || locked} title={extraAction.title}>{extraAction.label}</Button>
         ) : null}
-        <Button variant="secondary" size="sm" onClick={copy} disabled={locked}>复制</Button>
+        {bar ? null : <Button variant="secondary" size="sm" onClick={copy} disabled={locked}>复制</Button>}
         {/* 终端账号无权访问提示词归档库，只保留草稿与复制 */}
-        {archiveEnabled ? <Button variant={extraAction?.primary ? "secondary" : "primary"} size="sm" onClick={() => void archive()} disabled={archiving || locked}>{archiving ? "归档中…" : "归档"}</Button> : null}
+        {archiveEnabled && !bar ? <Button variant={extraAction?.primary ? "secondary" : "primary"} size="sm" onClick={() => void archive()} disabled={archiving || locked}>{archiving ? "归档中…" : "归档"}</Button> : null}
       </div>
     </div>
   );

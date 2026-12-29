@@ -85,7 +85,7 @@ const shotDir = process.env.SHOT_DIR;
     console.log("PASS 拖动分隔条调整列宽");
 
     // 停靠提示词：进入空的右下分组
-    await page.locator(".terminal-prompt-dock").click();
+    await page.locator('.terminal-prompt-dock[title*="提示词"]').click();
     await page.waitForSelector(".terminal-prompt-slot:not([hidden]) textarea");
     assert.equal(await page.locator(".prompt-float-bubble").count(), 0, "停靠后不显示浮动按钮");
     await page.locator(".terminal-prompt-slot textarea").fill("echo PROMPT_\\\n  PASTED");
@@ -119,7 +119,7 @@ const shotDir = process.env.SHOT_DIR;
     assert.equal(await page.locator(".terminal-tab").count(), 4);
     await shot("layout-3x1");
     // 收回提示词后再缩为单分组
-    await page.locator(".terminal-prompt-dock").click();
+    await page.locator('.terminal-prompt-dock[title*="提示词"]').click();
     await page.waitForSelector(".prompt-float-bubble");
     await page.locator(".terminal-layout-button").click();
     await page.locator(".terminal-layout-cell").nth(0).click();

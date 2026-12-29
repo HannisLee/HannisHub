@@ -79,9 +79,16 @@ export default function TerminalScreen({ sessionId, fontSize, onStatus, onEnded,
       cursorBlink: true,
       scrollback: 5000,
     });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
     term.open(host);
+    // FitAddon 固定为滚动条预留 15px，手机滚动条不占位，这里按实际字宽把列数补满整屏
+    const fit = () => {
+      fitAddon.fit();
+      const cell = (host.querySelector(".xterm-screen")?.clientWidth ?? 0) / term.cols;
+      const cols = cell > 0 ? Math.floor(host.clientWidth / cell) : 0;
+      if (cols > term.cols) term.resize(cols, term.rows);
+    };
     termRef.current = term;
 
     let socket: WebSocket | null = null;
@@ -101,7 +108,7 @@ export default function TerminalScreen({ sessionId, fontSize, onStatus, onEnded,
       window.clearTimeout(fitTimer);
       fitTimer = window.setTimeout(() => {
         if (disposed || document.hidden || !host.clientWidth || !host.clientHeight) return;
-        fit.fit();
+        fit();
         send({ type: "resize", cols: term.cols, rows: term.rows });
       }, 80);
     };
@@ -125,7 +132,7 @@ export default function TerminalScreen({ sessionId, fontSize, onStatus, onEnded,
         // 服务端会回放输出缓冲，先清屏避免内容重复
         term.reset();
         // 必须在回放到达前定好列数，否则内容先按默认 80 列解析，再缩窄会错位
-        if (host.clientWidth && host.clientHeight) fit.fit();
+        if (host.clientWidth && host.clientHeight) fit();
         scheduleFit();
         callbacks.current.onStatus(true);
       };
