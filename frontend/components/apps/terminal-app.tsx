@@ -28,18 +28,33 @@ function errorText(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
 }
 
+/**
+ * 单独调校的手机：按屏幕物理像素识别，与系统「显示大小」无关。
+ * width 是界面按多宽来排版，越小界面越大；未列出的手机按 390 排版。
+ */
+const TUNED_PHONES = [{ short: 1200, long: 2608, width: 335 }];
+
+function tunedWidth(): number | null {
+  const { width, height } = window.screen;
+  const ratio = window.devicePixelRatio;
+  const near = (value: number, target: number) => Math.abs(value * ratio - target) <= target * 0.02;
+  return TUNED_PHONES.find(item => near(Math.min(width, height), item.short) && near(Math.max(width, height), item.long))?.width ?? null;
+}
+
 /** 按手机屏幕短边换算的界面倍率：390px 宽为 1，更宽的手机等比放大；键盘弹出和横屏不影响结果 */
-function uiScale(): number {
+function uiScale(tuned = true): number {
   if (!navigator.maxTouchPoints) return 1;
   const { width, height } = window.screen;
-  const scale = Math.min(1.4, Math.max(1, Math.min(width, height) / 390));
+  const own = tuned ? tunedWidth() : null;
+  const scale = own ? Math.min(width, height) / own : Math.min(1.4, Math.max(1, Math.min(width, height) / 390));
   // 安卓浏览器的「桌面版网站」会把页面排得比屏幕宽再缩小显示，按比例补回来
   const shrunk = width < height ? window.innerWidth / width : 1;
   return shrunk > 1.2 ? scale * shrunk : scale;
 }
 
 function defaultFontSize(): number {
-  return Math.min(FONT_MAX, Math.round(FONT_DEFAULT * uiScale()));
+  // 终端字号不跟随单机放大，否则每行字数太少
+  return Math.min(FONT_MAX, Math.round(FONT_DEFAULT * uiScale(false)));
 }
 
 function readFontSize(): number {

@@ -187,7 +187,7 @@ HannisHub/
 - 每个应用在 `frontend/public/apps/<名称>/` 提供自己的 `app.webmanifest`（独立 `id`、`start_url`、`scope`）与图标，并在 `frontend/app/apps/<名称>/layout.tsx` 覆盖根布局的清单、图标和 iOS 标题。清单、图标与页面路径必须加入 `PUBLIC_PATHS`。图标由 `scripts/build_pwa_icons.py` 一并生成。
 - 终端 App 在系统中显示为「掌上终端」，与 HannisHub 区分。终端下方固定提示词横条，复用电脑端 `PromptPad` 的 `bar` 形态：上方输入框，下方一行为删除、转英文、语音（加大）、发送，不提供复制与归档，语音结束也不自动写剪贴板。「发送」合并为单行并回车。横条占位高度固定，输入框增高时向上覆盖终端，不改变 PTY 行数；键盘弹出时停在键盘上方。按键栏默认隐藏，可在菜单中打开。
 - 界面延伸到 iOS 状态栏与底部横条之下（`black-translucent` + `viewport-fit=cover`），由样式避让安全区；终端列数按实际字宽补满屏幕宽度，不预留滚动条。
-- 终端 App 界面尺寸以 CSS 变量 `--u` 为单位，按手机屏幕短边相对 390px 等比放大（1–1.4 倍），首页与登录页使用更大的字号和卡片，首页底部显示屏幕参数便于单机微调。
+- 终端 App 界面尺寸以 CSS 变量 `--u` 为单位，按手机屏幕短边相对 390px 等比放大（1–1.4 倍），首页与登录页使用更大的字号和卡片，首页底部显示屏幕参数便于单机微调。`TUNED_PHONES`（`terminal-app.tsx`）按物理像素识别单独调校的手机，目前有 2608×1200（按 335px 宽排版），终端字号不随单机放大。
 - 终端 App 默认字号 18px（同样随屏幕宽度放大），可在 12–28px 调整并保存在本机；打开后先显示列表，由用户选择新建或接入，因为同一终端的所有连接共用一个 PTY 尺寸。返回键依次关闭面板、回到列表、退出。
 - Android 需通过 HTTPS 安装。HannisHub 的安装范围 `/` 包含 `/apps/`，已安装 HannisHub 的 Chrome 可能不再提示安装子应用。
 - 回归测试：`scripts/e2e/terminal_app.test.cjs`（只连接隔离测试 Hub）与 `tests/test_pwa_assets.py`。

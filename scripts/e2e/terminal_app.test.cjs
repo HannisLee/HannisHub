@@ -124,14 +124,15 @@ const base = `http://127.0.0.1:${port}`;
     await page.getByRole("heading", { name: "接入已有终端" }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/apps/terminal/");
     await shot("home-list");
-    for (const [w, h] of [[360, 780], [390, 844], [430, 932]]) {
-      const phone = await browser.newContext({ ...devices["Pixel 7"], viewport: { width: w, height: h }, screen: { width: w, height: h }, storageState: await context.storageState() });
+    // 后两组是 2608×1200 手机在不同「显示大小」下的页面尺寸，使用单独调校的 335 宽排版
+    for (const [w, h, dpr, layoutWidth] of [[360, 780, 3, 390], [390, 844, 3, 390], [430, 932, 3, 390], [400, 869, 3, 335], [480, 1043, 2.5, 335]]) {
+      const phone = await browser.newContext({ ...devices["Pixel 7"], deviceScaleFactor: dpr, viewport: { width: w, height: h }, screen: { width: w, height: h }, storageState: await context.storageState() });
       const other = await phone.newPage();
       await other.goto(`${base}/apps/terminal/`);
       await other.locator(".tapp-home .tapp-list button").first().waitFor();
       const layout = await other.evaluate(() => ({ overflow: document.querySelector(".tapp-scroll").scrollWidth - window.innerWidth, title: parseFloat(getComputedStyle(document.querySelector(".tapp-home h1")).fontSize) }));
       assert.ok(layout.overflow <= 0, `${w} 宽时首页横向溢出`);
-      assert.ok(Math.abs(layout.title - 44 * Math.max(1, w / 390)) < 0.5, `${w} 宽时标题 ${layout.title}`);
+      assert.ok(Math.abs(layout.title - 44 * Math.max(1, w / layoutWidth)) < 0.5, `${w} 宽时标题 ${layout.title}`);
       if (process.env.SHOTS) await other.screenshot({ path: `${process.env.SHOTS}/home-${w}.png` });
       await other.locator(".tapp-home .tapp-list button").first().tap();
       await other.locator(".tapp-title svg").waitFor();
@@ -142,7 +143,7 @@ const base = `http://127.0.0.1:${port}`;
       if (process.env.SHOTS) await other.screenshot({ path: `${process.env.SHOTS}/term-${w}.png` });
       await phone.close();
     }
-    console.log("PASS 360 / 390 / 430 宽度适配");
+    console.log("PASS 360 / 390 / 430 宽度与 2608×1200 单机适配");
     await page.reload();
     await page.locator(".tapp-list button").first().tap();
     await output("PASTE_55");
