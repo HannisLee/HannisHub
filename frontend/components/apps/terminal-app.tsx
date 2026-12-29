@@ -80,6 +80,7 @@ function useVisibleViewport() {
     const iosApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
     const update = () => {
       root.style.setProperty("--u", `${uiScale()}px`);
+      root.style.setProperty("--v", `${uiScale(false)}px`);
       // 安卓开启「桌面版网站」时忽略 viewport 声明，按 980px 宽排版再缩小显示，输入时还会自动放大局部。
       // 此时让应用贴合当前可见区域，并放大回手机宽度：无论浏览器缩放到多少都正好铺满
       const wide = !!view && !iosApp && navigator.maxTouchPoints > 0 && window.innerWidth > window.screen.width * 1.05;
@@ -464,7 +465,6 @@ function Workspace({ admin, onLogout }: { admin: boolean; onLogout: () => Promis
             {sessions === null ? <p role="status">正在读取…</p> : sessions.length ? <><h2>接入已有终端</h2>{sessionList}</> : <p>现在没有打开的终端。</p>}
             {commandList}
             <button type="button" className="tapp-button is-quiet" onClick={() => void onLogout()}>退出登录</button>
-            <p className="tapp-device">屏幕 {window.screen.width}×{window.screen.height}，页面宽 {window.innerWidth}，像素比 {Math.round(window.devicePixelRatio * 100) / 100}</p>
           </div>
           <InstallHint />
         </div>

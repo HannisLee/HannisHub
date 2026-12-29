@@ -37,7 +37,7 @@ const base = `http://127.0.0.1:${port}`;
     await page.getByRole("button", { name: "新建终端" }).waitFor();
     await page.getByText("现在没有打开的终端。").waitFor();
     const primary = await page.getByRole("button", { name: "新建终端" }).boundingBox();
-    assert.ok(primary.height >= 76, `首页主按钮高度 ${primary.height}`);
+    assert.ok(primary.height >= 44 && primary.height <= 56, `首页主按钮高度 ${primary.height}`);
     await shot("home");
     console.log("PASS 独立清单、图标与内置登录");
 
@@ -69,7 +69,8 @@ const base = `http://127.0.0.1:${port}`;
     const boxes = {};
     for (const name of ["删除", "转英文", "语音", "发送"]) boxes[name] = await button(name).boundingBox();
     assert.equal(new Set(Object.values(boxes).map(item => Math.round(item.y))).size, 1, "按钮在同一行");
-    assert.ok(boxes["语音"].width > boxes["发送"].width * 1.5 && boxes["语音"].height >= 48, "语音按钮更大");
+    assert.ok(boxes["语音"].width > boxes["发送"].width * 1.5 && boxes["语音"].height >= 40, "语音按钮更大");
+    assert.ok((await dock.boundingBox()).height <= 110, "横条不应占用过多屏幕");
     const inputBox = await input.boundingBox();
     assert.ok(inputBox.y + inputBox.height <= boxes["语音"].y, "输入框在按钮上方");
     const width = page.viewportSize().width;
@@ -125,15 +126,15 @@ const base = `http://127.0.0.1:${port}`;
     await page.getByRole("heading", { name: "接入已有终端" }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/apps/terminal/");
     await shot("home-list");
-    // 后两组是 2608×1200 手机在不同「显示大小」下的页面尺寸，使用单独调校的 335 宽排版
-    for (const [w, h, dpr, layoutWidth] of [[360, 780, 3, 390], [390, 844, 3, 390], [430, 932, 3, 390], [400, 869, 3, 335], [480, 1043, 2.5, 335]]) {
+    // 后两组是 2608×1200 手机在不同「显示大小」下的页面尺寸
+    for (const [w, h, dpr] of [[360, 780, 3], [390, 844, 3], [430, 932, 3], [400, 869, 3], [480, 1043, 2.5]]) {
       const phone = await browser.newContext({ ...devices["Pixel 7"], deviceScaleFactor: dpr, viewport: { width: w, height: h }, screen: { width: w, height: h }, storageState: await context.storageState() });
       const other = await phone.newPage();
       await other.goto(`${base}/apps/terminal/`);
       await other.locator(".tapp-home .tapp-list button").first().waitFor();
       const layout = await other.evaluate(() => ({ overflow: document.querySelector(".tapp-scroll").scrollWidth - window.innerWidth, title: parseFloat(getComputedStyle(document.querySelector(".tapp-home h1")).fontSize) }));
       assert.ok(layout.overflow <= 0, `${w} 宽时首页横向溢出`);
-      assert.ok(Math.abs(layout.title - 44 * Math.max(1, w / layoutWidth)) < 0.5, `${w} 宽时标题 ${layout.title}`);
+      assert.ok(Math.abs(layout.title - 24 * Math.min(1.4, Math.max(1, w / 390))) < 0.5, `${w} 宽时标题 ${layout.title}`);
       if (process.env.SHOTS) await other.screenshot({ path: `${process.env.SHOTS}/home-${w}.png` });
       await other.locator(".tapp-home .tapp-list button").first().tap();
       await other.locator(".tapp-title svg").waitFor();
