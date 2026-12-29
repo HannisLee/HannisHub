@@ -7,7 +7,8 @@ assert.notEqual(port, 8081, "禁止连接线上 Hub");
 const base = `http://127.0.0.1:${port}`;
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome" });
+  // 改写过的页面会被视为外部来源，关闭本地网络检查后才能连接测试 Hub 的 WebSocket
+  const browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets"] });
   const context = await browser.newContext({ ...devices["Pixel 7"], permissions: ["clipboard-read", "clipboard-write"] });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
@@ -143,6 +144,42 @@ const base = `http://127.0.0.1:${port}`;
       if (process.env.SHOTS) await other.screenshot({ path: `${process.env.SHOTS}/term-${w}.png` });
       await phone.close();
     }
+    // 「桌面版网站」：浏览器忽略手机宽度、按 980 排版，界面仍须与手机宽度时一致并铺满可见区域
+    const wide = await browser.newContext({ ...devices["Pixel 7"], deviceScaleFactor: 3, viewport: { width: 400, height: 869 }, screen: { width: 400, height: 869 }, storageState: await context.storageState() });
+    const desk = await wide.newPage();
+    await desk.route(/\/apps\/terminal\//, async route => {
+      const type = route.request().resourceType();
+      if (type !== "document") return route.continue();
+      const response = await route.fetch();
+      await route.fulfill({ response, body: (await response.text()).replaceAll("width=device-width, initial-scale=1", "width=980") });
+    });
+    await desk.goto(`${base}/apps/terminal/`);
+    await desk.locator(".tapp-home .tapp-list button").first().waitFor();
+    assert.equal(await desk.evaluate(() => window.innerWidth), 980, "应处于 980 宽排版");
+    // 换算为可见区域内的比例：左、右、上、下
+    const covers = () => desk.evaluate(() => {
+      const view = window.visualViewport;
+      const rect = selector => { const item = document.querySelector(selector).getBoundingClientRect(); return [(item.left - view.offsetLeft) / view.width, (item.right - view.offsetLeft) / view.width, (item.top - view.offsetTop) / view.height, (item.bottom - view.offsetTop) / view.height]; };
+      return { app: rect(".tapp"), dock: document.querySelector(".tapp-dock") && rect(".tapp-dock"), scale: view.scale };
+    });
+    const same = (actual, expected, label) => actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 0.01, `${label} ${actual}`));
+    same((await covers()).app, [0, 1, 0, 1], "桌面版网站首页");
+    if (process.env.SHOTS) await desk.screenshot({ path: `${process.env.SHOTS}/desk-home.png` });
+    await desk.locator(".tapp-home .tapp-list button").first().tap();
+    await desk.locator(".tapp-title svg").waitFor();
+    await desk.waitForTimeout(400);
+    if (process.env.SHOTS) await desk.screenshot({ path: `${process.env.SHOTS}/desk-term.png` });
+    const fill = await desk.evaluate(() => { const a = document.querySelector(".xterm-screen").getBoundingClientRect(); return a.right / window.innerWidth; });
+    assert.ok(fill > 0.95 && fill <= 1, `终端文字应占满宽度 ${fill}`);
+    const zoomed = await wide.newCDPSession(desk);
+    await zoomed.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+    await desk.waitForTimeout(500);
+    const after = await covers();
+    console.log("局部放大后", JSON.stringify(after));
+    same(after.app, [0, 1, 0, 1], "局部放大后");
+    same(after.dock.slice(0, 2), [0, 1], "局部放大后横条");
+    await wide.close();
+    console.log("PASS 桌面版网站模式铺满屏幕");
     console.log("PASS 360 / 390 / 430 宽度与 2608×1200 单机适配");
     await page.reload();
     await page.locator(".tapp-list button").first().tap();

@@ -3,7 +3,7 @@
 :root { --u: 1px; }
 html:has(.tapp), body:has(.tapp) { height: 100%; min-height: 0; overflow: hidden; overscroll-behavior: none; }
 .tapp {
-  position: fixed; top: var(--tapp-top, 0); right: 0; left: 0; display: flex; height: var(--tapp-height, 100dvh); flex-direction: column;
+  position: fixed; top: var(--tapp-top, 0); left: var(--tapp-left, 0); display: flex; width: var(--tapp-width, 100%); zoom: var(--tapp-zoom, 1); height: var(--tapp-height, 100dvh); flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   background: var(--color-bg); font-size: calc(var(--u) * 18); -webkit-tap-highlight-color: transparent;
 }

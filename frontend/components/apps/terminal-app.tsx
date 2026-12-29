@@ -46,10 +46,7 @@ function uiScale(tuned = true): number {
   if (!navigator.maxTouchPoints) return 1;
   const { width, height } = window.screen;
   const own = tuned ? tunedWidth() : null;
-  const scale = own ? Math.min(width, height) / own : Math.min(1.4, Math.max(1, Math.min(width, height) / 390));
-  // 安卓浏览器的「桌面版网站」会把页面排得比屏幕宽再缩小显示，按比例补回来
-  const shrunk = width < height ? window.innerWidth / width : 1;
-  return shrunk > 1.2 ? scale * shrunk : scale;
+  return own ? Math.min(width, height) / own : Math.min(1.4, Math.max(1, Math.min(width, height) / 390));
 }
 
 function defaultFontSize(): number {
@@ -83,12 +80,20 @@ function useVisibleViewport() {
     const iosApp = (navigator as Navigator & { standalone?: boolean }).standalone === true;
     const update = () => {
       root.style.setProperty("--u", `${uiScale()}px`);
-      const height = view?.height ?? window.innerHeight;
+      // 安卓开启「桌面版网站」时忽略 viewport 声明，按 980px 宽排版再缩小显示，输入时还会自动放大局部。
+      // 此时让应用贴合当前可见区域，并放大回手机宽度：无论浏览器缩放到多少都正好铺满
+      const wide = !!view && !iosApp && navigator.maxTouchPoints > 0 && window.innerWidth > window.screen.width * 1.05;
+      const zoom = wide ? view.width / window.screen.width : 1;
+      root.style.setProperty("--tapp-zoom", String(zoom));
+      root.style.setProperty("--tapp-left", `${wide ? view.offsetLeft / zoom : 0}px`);
+      root.style.setProperty("--tapp-width", wide ? `${window.screen.width}px` : "100%");
+      const height = (view?.height ?? window.innerHeight) / zoom;
+      const fullHeight = wide ? window.innerHeight * window.screen.width / window.innerWidth : window.innerHeight;
       // 键盘已遮住底部横条时，不再为它留白
-      const keyboard = window.innerHeight - height > 120;
+      const keyboard = fullHeight - height > 120;
       const full = iosApp && !keyboard;
       root.style.setProperty("--tapp-height", full ? "100vh" : `${height}px`);
-      root.style.setProperty("--tapp-top", `${full ? 0 : view?.offsetTop ?? 0}px`);
+      root.style.setProperty("--tapp-top", `${full ? 0 : (view?.offsetTop ?? 0) / zoom}px`);
       root.classList.toggle("tapp-keyboard", keyboard);
     };
     update();
