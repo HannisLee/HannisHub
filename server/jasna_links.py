@@ -74,22 +74,6 @@ def _direct_lan_request(request: Request) -> bool:
                 and request.client and _private_ipv4(request.client.host))
 
 
-def _library_file(raw: str) -> Path | None:
-    """仅接受列表可见的文件，拒绝目录逃逸、链接、上传分片和修复临时文件。"""
-    root = file_manager.JASNA_UPLOAD_ROOT.expanduser()
-    path = Path(raw)
-    if "\x00" in raw or not path.is_relative_to(root):
-        return None
-    parts = path.relative_to(root).parts
-    if len(parts) != 1 and not (len(parts) == 2 and re.fullmatch(r"[a-f0-9]{32}", parts[0])):
-        return None
-    if path.name in {"..", ".upload"} or re.fullmatch(r"(input|output)_[a-f0-9]{12}\.[^.]+", path.name, re.I):
-        return None
-    if path.parent.is_symlink() or path.is_symlink() or root.is_symlink():
-        return None
-    return path
-
-
 class UploadItem(BaseModel):
     name: str = Field(min_length=1, max_length=4096)
     size: int = Field(ge=0)
@@ -119,9 +103,9 @@ def delete_files(payload: DeleteFiles, request: Request):
         raise HTTPException(403, "Jasna 仅对管理员开放")
     files = []
     for raw in payload.paths:
-        path = _library_file(raw)
+        path = file_manager.jasna_library_file(raw)
         if path is None:
-            raise HTTPException(400, "只能删除 ~/jasna/file/ 中的普通文件")
+            raise HTTPException(400, "只能删除 Jasna 文件列表中的普通文件")
         if path.exists() and not path.is_file():
             raise HTTPException(400, "只能删除普通文件")
         files.append(path)
@@ -137,7 +121,7 @@ def delete_files(payload: DeleteFiles, request: Request):
                 path.unlink(missing_ok=True)
             except OSError as exc:
                 raise HTTPException(500, f"删除 {path.name} 失败：{exc.strerror}") from exc
-    for folder in {path.parent for path in files} - {file_manager.JASNA_UPLOAD_ROOT.expanduser()}:
+    for folder in {path.parent for path in files if path.parent.parent == file_manager.jasna_dir("file")}:
         try:
             folder.rmdir()  # 仅清理已空的上传编号目录
         except OSError:
@@ -163,7 +147,7 @@ def issue_link(target: LinkTarget, request: Request):
     if bool(target.task_id) == bool(target.path):
         raise HTTPException(400, "请指定单个文件或修复任务")
     path = (jasna_manager.download_path(target.task_id, owner)
-            if target.task_id else _library_file(target.path))
+            if target.task_id else file_manager.jasna_library_file(target.path))
     signature = jasna_manager._output_signature(path)
     if not path or not signature:
         raise HTTPException(404, "文件不存在或不可下载")
@@ -236,7 +220,7 @@ def direct_download(ticket: str, filename: str, request: Request):
     if not row or not auth.is_terminal_admin(row["owner"]):
         raise missing
     path = (jasna_manager.download_path(row["task_id"], row["owner"])
-            if row["task_id"] else _library_file(row["path"]))
+            if row["task_id"] else file_manager.jasna_library_file(row["path"]))
     if not path or str(path) != row["path"] or filename not in (path.name, _legacy_filename(path)):
         raise missing
     try:

@@ -24,7 +24,9 @@ class QueueTest(unittest.TestCase):
         self.tasks = []
         self.started = []
         for mock in (patch.dict(os.environ, {"HANNISHUB_DB_PATH": str(root / "test.db")}),
-                     patch.object(queue.jasna_client, "task_request", self.rpc)):
+                     patch.object(queue.jasna_client, "task_request", self.rpc),
+                     patch.object(queue.file_manager, "JASNA_ROOT", root / "jasna"),
+                     patch.dict(queue._watched, clear=True)):
             mock.start()
             self.addCleanup(mock.stop)
         self.addCleanup(setattr, database, "_initialized_path", None)
@@ -138,3 +140,63 @@ class QueueTest(unittest.TestCase):
         queue.dispatch_one("lihan")
         self.assertFalse(queue.has_pending("lihan"))
         self.assertEqual(len(self.started), 1)
+
+    def scan(self, valid=True, settle=0):
+        with (patch.object(queue, "_SETTLE_SECONDS", settle),
+              patch.object(queue.jasna_manager, "_check_video", return_value=valid)):
+            return queue.scan_imports("lihan")
+
+    def test_import_scan(self):
+        self.scan()
+        folder = queue.file_manager.jasna_dir("import")
+        first = folder / "B 原名.MP4"
+        with first.open("wb") as writer:
+            writer.write(b"part")
+            writer.flush()
+            self.assertEqual(self.scan(), 0)  # 仍在写入
+        for name in ("C.mp4.part", ".A.mp4.x1", "说明.txt"):
+            (folder / name).write_bytes(b"x")
+        (folder / "空.mp4").touch()
+        self.assertEqual(self.scan(settle=60), 0)  # 大小尚未稳定足够久
+        self.assertEqual(self.scan(), 1)
+        self.assertEqual(self.scan(), 0)
+        self.assertEqual(self.names(), [first.name])
+        # 移出队列后不会反复入队，内容更换后重新入队。
+        queue.remove("lihan", queue.snapshot("lihan")["queue"][0]["id"])
+        self.assertEqual(self.scan(), 0)
+        first.write_bytes(b"new content")
+        self.assertEqual(self.scan(valid=False), 1)
+        self.assertIn("没有传完", queue.snapshot("lihan")["queue"][0]["error"])
+        first.write_bytes(b"complete content")
+        self.assertEqual(self.scan(), 1)
+        self.assertIsNone(queue.snapshot("lihan")["queue"][0]["error"])
+        queue.dispatch_one("lihan")
+        self.assertEqual(self.started[0]["output"], str(queue.file_manager.jasna_dir("output") / first.name))
+        # 原片删除后清理登记，同名文件可以再次传入。
+        first.unlink()
+        self.scan()
+        with database.connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM jasna_imports").fetchone()[0], 0)
+
+    def test_web_upload_is_not_scanned_again(self):
+        self.scan()
+        path = queue.file_manager.jasna_dir("import") / "网页.mp4"
+        path.write_bytes(b"x")
+        queue.file_manager.mark_jasna_import("lihan", path)
+        self.assertEqual(self.scan(), 0)
+
+    def test_legacy_item_goes_to_output(self):
+        source = queue.file_manager.jasna_dir("file") / ("a" * 32) / "旧.mp4"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"x")
+        with database.transaction() as conn:
+            conn.execute("INSERT INTO jasna_queue(owner,input,profile,config) VALUES(?,?,?,?)",
+                         ("lihan", str(source), "", queue.json.dumps(
+                             {"input": str(source), "output": str(source.with_name("旧_out.mp4"))})))
+        # 旧版修复后台先在空闲时重启，下一轮才派发。
+        with patch.object(queue.jasna_client, "restart_service", return_value=True) as restart:
+            queue.dispatch_one("lihan")
+        restart.assert_called_once()
+        self.assertFalse(self.started)
+        queue.dispatch_one("lihan")
+        self.assertEqual(self.started[0]["output"], str(queue.file_manager.jasna_dir("output") / "旧.mp4"))

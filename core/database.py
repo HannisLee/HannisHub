@@ -335,6 +335,18 @@ _MIGRATIONS: list[str] = [
         PRIMARY KEY(owner, id)
     );
     """,
+    # v22：import 目录已登记过的文件版本，避免失败或移出队列后反复自动入队。
+    # 成片改为单独存放在 output 目录，原默认模板的 _out 后缀随之去掉。
+    """
+    CREATE TABLE jasna_imports (
+        owner TEXT NOT NULL,
+        path TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        PRIMARY KEY(owner, path)
+    );
+    UPDATE user_settings SET value = replace(value, '"{original}_out"', '"{original}"') WHERE key = 'jasna_profiles';
+    UPDATE jasna_queue SET config = replace(config, '"{original}_out"', '"{original}"');
+    """,
 ]
 
 _init_lock = threading.Lock()

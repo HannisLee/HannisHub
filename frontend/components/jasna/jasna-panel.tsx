@@ -6,7 +6,7 @@ import { useJasnaLibrary } from "./jasna-library";
 import { JasnaSplitter } from "./jasna-splitter";
 import { JasnaSettings } from "./jasna-settings";
 import { JasnaDownload } from "./jasna-download";
-import { JasnaQueue, useJasnaUploads, localOutput } from "./jasna-queue";
+import { JasnaQueue, useJasnaUploads } from "./jasna-queue";
 import { Icon } from "../ui/icon";
 import type { GpuResponse } from "../../lib/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -423,7 +423,7 @@ export function JasnaPanel() {
   }
 
   const { entries, setEntries, uploadRevision } = useJasnaUploads(setError, async (input, last) => {
-    const task = { ...config, input, output: localOutput(input, config) };
+    const task = { ...config, input };
     // 后续文件还在上传时，不能让先完成的任务提前执行关机或自定义命令。
     if (!last || (task.post_export_action === "shutdown" && !confirm("队列完成后将关闭服务器，是否启用关机？取消仍会加入队列。"))) {
       task.post_export_action = "none";
@@ -469,11 +469,7 @@ export function JasnaPanel() {
     setStarting(true);
     setError("");
     try {
-      const configs = inputs.map((input) => ({
-        ...config,
-        input,
-        output: localOutput(input, config),
-      }));
+      const configs = inputs.map((input) => ({ ...config, input }));
       await enqueue(configs);
       setSelection([]);
       setNotice("已加入处理队列 · " + inputs.length + " 个文件");

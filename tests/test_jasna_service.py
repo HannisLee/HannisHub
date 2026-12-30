@@ -66,7 +66,7 @@ for _ in range(150):
 
     def test_independent_worker(self):
         call = jasna_client.task_request
-        self.assertEqual(call("list", "lihan"), {"tasks": []})
+        self.assertEqual(call("list", "lihan"), {"tasks": [], "version": jasna_client.SERVICE_VERSION})
         self.launch()
         self.assertEqual(self.sock.parent.stat().st_mode & 0o777, 0o700)
         # 启动请求由短命客户端发出，客户端退出后再从另一进程接管。

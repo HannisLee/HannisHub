@@ -15,6 +15,8 @@ from fastapi import HTTPException
 from server import jasna_manager
 
 UNIT = "hannishub-jasna.service"
+# 修复后台需要加载新代码时递增。调度器发现版本不一致，会在没有修复运行时重启后台。
+SERVICE_VERSION = 2
 
 
 def socket_path() -> Path:
@@ -40,6 +42,14 @@ def _start_service(path: Path) -> None:
         time.sleep(0.05)
 
 
+def restart_service() -> bool:
+    """仅供调度器在没有修复运行时调用。隔离环境不接触线上服务。"""
+    if os.environ.get("HANNISHUB_JASNA_SOCKET") or os.environ.get("HANNISHUB_DB_PATH"):
+        return False
+    subprocess.run(["systemctl", "--user", "restart", UNIT], check=True, timeout=100)
+    return True
+
+
 def task_request(action: str, owner: str, task_id: str = "", **payload: Any) -> dict[str, Any]:
     """只在启动修复时拉起服务。首次修复前仍能查询、清理历史结果。"""
     path = socket_path()
@@ -48,7 +58,7 @@ def task_request(action: str, owner: str, task_id: str = "", **payload: Any) -> 
             if action == "start":
                 _start_service(path)
             elif action == "list":
-                return {"tasks": jasna_manager.list_tasks(owner)}
+                return {"tasks": jasna_manager.list_tasks(owner), "version": SERVICE_VERSION}
             elif action == "get":
                 return jasna_manager.get_task(task_id, owner)
             elif action == "delete":

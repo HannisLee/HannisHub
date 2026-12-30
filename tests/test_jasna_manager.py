@@ -79,7 +79,7 @@ class JasnaManagerTest(unittest.TestCase):
             self.assertIsNone(jasna_manager.download_path(task.id, "lihan"))
 
     def test_resume_upload_after_restart(self) -> None:
-        root = Path(self._tmpdir.name) / "jasna/file"
+        root = Path(self._tmpdir.name) / "jasna"
         chunk = b"a" * (1024 * 1024)
         params = {"file_path": "视频.mp4", "size": len(chunk) + 1, "modified": 42, "chunk_size": len(chunk)}
 
@@ -90,7 +90,7 @@ class JasnaManagerTest(unittest.TestCase):
             async def stream(self):
                 yield self.data
 
-        with (patch.object(file_manager, "JASNA_UPLOAD_ROOT", root),
+        with (patch.object(file_manager, "JASNA_ROOT", root),
               patch.object(file_manager, "_request_username", return_value="lihan"),
               patch.dict(file_manager._UPLOAD_SESSIONS, {}, clear=True)):
             request = Upload(chunk)
@@ -103,14 +103,14 @@ class JasnaManagerTest(unittest.TestCase):
             asyncio.run(file_manager.upload_chunk(second["upload_id"], 1, Upload(b"b")))
             result = file_manager.complete_chunked_upload(second["upload_id"], request)
             path = Path(result["path"])
-            self.assertEqual(path.parent.parent, root)
+            self.assertEqual(path, root / "import" / "视频.mp4")
             self.assertEqual(path.read_bytes(), chunk + b"b")
             with database.connect() as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM jasna_uploads").fetchone()[0], 0)
 
     def test_parallel_chunks_integrity_and_retry(self) -> None:
         size = 1024**2
-        root = Path(self._tmpdir.name) / "jasna/file"
+        root = Path(self._tmpdir.name) / "jasna"
         params = {"file_path": "并发.mp4", "size": 16 * size + 3, "chunk_size": size, "integrity": "crc32"}
 
         class Chunk:
@@ -153,15 +153,15 @@ class JasnaManagerTest(unittest.TestCase):
             result = file_manager.complete_chunked_upload(uid, tail)
             self.assertEqual(Path(result["path"]).read_bytes(), b"".join(chunks) + tail.data)
 
-        with (patch.object(file_manager, "JASNA_UPLOAD_ROOT", root),
+        with (patch.object(file_manager, "JASNA_ROOT", root),
               patch.object(file_manager, "_request_username", return_value="lihan"),
               patch.dict(file_manager._UPLOAD_SESSIONS, {}, clear=True)):
             asyncio.run(transfer())
 
     def test_uploaded_names_and_collision(self) -> None:
         root = Path(self._tmpdir.name)
-        folder = root / ("b" * 32)
-        folder.mkdir()
+        folder = root / "file" / ("b" * 32)
+        folder.mkdir(parents=True)
         source = folder / "-旅行 🎬 [1] 100% #1.MP4"
         source.write_bytes(b"original")
         requested = folder / f"{source.stem}_out.MP4"
@@ -177,7 +177,7 @@ class JasnaManagerTest(unittest.TestCase):
         )
         cli.chmod(0o700)
         config = {"input": str(source), "output": str(requested)}
-        with patch.object(file_manager, "JASNA_UPLOAD_ROOT", root):
+        with patch.object(file_manager, "JASNA_ROOT", root):
             task = jasna_manager.JasnaTask("abc123", "lihan", "", config, [str(cli)])
             jasna_manager._run_task_thread(task, root)
             self.assertEqual(task.status, "completed", list(task.logs))
@@ -195,8 +195,8 @@ class JasnaManagerTest(unittest.TestCase):
 
     def test_failed_upload_cleans_only_own_intermediates(self) -> None:
         root = Path(self._tmpdir.name)
-        folder = root / ("a" * 32)
-        folder.mkdir()
+        folder = root / "file" / ("a" * 32)
+        folder.mkdir(parents=True)
         source = folder / "原片.mp4"
         source.write_bytes(b"source")
         other = folder / ".output_other.jasna-resume"
@@ -214,12 +214,46 @@ class JasnaManagerTest(unittest.TestCase):
         )
         cli.chmod(0o700)
         config = {"input": str(source), "output": str(folder / "结果.mp4")}
-        with patch.object(file_manager, "JASNA_UPLOAD_ROOT", root):
+        with patch.object(file_manager, "JASNA_ROOT", root):
             task = jasna_manager.JasnaTask("abc", "lihan", "", config, [str(cli)])
             jasna_manager._run_task_thread(task, root)
         self.assertEqual(task.status, "failed")
         self.assertEqual(set(folder.iterdir()), {source, other})
         self.assertEqual(source.read_bytes(), b"source")
+
+    def test_import_to_output(self) -> None:
+        """原片从 import 取，成片以原名放入 output，修复期间 output 不出现半成品。"""
+        root = Path(self._tmpdir.name)
+        source = root / "import" / "样例.94.MP4"
+        source.parent.mkdir()
+        source.write_bytes(b"source")
+        cli = root / "cli"
+        cli.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+            "root = out.parent.parent\n"
+            "assert out.parent.name == 'work' and not list((root / 'output').iterdir())\n"
+            "out.write_bytes(b'done')\n"
+        )
+        cli.chmod(0o700)
+        with (patch.object(file_manager, "JASNA_ROOT", root),
+              patch.object(jasna_manager, "_check_video", return_value=True)):
+            config = jasna_manager.place_output({"input": str(source)})
+            self.assertEqual(config["output"], str(root / "output" / source.name))
+            for pattern, name in (("{original}_x", "样例.94_x.MP4"), ("{original}.mkv", "样例.94.mkv")):
+                placed = jasna_manager.place_output({"input": str(source), "output_pattern": pattern})
+                self.assertEqual(Path(placed["output"]).name, name)
+            with self.assertRaises(ValueError):
+                jasna_manager.place_output({"input": str(source), "output_pattern": "../x"})
+            task = jasna_manager.JasnaTask("abc", "lihan", "", config, [str(cli)])
+            jasna_manager._tasks[task.id] = task
+            self.addCleanup(jasna_manager._tasks.clear)
+            jasna_manager._run_task_thread(task, root)
+        self.assertEqual(task.status, "completed", list(task.logs))
+        self.assertEqual((root / "output" / source.name).read_bytes(), b"done")
+        self.assertFalse(source.exists())
+        self.assertFalse(list((root / "work").iterdir()))
 
     def test_long_result_keeps_suffix(self) -> None:
         root = Path(self._tmpdir.name)

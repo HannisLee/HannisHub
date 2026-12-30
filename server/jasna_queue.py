@@ -1,11 +1,14 @@
-"""Jasna 持久队列。独立调度器仅通过私有套接字派发，不接管或终止已运行的 CLI。"""
+"""Jasna 持久队列与 import 目录扫描。调度器仅通过私有套接字派发，不终止正在修复的 CLI。"""
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -52,7 +55,8 @@ def snapshot(owner: str) -> dict:
         rows = conn.execute(f"SELECT id,input,profile,submitted,error FROM jasna_queue WHERE owner=? {_ORDER}",
                             (owner,)).fetchall()
     data = jasna_client.task_request("list", owner)
-    root = file_manager.JASNA_UPLOAD_ROOT.expanduser()
+    data.pop("version", None)
+    root = file_manager.jasna_dir("import")
     try:
         while not root.exists() and root != root.parent:
             root = root.parent
@@ -72,6 +76,7 @@ def enqueue(owner: str, batch: Batch) -> dict:
     for raw in batch.configs:
         config = jasna_manager.normalize_config(raw)
         try:
+            config = jasna_manager.place_output(config)
             jasna_manager.build_cli_args(config, require_input=True)
         except (ValueError, TypeError) as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -134,6 +139,83 @@ def move(owner: str, item_id: int, target: Move) -> dict:
     return {"ok": True}
 
 
+_SETTLE_SECONDS = 20
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+_watched: dict[str, tuple[str, float]] = {}
+
+
+def _being_written(path: Path) -> bool:
+    """借助内核读租约判断是否仍有进程（如 sftp-server）以写方式打开文件。"""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+    except OSError as exc:
+        return exc.errno == errno.EAGAIN
+    finally:
+        os.close(fd)
+    return False
+
+
+def scan_imports(owner: str) -> int:
+    """把 import 中已传完的新文件按当前生效预设加入队列，同一文件版本只自动入队一次。"""
+    folder = file_manager.jasna_dir("import")
+    for path in (folder, file_manager.jasna_dir("output")):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with database.connect() as conn:
+        seen = dict(conn.execute("SELECT path,signature FROM jasna_imports WHERE owner=?", (owner,)).fetchall())
+    now = time.monotonic()
+    present, watched, added = set(), {}, 0
+    for path in sorted(folder.iterdir()):
+        key = str(path)
+        present.add(key)
+        if (path.name.startswith(".") or path.is_symlink()
+                or path.suffix.lower() not in jasna_manager.VIDEO_EXTENSIONS | _IMAGE_EXTENSIONS):
+            continue
+        try:
+            if not path.is_file() or not path.stat().st_size:
+                continue
+            signature = file_manager.jasna_import_signature(path)
+            if seen.get(key) == signature:
+                continue
+            previous = _watched.get(key)
+            watched[key] = previous if previous and previous[0] == signature else (signature, now)
+            if now - watched[key][1] < _SETTLE_SECONDS or _being_written(path):
+                continue
+        except FileNotFoundError:
+            continue  # 扫描期间被移走
+        _add_import(owner, path, signature)
+        added += 1
+    _watched.clear()
+    _watched.update(watched)
+    gone = [(owner, key) for key in seen if key not in present]
+    if gone:
+        with database.transaction() as conn:
+            conn.executemany("DELETE FROM jasna_imports WHERE owner=? AND path=?", gone)
+    return added
+
+
+def _add_import(owner: str, path: Path, signature: str) -> None:
+    profiles = jasna_manager.list_profiles(owner)
+    profile = next(p for p in profiles["profiles"] if p["name"] == profiles["active"])
+    # 自动入队不执行关机等队列结束动作。
+    config = {**profile["config"], "input": str(path), "post_export_action": "none", "post_export_command": ""}
+    error = None
+    try:
+        config = jasna_manager.place_output(config)
+        jasna_manager.build_cli_args(config, require_input=True)
+        if path.suffix.lower() in jasna_manager.VIDEO_EXTENSIONS and not jasna_manager._check_video(path):
+            error = "无法读取视频，文件可能没有传完，重新上传后会自动入队"
+    except (ValueError, TypeError) as exc:
+        error = str(exc)
+    with database.transaction() as conn:
+        conn.execute("DELETE FROM jasna_queue WHERE owner=? AND input=? AND error IS NOT NULL", (owner, str(path)))
+        conn.execute("INSERT OR IGNORE INTO jasna_queue(owner,input,profile,config,error) VALUES(?,?,?,?,?)",
+                     (owner, str(path), profile["name"], json.dumps(config, ensure_ascii=False), error))
+        conn.execute("INSERT OR REPLACE INTO jasna_imports(owner,path,signature) VALUES(?,?,?)",
+                     (owner, str(path), signature))
+
+
 def dispatch_one(owner: str) -> None:
     """只领取队首；进程重启后按路径及提交时间核对可能已经送达的请求。"""
     with database.connect() as conn:
@@ -142,7 +224,8 @@ def dispatch_one(owner: str) -> None:
     if not item:
         return
     key = (owner, item["id"])
-    tasks = jasna_client.task_request("list", owner)["tasks"]
+    state = jasna_client.task_request("list", owner)
+    tasks = state["tasks"]
     if item["submitted"] is not None and any(t["input"] == item["input"] and
                                              t["created_at"] >= item["submitted"] for t in tasks):
         with database.transaction() as conn:
@@ -152,6 +235,8 @@ def dispatch_one(owner: str) -> None:
         return
     if item["submitted"] is not None and time.time() - item["submitted"] < 30:
         return
+    if state.get("version") != jasna_client.SERVICE_VERSION and jasna_client.restart_service():
+        return  # 修复后台已换成新代码，下一轮再派发
     with database.transaction() as conn:
         claimed = conn.execute("UPDATE jasna_queue SET submitted=? WHERE owner=? AND id=? AND submitted IS ?",
                                (time.time(), *key, item["submitted"]))
@@ -166,6 +251,10 @@ def dispatch_one(owner: str) -> None:
         source = Path(item["input"])
         if not (source.is_file() or source.is_dir()):
             raise HTTPException(400, "源文件已不存在")
+        try:
+            config = jasna_manager.place_output(config)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         jasna_client.task_request("start", owner, config=config, profile_name=item["profile"])
     except HTTPException as exc:
         if exc.status_code >= 500:
@@ -180,7 +269,13 @@ def dispatch_one(owner: str) -> None:
 
 
 if __name__ == "__main__":
+    # 检查租约的瞬间若有写入方打开文件，内核会发送 SIGIO，默认动作是终止进程。
+    signal.signal(signal.SIGIO, signal.SIG_IGN)
     while True:
+        try:
+            scan_imports(auth.ADMIN_USERNAME)
+        except Exception:
+            logging.exception("扫描 Jasna import 目录失败，稍后重试")
         try:
             # Jasna 仅开放给唯一管理员；隔离实例由临时 Hub 控制访问。
             dispatch_one(auth.ADMIN_USERNAME)

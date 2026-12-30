@@ -14,10 +14,10 @@ async function readFiles(signal: AbortSignal) {
   const settings = await apiFetch<{ home_dir: string; resolved_roots: string[] }>(api + "/settings", {
     signal,
   });
-  const base = settings.home_dir + "/jasna/file";
+  const base = settings.home_dir + "/jasna";
   const roots = settings.resolved_roots.map((path) => path.replace(/\/$/, ""));
   const root = roots.findIndex((path) => base === path || base.startsWith(path + "/"));
-  if (root < 0) throw new Error("文件管理的可访问目录未包含 ~/jasna/file/");
+  if (root < 0) throw new Error("文件管理的可访问目录未包含 ~/jasna/");
   async function list(path: string) {
     const params = new URLSearchParams({ root: String(root), path, refresh: "true" });
     try {
@@ -28,17 +28,21 @@ async function readFiles(signal: AbortSignal) {
       throw err;
     }
   }
-  const files = await list(base.slice(roots[root].length + 1));
-  // 只展开上传生成的编号目录，避免进入模型的缓存及中间帧目录。
+  const relative = base.slice(roots[root].length + 1);
+  const [files, ...current] = await Promise.all(
+    ["file", "import", "output"].map((name) => list(relative ? relative + "/" + name : name)),
+  );
+  // 旧版文件只展开上传生成的编号目录，避免进入模型的缓存及中间帧目录。
   const folders = files.filter((e) => e.type === "directory" && /^[a-f0-9]{32}$/.test(e.name));
   for (let i = 0; i < folders.length; i += 4) {
     const group = await Promise.all(folders.slice(i, i + 4).map((e) => list(e.path)));
     files.push(...group.flat());
   }
+  files.push(...current.flat());
   return files
     .filter(
       (e) =>
-        e.type === "file" && e.name !== ".upload" && !/^(input|output)_[0-9a-f]{12}\.[^.]+$/i.test(e.name),
+        e.type === "file" && !e.name.startsWith(".") && !/^(input|output)_[0-9a-f]{12}\.[^.]+$/i.test(e.name),
     )
     .map((e) => ({ ...e, absolute: roots[root] + "/" + e.path }))
     .sort((a, b) => b.modified - a.modified);
@@ -48,6 +52,8 @@ async function readCopies(signal?: AbortSignal) {
   const data = await apiFetch<{ copies: Record<string, number> }>(API_PATHS.jasna + "/copies", { signal });
   return data.copies;
 }
+
+const inOutput = (path: string) => /\/jasna\/output\/[^/]+$/.test(path);
 
 type FileGroup = { file?: SavedFile; results: ResultFile[] };
 
@@ -69,12 +75,13 @@ function groupFiles(files: SavedFile[], tasks: JasnaTaskSummary[], queued: strin
     const key = paired ? source : path;
     const group: FileGroup = groups.get(key) ?? { results: [] };
     groups.set(key, group);
-    if (paired || task || (match && !source)) group.results.push({ path, id: task?.id });
+    if (paired || task || inOutput(path) || (match && !source)) group.results.push({ path, id: task?.id });
     else group.file = file;
   }
   // 自定义输出目录可能在文件列表之外，仍可通过任务下载。
   for (const task of completed) {
     if (!inputs.has(task.input) || paths.has(task.output) || task.input === task.output) continue;
+    if (inOutput(task.output)) continue; // 成片已从 output 目录移走
     if (
       paths.has(task.input) &&
       task.input.slice(0, task.input.lastIndexOf("/")) === task.output.slice(0, task.output.lastIndexOf("/"))

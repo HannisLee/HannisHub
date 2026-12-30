@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from server import jasna_manager
-from server.jasna_client import socket_path
+from server.jasna_client import SERVICE_VERSION, socket_path
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -30,7 +30,7 @@ def task(request: TaskRequest):
     task_id, owner = request.task_id, request.owner
     try:
         if request.action == "list":
-            return {"tasks": jasna_manager.list_tasks(owner)}
+            return {"tasks": jasna_manager.list_tasks(owner), "version": SERVICE_VERSION}
         if request.action == "get":
             return jasna_manager.get_task(task_id, owner)
         if request.action == "start":

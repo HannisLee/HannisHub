@@ -935,9 +935,30 @@ def _upload_parameters(payload: dict[str, Any], username: str, max_bytes: int) -
     return file_path, size, chunk_size, overwrite
 
 
-JASNA_UPLOAD_ROOT = Path("~/jasna/file")
+JASNA_ROOT = Path("~/jasna")
 JASNA_UPLOAD_TTL = 24 * 3600
 JASNA_MAX_BYTES = 25 * 1024**3
+
+
+def jasna_dir(name: str) -> Path:
+    """import 放原片，output 放成片，work 放修复中间文件，file 是旧版编号目录。"""
+    return JASNA_ROOT.expanduser() / name
+
+
+def jasna_library_file(raw: str) -> Path | None:
+    """仅接受列表可见的文件，拒绝目录逃逸、链接、上传分片和修复临时文件。"""
+    path = Path(raw)
+    if "\x00" in raw or path.name in {"", ".."} or path.is_symlink() or path.parent.is_symlink():
+        return None
+    if path.parent in (jasna_dir("import"), jasna_dir("output")):
+        return None if path.name.startswith(".") else path
+    root = jasna_dir("file")
+    if root.is_symlink() or not (path.parent == root or path.parent.parent == root
+                                 and re.fullmatch(r"[a-f0-9]{32}", path.parent.name)):
+        return None
+    if path.name == ".upload" or re.fullmatch(r"(input|output)_[a-f0-9]{12}\.[^.]+", path.name, re.I):
+        return None
+    return path
 
 
 def jasna_filename(stem: str, suffix: str) -> str:
@@ -958,13 +979,13 @@ def _jasna_stored_name(name: str) -> str:
 
 
 def find_jasna_duplicates(files: list[tuple[str, int]]) -> list[bool]:
-    """逐项判断 ~/jasna/file/ 是否已有同名且字节数相同的完整文件，未传完的分片不算。"""
-    root = JASNA_UPLOAD_ROOT.expanduser()
+    """逐项判断 import 和旧版编号目录是否已有同名且字节数相同的完整文件，未传完的分片不算。"""
+    root = jasna_dir("file")
     existing: set[tuple[str, int]] = set()
-    for pattern in ("*", "[0-9a-f]" * 32 + "/*"):
-        for path in root.glob(pattern):
+    for folder, pattern in ((jasna_dir("import"), "*"), (root, "*"), (root, "[0-9a-f]" * 32 + "/*")):
+        for path in folder.glob(pattern):
             try:
-                if path.name != ".upload" and path.is_file() and not path.is_symlink():
+                if not path.name.startswith(".upload") and path.is_file() and not path.is_symlink():
                     existing.add((path.name, path.stat().st_size))
             except FileNotFoundError:
                 continue  # 扫描期间被删除
@@ -976,24 +997,20 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
     owner = _request_username(request)
     name, size, chunk_size, _ = _upload_parameters(payload, owner, JASNA_MAX_BYTES)
     modified = payload.get("modified", 0)
-    if not name.strip() or "/" in name or name in (".", "..", ".upload") or len(name) > 4096:
+    if not name.strip() or "/" in name or name.startswith(".") or len(name) > 4096:
         raise HTTPException(422, "无效的 Jasna 文件名")
     # 续传仍按原名匹配，落盘时替换路径分隔符与控制字符。
     filename = _jasna_stored_name(name)
-    if filename in (".", "..", ".upload"):
-        raise HTTPException(422, "无效的 Jasna 文件名")
     if type(modified) is not int or not 0 <= modified < 2**63:
         raise HTTPException(422, "无效的修改时间")
-    root = JASNA_UPLOAD_ROOT.expanduser()
+    root = jasna_dir("import")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = time.time()
     total = max(1, math.ceil(size / chunk_size))
     with _UPLOAD_LOCK, database.transaction() as conn:
         active = {s.checkpoint: s for s in _UPLOAD_SESSIONS.values() if s.checkpoint and s.username == owner}
         for old in conn.execute("SELECT id FROM jasna_uploads WHERE owner=? AND updated<?", (owner, now-JASNA_UPLOAD_TTL)):
-            folder = root / old["id"]
-            if not folder.is_symlink():
-                (folder / ".upload").unlink(missing_ok=True)
+            (root / f".upload-{old['id']}").unlink(missing_ok=True)
             if old["id"] in active:
                 _UPLOAD_SESSIONS.pop(active[old["id"]].id, None)
         conn.execute("DELETE FROM jasna_uploads WHERE owner=? AND updated<?", (owner, now-JASNA_UPLOAD_TTL))
@@ -1007,9 +1024,8 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
                 if previous.writing or previous.finalizing:
                     raise HTTPException(409, "该文件正在上传，请等待分片写入结束后重试")
                 _UPLOAD_SESSIONS.pop(previous.id, None)
-            folder = root / row["id"]
-            temp = folder / ".upload"
-            if folder.is_symlink() or temp.is_symlink() or not temp.is_file() or temp.stat().st_size != size:
+            temp = root / f".upload-{row['id']}"
+            if temp.is_symlink() or not temp.is_file() or temp.stat().st_size != size:
                 conn.execute("DELETE FROM jasna_uploads WHERE owner=? AND id=?", (owner, row["id"]))
                 row = None
         if row:
@@ -1018,15 +1034,13 @@ def init_jasna_upload(payload: dict[str, Any], request: Request) -> dict[str, An
             conn.execute("UPDATE jasna_uploads SET updated=? WHERE owner=? AND id=?", (now, owner, uid))
         else:
             uid = uuid4().hex
-            folder = root / uid
-            folder.mkdir(mode=0o700)
-            temp = folder / ".upload"
+            temp = root / f".upload-{uid}"
             with temp.open("xb") as output:
                 output.truncate(size)
             chunks = {}
             conn.execute("INSERT INTO jasna_uploads(owner,id,name,size,modified,chunk_size,updated) VALUES(?,?,?,?,?,?,?)",
                          (owner, uid, name, size, modified, chunk_size, now))
-        session = UploadSession(uuid4().hex, owner, root, -1, "", f"{uid}/{filename}", folder / filename, temp, size,
+        session = UploadSession(uuid4().hex, owner, root, -1, "", filename, root / filename, temp, size,
                                 chunk_size, total, False, set(map(int, chunks)), now, now, checkpoint=uid,
                                 check_crc=payload.get("integrity") == "crc32")
         _UPLOAD_SESSIONS[session.id] = session
@@ -1175,6 +1189,33 @@ async def _write_chunk(session: UploadSession, index: int, request: Request) -> 
     return {"upload_id": upload_id, "index": index, "received": received, "total_chunks": session.total_chunks}
 
 
+def _publish_jasna_upload(session: UploadSession) -> Path:
+    """以原名放入 import，同名时追加序号。登记后由页面按当前参数入队，不再自动扫描入队。"""
+    stem, ext = os.path.splitext(session.target.name)
+    for number in range(1, 10001):
+        target = session.target.with_name(jasna_filename(stem, ("" if number == 1 else f"_{number}") + ext))
+        try:
+            os.link(session.temp_path, target)
+        except FileExistsError:
+            continue
+        mark_jasna_import(session.username, target)
+        session.temp_path.unlink()
+        return target
+    raise HTTPException(409, "import 目录中的同名文件过多")
+
+
+def jasna_import_signature(path: Path) -> str:
+    """文件版本标识，不含重启后可能变化的设备号。"""
+    info = path.stat()
+    return json.dumps([info.st_ino, info.st_size, info.st_mtime_ns])
+
+
+def mark_jasna_import(owner: str, path: Path) -> None:
+    with database.transaction() as conn:
+        conn.execute("INSERT OR REPLACE INTO jasna_imports(owner,path,signature) VALUES(?,?,?)",
+                     (owner, str(path), jasna_import_signature(path)))
+
+
 def complete_chunked_upload(upload_id: str, request: Request) -> dict[str, Any]:
     """确认所有分片到齐后，把临时文件原子替换为目标文件。"""
     session = _upload_session(upload_id, _request_username(request))
@@ -1194,11 +1235,14 @@ def complete_chunked_upload(upload_id: str, request: Request) -> dict[str, Any]:
                 if os.fstat(temp.fileno()).st_size != session.size:
                     raise HTTPException(409, "临时文件长度不正确，请重新上传")
                 os.fsync(temp.fileno())
-        if target.exists() and (target.is_symlink() or not target.is_file()):
-            raise HTTPException(status_code=409, detail="上传目标在传输期间发生变化，已取消")
-        if target.exists() and not session.overwrite:
-            raise HTTPException(status_code=409, detail="目标已有同名文件，可勾选覆盖后重试")
-        os.replace(session.temp_path, target)
+        if session.checkpoint:
+            target = _publish_jasna_upload(session)
+        else:
+            if target.exists() and (target.is_symlink() or not target.is_file()):
+                raise HTTPException(status_code=409, detail="上传目标在传输期间发生变化，已取消")
+            if target.exists() and not session.overwrite:
+                raise HTTPException(status_code=409, detail="目标已有同名文件，可勾选覆盖后重试")
+            os.replace(session.temp_path, target)
     except HTTPException as exc:
         abort_upload_session(session, f"合并被拒绝：{exc.detail}")
         raise

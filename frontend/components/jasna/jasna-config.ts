@@ -149,7 +149,7 @@ export interface JasnaTaskSummary {
 export const DEFAULT_JASNA_CONFIG: JasnaConfig = {
   input: "",
   output: "",
-  output_pattern: "{original}_out",
+  output_pattern: "{original}",
   working_directory: "",
   segments: "",
   fmp4: false,

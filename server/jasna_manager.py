@@ -69,7 +69,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 输入输出
     "input": "",
     "output": "",
-    "output_pattern": "{original}_out",
+    "output_pattern": "{original}",
     "working_directory": "",
     "segments": "",
     "fmp4": False,
@@ -361,7 +361,7 @@ def build_cli_args(raw_config: dict[str, Any], require_input: bool = False) -> l
         if out:
             args.extend(["--output", out])
         out_pat = _to_str(cfg["output_pattern"])
-        if out_pat and out_pat != "{original}_out":
+        if out_pat and out_pat not in ("{original}", "{original}_out"):
             args.extend(["--output-pattern", out_pat])
 
     if scan_output:
@@ -651,6 +651,23 @@ def build_cli_args(raw_config: dict[str, Any], require_input: bool = False) -> l
     return args
 
 
+def place_output(raw_config: dict[str, Any]) -> dict[str, Any]:
+    """文件列表中的单个文件统一输出到 output 目录，默认沿用原名。"""
+    cfg = dict(raw_config)
+    source = file_manager.jasna_library_file(_expand_path_if_needed(_to_str(cfg.get("input"))))
+    if source is None:
+        return cfg
+    pattern = _to_str(cfg.get("output_pattern")) or "{original}"
+    if re.search(r"[\\/\x00-\x1f]", pattern) or pattern.startswith("."):
+        raise ValueError("文件名模板不能包含路径分隔符或以点开头")
+    stem, ext = os.path.splitext(source.name)
+    name = pattern.replace("{original}", stem)
+    if re.search(r"\.[A-Za-z0-9]{2,5}$", pattern):
+        name, ext = os.path.splitext(name)
+    cfg["output"] = str(file_manager.jasna_dir("output") / file_manager.jasna_filename(name, ext))
+    return cfg
+
+
 def adaptive_encoding(raw_config: dict[str, Any]) -> dict[str, Any]:
     """启动前按源视频短边选择 HEVC 浮动码率上限，保留修复参数和 CQ。"""
     cfg = normalize_config(raw_config)
@@ -870,23 +887,25 @@ _task_order: deque[str] = deque(maxlen=50)
 
 
 def _prepare_upload_names(task: JasnaTask) -> None:
-    """仅处理网页上传的单个文件。原件不改名，CLI 使用同目录的临时硬链接。"""
-    source = Path(_expand_path_if_needed(_to_str(task.config.get("input"))))
-    if source.parent.parent != file_manager.JASNA_UPLOAD_ROOT.expanduser():
+    """仅处理文件列表中的单个文件。原件不改名，CLI 使用 work 目录中的临时硬链接。"""
+    source = file_manager.jasna_library_file(_expand_path_if_needed(_to_str(task.config.get("input"))))
+    if source is None or source.parent == file_manager.jasna_dir("file") or not source.is_file():
         return
-    if (not re.fullmatch(r"[0-9a-f]{32}", source.parent.name) or source.parent.is_symlink()
-            or not source.is_file() or source.is_symlink()):
-        return
+    work, finished = file_manager.jasna_dir("work"), file_manager.jasna_dir("output")
+    for folder in (work, finished):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     extension = source.suffix.lower()
     if not re.fullmatch(r"\.[a-z0-9]{1,10}", extension):
         extension = ""
-    task.input_alias = source.with_name(f"input_{task.id}{extension}")
+    task.input_alias = work / f"input_{task.id}{extension}"
     options = dict(task.config, input=str(task.input_alias), output_pattern="")
     if task.output_path is not None and not os.path.isdir(task.output_path):
         ext = task.output_path.suffix.lower()
         if not re.fullmatch(r"\.[a-z0-9]{1,10}", ext):
             ext = extension
-        task.output_alias = task.output_path.with_name(f"output_{task.id}{ext}")
+        # output 目录只出现完整成片，完成后在同一磁盘内更名发布。
+        folder = work if task.output_path.parent == finished else task.output_path.parent
+        task.output_alias = folder / f"output_{task.id}{ext}"
         if os.path.lexists(task.output_alias):
             raise FileExistsError("临时输出文件已存在，请重试")
         options["output"] = str(task.output_alias)
@@ -895,7 +914,7 @@ def _prepare_upload_names(task: JasnaTask) -> None:
 
 
 def _publish_upload_result(temporary: Path, requested: Path) -> Path:
-    """同目录发布已完成的结果；以独占方式占用名称，避免覆盖同名文件。"""
+    """同一磁盘内发布已完成的结果；以独占方式占用名称，避免覆盖同名文件。"""
     stem, ext = os.path.splitext(requested.name)
     # 原名接近文件系统长度上限时，优先保留默认后缀。
     suffix = "_out" if stem.endswith("_out") else ""
@@ -998,6 +1017,7 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
             if after != before:
                 task.output_signature = after
                 if (after and source and signature and task.output_alias and task.output_path
+                        and source.parent != file_manager.jasna_dir("output")
                         and source.suffix.lower() in VIDEO_EXTENSIONS):
                     verified = _check_video(task.output_path)
                     if not verified:

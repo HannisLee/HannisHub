@@ -6,7 +6,7 @@ import { API_PATHS, apiFetch, jsonBody } from "../../lib/api";
 import { uploadFileInChunks } from "../../lib/file-manager-upload";
 import { errorMessage, formatBytes } from "../../lib/format";
 import { Icon } from "../ui/icon";
-import type { JasnaConfig, JasnaTaskSummary, QueuedFile } from "./jasna-config";
+import type { JasnaTaskSummary, QueuedFile } from "./jasna-config";
 
 export interface Entry {
   file: File;
@@ -104,19 +104,6 @@ export function useJasnaUploads(
   }, [active, patchEntry, report]);
 
   return { entries, setEntries, uploadRevision };
-}
-
-export function localOutput(input: string, config: JasnaConfig) {
-  const name = input.slice(input.lastIndexOf("/") + 1);
-  const stem = name.replace(/\.[^.]+$/, "");
-  const folder = input.slice(0, input.lastIndexOf("/"));
-  const pattern = config.output_pattern.trim() || "{original}_out";
-  if (/[\\/]/.test(pattern)) throw new Error("文件名模板不能包含路径分隔符");
-  const extension = name.slice(stem.length);
-  const result =
-    pattern.replaceAll("{original}", () => stem) + (/\.[a-z0-9]{2,5}$/i.test(pattern) ? "" : extension);
-  const filename = result === name ? stem + "_out" + extension : result;
-  return folder.replace(/\/$/, "") + "/" + filename;
 }
 
 function clockText(seconds: number) {
@@ -296,6 +283,8 @@ export function JasnaQueue({
             点击选择或拖放文件上传 · 单文件最大 25 GB
             <br />
             上传自动入队 · 视频修复成功后删除原片
+            <br />
+            也可用 SFTP 传入 ~/jasna/import/，成片在 ~/jasna/output/
             <br />
             服务器磁盘剩余 {diskFree == null ? "暂不可用" : formatBytes(diskFree)}
           </button>

@@ -341,8 +341,8 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.ok(new URL(lan).pathname.includes("/direct/lan."));
     // 分别验证只取 URL 末段的下载器，以及使用响应头命名的浏览器。
     for (const [url, filename] of [
-      [lan, "测试 #1 + 100%25_out.MP4"],
-      [result, "测试 #1 + 100%25_out.MP4"],
+      [lan, "测试 #1 + 100%25.MP4"],
+      [result, "测试 #1 + 100%25.MP4"],
     ]) {
       assert.equal(decodeURIComponent(new URL(url).pathname.split("/").pop()), filename);
       const download = page.waitForEvent("download");
@@ -379,8 +379,10 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     assert.equal(await queue.getByText("添加文件").count(), 0);
     assert.equal(await queue.getByTitle("添加本地文件夹").count(), 0);
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
-    const folder = path.dirname(initial.input);
-    assert.deepEqual(fs.readdirSync(folder), [path.basename(initial.output)]);
+    // 成片以原名单独放在 output，原片已从 import 清理。
+    assert.equal(initial.input, path.join(work, "jasna/import/测试 #1 + 100%25.MP4"));
+    assert.equal(initial.output, path.join(work, "jasna/output/测试 #1 + 100%25.MP4"));
+    assert.ok(!fs.existsSync(initial.input));
     assert.ok(!fs.existsSync(second.input));
     page.once("dialog", (dialog) => dialog.dismiss());
     await card.getByText("删除", { exact: true }).click();
@@ -393,7 +395,7 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await card.getByText("删除", { exact: true }).click();
     await card.waitFor({ state: "detached" });
     assert.match(message, /永久删除以下 1 个文件/);
-    assert.ok(!fs.existsSync(folder));
+    assert.ok(!fs.existsSync(initial.output));
     assert.ok(fs.existsSync(second.output));
     await library.getByRole("checkbox", { name: "不处理.mp4" }).waitFor();
     await tools.getByText("全选", { exact: true }).click();
@@ -405,6 +407,12 @@ auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.paren
     await library.getByRole("checkbox").first().waitFor({ state: "detached" });
     assert.match(message, /永久删除以下 4 个文件/);
     assert.ok(!fs.existsSync(second.output));
+    // 经 SFTP 直接放入 import 的文件自动入队，页面无需操作。
+    fs.copyFileSync(sample, path.join(work, "jasna/import/直传.mp4"));
+    const direct = path.join(work, "jasna/output/直传.mp4");
+    for (let i = 0; i < 400 && !fs.existsSync(direct); i++) await delay(100);
+    assert.deepEqual(fs.readFileSync(direct), expected);
+    await card.or(library.getByText("直传.mp4")).first().waitFor({ timeout: 40000 });
     console.log("修复进程、网页重连及直链跨 Hub 重启续传验证通过");
   } finally {
     fs.writeFileSync(path.join(work, "finish"), "");

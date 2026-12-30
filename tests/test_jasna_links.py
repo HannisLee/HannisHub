@@ -28,7 +28,7 @@ class JasnaLinksTest(unittest.TestCase):
         self.source.write_bytes(b"0123456789")
         for mock in (
             patch.dict("os.environ", {"HANNISHUB_DB_PATH": str(root / "test.db")}),
-            patch.object(file_manager, "JASNA_UPLOAD_ROOT", self.library),
+            patch.object(file_manager, "JASNA_ROOT", self.library.parent),
             patch.object(auth, "_user_map", return_value={"lihan": {}, "guest": {}}),
         ):
             mock.start()
