@@ -53,6 +53,13 @@ export const navigation: NavGroup[] = [
     ],
   },
   {
+    id: "code",
+    label: "代码",
+    items: [
+      { href: "/code", label: "在线代码", icon: "code", adminOnly: true },
+    ],
+  },
+  {
     id: "prompts",
     label: "提示词",
     items: [

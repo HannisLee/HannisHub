@@ -1,0 +1,11 @@
+/* 在线代码：工具栏 + 填满剩余高度的编辑区 */
+.content-container.code-page { width: 100%; max-width: none; margin: 0; padding: 0; }
+.code-workspace { display: flex; flex-direction: column; height: calc(100dvh - 70px); background: var(--color-bg); }
+.code-toolbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--color-divider); background: var(--color-surface-soft); }
+.code-toolbar .segmented { flex: 0 0 auto; padding: 2px; border-radius: var(--radius-md); }
+.code-toolbar .segmented button { min-height: 28px; border-radius: var(--radius-sm); }
+.code-status { color: var(--color-text-muted); font-size: 12px; }
+.code-status.is-error { color: var(--color-error); }
+.code-loading { padding: var(--space-6); color: var(--color-text-muted); font-size: 14px; }
+.code-editor { flex: 1 1 auto; min-height: 0; }
+.code-editor .cm-editor { height: 100%; }

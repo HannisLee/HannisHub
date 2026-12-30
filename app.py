@@ -446,6 +446,12 @@ async def jasna_page():
     return await _new_frontend_route("jasna")
 
 
+@app.get("/code", include_in_schema=False)
+@app.get("/code/", include_in_schema=False)
+async def code_page():
+    return await _new_frontend_route("code")
+
+
 @app.get("/claude", include_in_schema=False)
 @app.get("/claude/", include_in_schema=False)
 async def claude_page():

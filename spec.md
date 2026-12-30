@@ -13,6 +13,7 @@ HannisHub 是一个本地综合管理站。根应用负责统一登录、会话�
 | UI 规范 | 根目录 `design.md` 的 CSS Variables、暖黑编辑风格、统一组件 |
 | 2D 场景 | Phaser 3（聊天大厅像素俱乐部：入口厅 + 我的房间 + 大厅，付费素材 Limezu Modern Interiors，`pixelArt` 整数倍缩放，Arcade 物理碰撞） |
 | 网页终端 | xterm.js（`@xterm/xterm` + `@xterm/addon-fit`）+ FastAPI WebSocket + 标准库 pty |
+| 在线代码 | CodeMirror 6（`@codemirror/*`，`lang-python` + `lang-cpp`），提示数据为静态 JSON |
 | 进程管理 | subprocess + psutil |
 | GPU 监控 | nvidia-smi + psutil |
 | 配置存储 | 根目录与各子服务分别使用 settings.json |
@@ -1280,3 +1281,12 @@ ASR 设置紧接润色提示词设置，仅展示地址、明文 Key、模型和
   - `POST /api/claude/messages`：`prompt`、`host`（38 / 40）、可选 `mode` 与 `model`；带 `session` 时继续该对话，`fork` 为真时分叉，不带 `session` 时在 `cwd` 新建。返回 `id`。
   - `POST /api/claude/sessions/{id}/stop`：停止由本页面启动的运行。
 - 测试使用假的 ssh 与 claude，不连接服务器：`python -m unittest tests.test_claude_sessions`；构建前端后设置 `PW_CORE`（可选 `CHROMIUM_PATH`）运行 `node scripts/e2e/claude_sessions.test.cjs`。
+
+## 在线代码
+
+- 侧栏「代码」分组下的「在线代码」（`/code`，仅管理员）。`GET /code`、`/code/` 托管统一前端页面，没有其他后端接口。当前仅编辑文本，不运行代码。
+- 前端组件位于 `frontend/components/code-editor/`，编辑器和提示数据按需分包加载。支持行号、4 空格自动缩进、语法高亮、折叠、查找替换和括号补全。Tab 优先接受提示，没有提示时缩进。
+- Python 与 CUDA 各保留一份代码，按账号和语言写入浏览器 localStorage（`hannishub_code:<账号>:<语言>`），不跨设备同步，清除浏览器数据会丢失。
+- 提示在浏览器中按源码推断，不运行语言服务器。Python 依据 import、赋值、类型标注和自定义类推断 torch 对象，推断不出时按张量提示。CUDA 依据变量声明推断向量类型、运行时结构体和文件内自定义结构体的字段。
+- 提示数据 `torch-data.json` 与 `cuda-data.json` 由 `scripts/build_code_completions.py` 从已安装的 PyTorch 和 CUDA 头文件生成，升级版本时重新执行，用法见脚本开头。
+- 测试：构建前端并启动 `scripts/e2e/launch_test_hub.py` 后，设置 `PW_CORE` 与 `CHROME` 运行 `node scripts/e2e/code_editor.test.cjs`，可用 `PART=python` 或 `PART=cuda` 分组并行。
