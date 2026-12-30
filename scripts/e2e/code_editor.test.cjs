@@ -109,6 +109,13 @@ async function check(name, fn) {
   await check("自定义结构体 ->", () => has("struct Ball { float3 pos; int id, kind; };\nvoid f(Ball *ball) {\n    ", "ball->", "pos", "id", "kind"));
   await check("嵌套字段", async () => assert.deepEqual(await has("struct Ball { float3 pos; };\nvoid f(Ball *ball) {\n    ", "ball->pos.", "x"), ["x", "y", "z"]));
   await check("运行时 API", () => has(KERNEL, "cudaMal", "cudaMalloc", "cudaMallocHost"));
+  await check("说明框显示在列表旁且未被裁掉", async () => {
+    await labels(KERNEL, "cudaMemc");
+    const box = await page.locator(".cm-completionInfo").boundingBox();
+    const list = await page.locator(".cm-tooltip-autocomplete > ul").boundingBox();
+    assert.ok(box.x >= list.x + list.width - 2, "说明框盖住了列表");
+    assert.ok(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".cm-completionInfo"), { x: box.x + box.width / 2, y: box.y + box.height / 2 }), "说明框被裁掉");
+  });
   await check("枚举常量", () => has(KERNEL, "cudaMemcpyHost", "cudaMemcpyHostToDevice"));
   await check("原子与同步函数", async () => { await has(KERNEL, "atomicA", "atomicAdd"); await has(KERNEL, "__sync", "__syncthreads"); });
   await check("#include 提示", () => has("", "#include <cuda", "cuda_runtime.h"));
