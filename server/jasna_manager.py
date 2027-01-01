@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from core import database
-from server import file_manager
+from server import file_manager, jasna_color
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SETTINGS_PATH = Path(os.environ.get("HANNISHUB_JASNA_SETTINGS_PATH") or ROOT_DIR / "settings.json").expanduser()
@@ -1022,6 +1022,14 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                     verified = _check_video(task.output_path)
                     if not verified:
                         task.append_log("[系统] 无法验证成片视频流，保留原片")
+                    else:
+                        # 原片即将删除，先留下色彩对比依据。留档失败不影响修复结果。
+                        try:
+                            task.append_log("[色彩] " + jasna_color.archive(
+                                _log_path(task.id), source, task.output_path, task_id=task.id,
+                                profile=task.profile_name, command=task.command))
+                        except Exception as exc:
+                            task.append_log(f"[色彩] 留档失败：{exc}")
         if task.status == "running" and rc != 0:
             task.status = "failed"
     except Exception as exc:
