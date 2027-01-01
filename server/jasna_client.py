@@ -16,7 +16,7 @@ from server import jasna_manager
 
 UNIT = "hannishub-jasna.service"
 # 修复后台需要加载新代码时递增。调度器发现版本不一致，会在没有修复运行时重启后台。
-SERVICE_VERSION = 3
+SERVICE_VERSION = 2
 
 
 def socket_path() -> Path:

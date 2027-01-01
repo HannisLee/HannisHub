@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from core import database
-from server import file_manager, jasna_color
+from server import file_manager
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SETTINGS_PATH = Path(os.environ.get("HANNISHUB_JASNA_SETTINGS_PATH") or ROOT_DIR / "settings.json").expanduser()
@@ -173,11 +173,6 @@ def binary_path() -> Path:
     settings = _load_hub_settings()
     raw = str((settings.get("jasna") or {}).get("binary_path") or DEFAULT_BINARY_PATH).strip()
     return Path(raw or DEFAULT_BINARY_PATH).expanduser()
-
-
-def delete_source_enabled() -> bool:
-    """修复成功后是否删除原片，默认保留以便排查画质问题。每次完成时读取，修改后无需重启。"""
-    return (_load_hub_settings().get("jasna") or {}).get("delete_source") is True
 
 
 def list_installed_weights(bin_path: Path | None = None) -> dict[str, list[str]]:
@@ -1027,14 +1022,6 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                     verified = _check_video(task.output_path)
                     if not verified:
                         task.append_log("[系统] 无法验证成片视频流，保留原片")
-                    else:
-                        # 原片可能随后删除，先留下色彩对比依据。留档失败不影响修复结果。
-                        try:
-                            task.append_log("[色彩] " + jasna_color.archive(
-                                _log_path(task.id), source, task.output_path, task_id=task.id,
-                                profile=task.profile_name, command=task.command))
-                        except Exception as exc:
-                            task.append_log(f"[色彩] 留档失败：{exc}")
         if task.status == "running" and rc != 0:
             task.status = "failed"
     except Exception as exc:
@@ -1074,7 +1061,7 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                         task.append_log("[错误] 文件已输出，但下载记录写入失败，请检查服务器文件。")
                         task.output_signature = None
                     else:
-                        if verified and source and signature and delete_source_enabled():
+                        if verified and source and signature:
                             _remove_uploaded_video(task, source, signature)
                 task.status = "completed"
 
