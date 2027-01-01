@@ -92,7 +92,7 @@ pathlib.Path(sys.argv[sys.argv.index("--output")+1]).write_bytes(pathlib.Path("s
 import os,pathlib
 auth.SETTINGS_PATH=pathlib.Path(os.environ["HANNISHUB_JASNA_SETTINGS_PATH"])
 auth.configure_admin("lihan","e2e-test-pass-123")
-auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.parent/"fake-cli")})`,
+auth.update_settings_section("jasna",{"binary_path":str(auth.SETTINGS_PATH.parent/"fake-cli"),"delete_source":True})`,
       ],
       { env, cwd: root },
     );

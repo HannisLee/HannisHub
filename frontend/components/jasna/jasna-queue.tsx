@@ -282,7 +282,7 @@ export function JasnaQueue({
           <button className="js-drop" onClick={() => picker.current?.click()}>
             点击选择或拖放文件上传 · 单文件最大 25 GB
             <br />
-            上传自动入队 · 视频修复成功后删除原片
+            上传自动入队 · 修复后保留原片和成片
             <br />
             也可用 SFTP 传入 ~/jasna/import/，成片在 ~/jasna/output/
             <br />

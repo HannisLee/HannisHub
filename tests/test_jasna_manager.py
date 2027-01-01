@@ -249,7 +249,15 @@ class JasnaManagerTest(unittest.TestCase):
             task = jasna_manager.JasnaTask("abc", "lihan", "", config, [str(cli)])
             jasna_manager._tasks[task.id] = task
             self.addCleanup(jasna_manager._tasks.clear)
+            # 默认保留原片，开启 delete_source 后才删除。
             jasna_manager._run_task_thread(task, root)
+            self.assertEqual(task.status, "completed", list(task.logs))
+            self.assertTrue(source.exists())
+            (root / "output" / source.name).unlink()
+            with patch.object(jasna_manager, "_load_hub_settings", return_value={"jasna": {"delete_source": True}}):
+                task = jasna_manager.JasnaTask("abd", "lihan", "", dict(config), [str(cli)])
+                jasna_manager._tasks[task.id] = task
+                jasna_manager._run_task_thread(task, root)
         self.assertEqual(task.status, "completed", list(task.logs))
         self.assertEqual((root / "output" / source.name).read_bytes(), b"done")
         self.assertFalse(source.exists())

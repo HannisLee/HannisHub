@@ -175,6 +175,11 @@ def binary_path() -> Path:
     return Path(raw or DEFAULT_BINARY_PATH).expanduser()
 
 
+def delete_source_enabled() -> bool:
+    """修复成功后是否删除原片，默认保留以便排查画质问题。每次完成时读取，修改后无需重启。"""
+    return (_load_hub_settings().get("jasna") or {}).get("delete_source") is True
+
+
 def list_installed_weights(bin_path: Path | None = None) -> dict[str, list[str]]:
     """扫描 model_weights/ 下已安装的检测与修复权重。"""
     target = (bin_path or binary_path()).parent / "model_weights"
@@ -1023,7 +1028,7 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                     if not verified:
                         task.append_log("[系统] 无法验证成片视频流，保留原片")
                     else:
-                        # 原片即将删除，先留下色彩对比依据。留档失败不影响修复结果。
+                        # 原片可能随后删除，先留下色彩对比依据。留档失败不影响修复结果。
                         try:
                             task.append_log("[色彩] " + jasna_color.archive(
                                 _log_path(task.id), source, task.output_path, task_id=task.id,
@@ -1069,7 +1074,7 @@ def _run_task_thread(task: JasnaTask, cwd: Path) -> None:
                         task.append_log("[错误] 文件已输出，但下载记录写入失败，请检查服务器文件。")
                         task.output_signature = None
                     else:
-                        if verified and source and signature:
+                        if verified and source and signature and delete_source_enabled():
                             _remove_uploaded_video(task, source, signature)
                 task.status = "completed"
 
